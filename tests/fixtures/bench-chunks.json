@@ -1,0 +1,17 @@
+{
+  "comment": "Recorded chunk fixture: 11 content chunks at 50 ms spacing (~20 tok/s decode). Expected toks_per_second = 11 / 0.5 = 22.0.",
+  "chunks": [
+    {"ts": 0.0, "tokens": 1},
+    {"ts": 0.05, "tokens": 1},
+    {"ts": 0.1, "tokens": 1},
+    {"ts": 0.15, "tokens": 1},
+    {"ts": 0.2, "tokens": 1},
+    {"ts": 0.25, "tokens": 1},
+    {"ts": 0.3, "tokens": 1},
+    {"ts": 0.35, "tokens": 1},
+    {"ts": 0.4, "tokens": 1},
+    {"ts": 0.45, "tokens": 1},
+    {"ts": 0.5, "tokens": 1}
+  ],
+  "expected_tok_s": 22.0
+}

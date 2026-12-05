@@ -1,0 +1,18 @@
+data: {"choices":[{"delta":{"role":"assistant"}}]}
+
+data: {"choices":[{"delta":{"content":"Hel"}}]}
+
+: keepalive
+
+data: {"choices":[{"delta":{"content":"lo "}}]}
+
+data: {"choices":[{"delta":{"content":"wor"}}]}
+
+data: {"choices":[{"delta":{}}]}
+
+data: {"choices":[{"delta":{"content":"ld"}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":7}}
+
+data: [DONE]
+
