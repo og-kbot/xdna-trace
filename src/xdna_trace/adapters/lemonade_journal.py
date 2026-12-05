@@ -1,0 +1,113 @@
+"""Lemonade journal adapter (M-A2 Task 2).
+
+Parses lemond journald text lines like:
+
+    Dec 05 18:36:40 host lemond[200101]: 2026-12-05 18:36:40.709 \
+        [Info] (Server) POST /api/v1/chat/completions - Streaming
+    Dec 05 18:36:43 host lemond[200101]: 2026-12-05 18:36:43.262 \
+        [Info] (Server) Streaming completed - 200 OK
+
+Verified facts (baseline/MA2-FIXTURES.md): Info lines give request
+start/end only — wall clock, ms precision, NO request ID, NO token
+count. Request IDs are synthesized sequence numbers (req-1, req-2,
+... in log order); the lemond PID comes from the log line.
+
+Journal timestamps are local wall clock; spans come out in
+CLOCK_REALTIME ns (parsed with the host's local zone — the same host
+whose CLOCK_REALTIME the trace clock metadata sampled). Convert to
+CLOCK_MONOTONIC via the trace's clock metadata before joining.
+"""
+import re
+from datetime import datetime, timezone
+
+from ..spans import (
+    MissingClockMetadata,
+    RequestSpan,
+    clock_from_trace,
+    span_to_monotonic,
+)
+
+LINE_RE = re.compile(
+    r"^\S+\s+\S+\s+\S+\s+\S+\s+lemond\[(?P<pid>\d+)\]:\s+"
+    r"(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2}:\d{2}\.\d+)\s+"
+    r"\[Info\]\s+\(Server\)\s+(?P<msg>.+?)\s*$"
+)
+START_SUFFIX = " - Streaming"
+END_MSG = "Streaming completed - 200 OK"
+
+
+_EPOCH = datetime(1970, 1, 1)
+
+
+def _wall_ns(date, time):
+    dt = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M:%S.%f")
+    utc = dt.astimezone().astimezone(timezone.utc).replace(tzinfo=None)
+    delta = utc - _EPOCH  # timedelta: exact integer microseconds
+    return (
+        (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+    ) * 1000
+
+
+def parse_journal(text):
+    """Parse journal text into wall-clock RequestSpans (log order).
+
+    Returns a list of RequestSpan whose start_ns/end_ns are
+    CLOCK_REALTIME nanoseconds; request ids are req-1, req-2, ... and
+    pid/tid carry the lemond PID from the log line.
+    """
+    spans = []
+    pending = None  # (start_ns, pid, label) awaiting a completion line
+    for line in text.splitlines():
+        m = LINE_RE.match(line)
+        if not m:
+            continue
+        msg = m.group("msg")
+        if msg.endswith(START_SUFFIX) and msg.startswith("POST "):
+            if pending is not None:
+                raise ValueError(
+                    "journal: start without a completion between requests "
+                    f"('{pending[2]}')"
+                )
+            pending = (
+                _wall_ns(m.group("date"), m.group("time")),
+                int(m.group("pid")),
+                msg,
+            )
+        elif msg == END_MSG:
+            if pending is None:
+                continue  # completion for a request that started pre-slice
+            start_ns, pid, label = pending
+            spans.append(
+                RequestSpan(
+                    pid=pid,
+                    tid=pid,
+                    start_ns=start_ns,
+                    end_ns=_wall_ns(m.group("date"), m.group("time")),
+                    request_id=f"req-{len(spans) + 1}",
+                    label=label,
+                )
+            )
+            pending = None
+    if pending is not None:
+        raise ValueError(f"journal: request '{pending[2]}' never completed")
+    return spans
+
+
+def parse_journal_file(path):
+    with open(path) as fh:
+        return parse_journal(fh.read())
+
+
+def journal_spans_monotonic(trace, journal_text):
+    """Journal text -> CLOCK_MONOTONIC spans, joined via trace clock.
+
+    Refuses (MissingClockMetadata) when the trace JSON has no clock
+    metadata — the join never guesses an offset.
+    """
+    clock = clock_from_trace(trace)  # raises MissingClockMetadata
+    return [span_to_monotonic(s, clock) for s in parse_journal(journal_text)]
+
+
+def journal_spans_monotonic_file(trace, journal_path):
+    with open(journal_path) as fh:
+        return journal_spans_monotonic(trace, fh.read())

@@ -1,0 +1,4 @@
+Dec 05 18:36:40 host lemond[200101]: 2026-12-05 18:36:40.709 [Info] (Server) POST /api/v1/chat/completions - Streaming
+Dec 05 18:36:43 host lemond[200101]: 2026-12-05 18:36:43.262 [Info] (Server) Streaming completed - 200 OK
+Dec 05 18:36:51 host lemond[200101]: 2026-12-05 18:36:51.477 [Info] (Server) POST /api/v1/chat/completions - Streaming
+Dec 05 18:36:53 host lemond[200101]: 2026-12-05 18:36:53.993 [Info] (Server) Streaming completed - 200 OK
