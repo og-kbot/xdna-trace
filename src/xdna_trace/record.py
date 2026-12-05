@@ -4,7 +4,7 @@ Capture pattern (verified on trace-cmd 3.4.0, where `trace-cmd record`
 + SIGINT yields an eventless dat file):
 
     trace-cmd start -e amdxdna   -> workload -> trace-cmd stop
-    trace-cmd extract -o P.dat   -> trace-cmd reset -e amdxdna
+    trace-cmd extract -o P.dat   -> trace-cmd reset
     trace-cmd report P.dat       -> parsed -> P.json
 
 Tracepoint enable state (the subsystem `enable` file AND every
@@ -216,7 +216,10 @@ def main(args):
             exit_code = 130
         else:
             _run([TRACE_CMD, "extract", "-o", dat])
-            _run([TRACE_CMD, "reset", "-e", SUBSYSTEM])
+            # NB: trace-cmd 3.4.0's `reset` takes no -e; bare reset
+            # disables tracing+events. True restoration of the prior
+            # enable state is done by _restore_state() in the finally.
+            _run([TRACE_CMD, "reset"])
             proc = _run([TRACE_CMD, "report", dat], capture=True)
             trace, stats = parse.parse_report(proc.stdout.splitlines())
             with open(json_path, "w") as fh:

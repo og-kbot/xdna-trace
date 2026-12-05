@@ -104,14 +104,14 @@ def test_invocation_sequence_start_stop_extract(env):
     assert "start -e amdxdna" in flat
     assert "stop" in flat
     assert f"extract -o {env.prefix}.dat" in flat
-    assert "reset -e amdxdna" in flat
+    assert "reset" in flat
     assert f"report {env.prefix}.dat" in flat
     assert "record" not in flat
-    # ordering
+    # ordering (reset is bare: trace-cmd 3.4.0 rejects `-e` on reset)
     order = {cmd: i for i, cmd in enumerate(flat)}
     assert order["start -e amdxdna"] < order["stop"] < order[f"extract -o {env.prefix}.dat"]
-    assert order[f"extract -o {env.prefix}.dat"] < order["reset -e amdxdna"]
-    assert order["reset -e amdxdna"] < order[f"report {env.prefix}.dat"]
+    assert order[f"extract -o {env.prefix}.dat"] < order["reset"]
+    assert order["reset"] < order[f"report {env.prefix}.dat"]
 
 
 def test_json_export_written(env):
