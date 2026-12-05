@@ -84,7 +84,7 @@ def stream_completion(url, model, prompt, max_tokens, clock=time.monotonic):
     body = json.dumps(
         {
             "model": model,
-            "prompt": prompt,
+            "messages": [{"role": "user", "content": prompt}],
             "max_tokens": max_tokens,
             "stream": True,
         }
@@ -215,8 +215,11 @@ def run_paired(args):
             str(args.max_tokens),
         ]
         if mode == "on":
+            # invoke via this interpreter's module path: `xdna-trace` is
+            # not necessarily on sudo's PATH (PEP 668 venv install)
             cmd = (
-                ["sudo", "xdna-trace", "record", "-o", f"{prefix}-run{i}"]
+                ["sudo", sys.executable, "-m", "xdna_trace.cli", "record",
+                 "-o", f"{prefix}-run{i}"]
                 + ["--"]
                 + worker_cmd
             )

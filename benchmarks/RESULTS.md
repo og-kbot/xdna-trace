@@ -1,17 +1,22 @@
-# Overhead Benchmark Results — `xdna-trace` v0.2 (M-A1 Task 4)
+# Overhead benchmark results
 
-Paired decode-rate runs (tracing OFF / tracing ON, alternating) of a
-fixed streaming prompt against Lemonade on 127.0.0.1:13305.
+Latest run (v0.2.0 gate, M-A1 DoD item 5):
 
-Run by the orchestrator on the live host:
+- date: 2026-12-05
+- kernel: 7.3.6-arch1-2 (amdxdna 0.10.0), trace-cmd 3.4.0
+- model: gemma3-1b-FLM via lemond 127.0.0.1:13305 (warm)
+- N: 5 off + 5 on, 900 max_tokens, stream, paired alternating
+- off: 37.33 ± 0.25 tok/s
+- on:  37.19 ± 0.30 tok/s
+- delta: +0.38% (threshold 5.0%)
+- verdict: **PASS**
 
-```
-sudo python benchmarks/overhead.py            # exit 0 = PASS
-```
+Warm decode ran ~37 tok/s (cold-load baseline was ~20 tok/s in
+M1-BASELINE-20261204; runs here had the model resident and pinned by
+prior activity).
 
-Paste the emitted markdown block below. Verdict: delta <= 5%
-(configurable via `--threshold`) satisfies the M-A1 DoD item 5.
+Conclusion: amdxdna tracepoint tracing is effectively free at this
+workload — well under the 5% [OPEN-B] threshold. "Production-safe
+tracing" claim now rests on a measured number.
 
----
-
-<!-- paste `overhead.py` output here -->
+Re-run: `sudo .venv/bin/python benchmarks/overhead.py --runs 10`
