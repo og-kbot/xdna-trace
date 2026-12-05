@@ -14,9 +14,16 @@ debug_point "job pushed" events (ctx "hwctx.<pid>.<id>:<seq>") are
 used only for per-process attribution, joined to each pair via
 (hwctx, hseq).
 
-Overlapping jobs (concurrent hwctx lanes) can legitimately push the
-busy sum above 100% of the single window; the value is reported
-as-is.
+Busy % is reported at two granularities:
+- aggregate `busy_pct`: sum(end - start) over all job pairs /
+  window. With concurrent hwctx lanes jobs overlap, so this is a
+  job-time total that can legitimately exceed 100% of the single
+  trace window.
+- per-lane `busy_pct_by_lane`: for each hwctx lane, the UNION of
+  merged (run, end) job intervals / window. Merging overlaps makes
+  this a true occupancy fraction, always <= 100%. On the fixture
+  hwctx.200001.15 shows 122.2% summed vs 63.2% unioned, because
+  run->signaling-fence pairs for one fence stream overlap.
 
 Percentiles are nearest-rank. Exit 0 on data, 1 on unparseable or
 empty input.
@@ -35,6 +42,22 @@ def _nearest_rank(sorted_vals, pct):
         return None
     rank = max(1, math.ceil(pct / 100.0 * len(sorted_vals)))
     return sorted_vals[rank - 1]
+
+
+def _union_duration_us(intervals):
+    """Total time covered by possibly-overlapping (start, end) us
+    intervals — the merged/union length, not the sum."""
+    if not intervals:
+        return 0.0
+    total = 0.0
+    cur_s, cur_e = min(intervals)
+    for s, e in sorted(intervals):
+        if s <= cur_e:
+            cur_e = max(cur_e, e)
+        else:
+            total += cur_e - cur_s
+            cur_s, cur_e = s, e
+    return total + cur_e - cur_s
 
 
 def summarize(trace):
@@ -66,6 +89,22 @@ def summarize(trace):
     durations_ms = sorted((d["end"] - d["run"]) / 1000.0 for d in pairs)
     busy_us = sum(d["end"] - d["run"] for d in pairs)
 
+    # per-hwctx-lane busy: merged (union) intervals -> <= 100%
+    lane_ivs = {}
+    for d in pairs:
+        lane_ivs.setdefault(d.get("hwctx"), []).append((d["run"], d["end"]))
+    busy_by_lane = [
+        {
+            "hwctx": hwctx,
+            "busy_pct": 100.0 * _union_duration_us(ivs) / window_us
+            if window_us
+            else 0.0,
+            "jobs": len(ivs),
+        }
+        for hwctx, ivs in lane_ivs.items()
+    ]
+    busy_by_lane.sort(key=lambda l: -l["busy_pct"])
+
     irq = sum(1 for e in events if e["name"] == "mbox_irq_handle")
 
     # per-process attribution via debug_point "job pushed" joins
@@ -89,6 +128,7 @@ def summarize(trace):
     n = len(pairs)
     return {
         "busy_pct": 100.0 * busy_us / window_us if window_us else 0.0,
+        "busy_pct_by_lane": busy_by_lane,
         "jobs": n,
         "dispatch_per_s": n / (window_us / 1e6) if window_us else 0.0,
         "latency_ms": {
@@ -109,8 +149,14 @@ def _fmt(summary):
     lines = []
     lines.append(
         f"NPU busy:           {summary['busy_pct']:.1f}%"
-        f"          ({BUSY_WINDOW_NOTE})"
+        f"  ({BUSY_WINDOW_NOTE}"
+        f"{'; aggregate, lanes below' if summary['busy_pct'] > 100 else ''})"
     )
+    for lane in summary.get("busy_pct_by_lane", []):
+        lines.append(
+            f"  lane {lane['hwctx']}: {lane['busy_pct']:.1f}%"
+            f"  ({lane['jobs']} jobs)"
+        )
     lines.append(
         f"Jobs:               {summary['jobs']}"
         f"  (dispatch {summary['dispatch_per_s']:.1f}/s)"

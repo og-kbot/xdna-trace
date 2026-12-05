@@ -57,6 +57,27 @@ def test_busy_is_pair_sum_not_median_times_count(trace_json):
     assert s2["busy_pct"] == s["busy_pct"]
 
 
+def test_per_lane_busy_anchors(trace_json):
+    s = summarize(json.loads(trace_json.read_text()))
+    lanes = {l["hwctx"]: l for l in s["busy_pct_by_lane"]}
+    assert set(lanes) == {
+        "hwctx.200001.11",
+        "hwctx.200001.12",
+        "hwctx.200001.13",
+        "hwctx.200001.14",
+        "hwctx.200001.15",
+    }
+    assert round(lanes["hwctx.200001.11"]["busy_pct"], 3) == 26.054
+    assert round(lanes["hwctx.200001.12"]["busy_pct"], 3) == 1.066
+    assert round(lanes["hwctx.200001.13"]["busy_pct"], 3) == 2.069
+    assert round(lanes["hwctx.200001.14"]["busy_pct"], 3) == 3.559
+    assert round(lanes["hwctx.200001.15"]["busy_pct"], 3) == 63.185
+    # lane busy is an occupancy (union), never above 100%
+    for l in s["busy_pct_by_lane"]:
+        assert l["busy_pct"] <= 100.0
+    assert lanes["hwctx.200001.15"]["jobs"] == 432
+
+
 def test_per_process_attribution(trace_json):
     s = summarize(json.loads(trace_json.read_text()))
     assert len(s["per_process"]) == 1
@@ -77,6 +98,8 @@ def test_report_text_output(trace_json, capsys):
     assert rc == 0
     out = capsys.readouterr().out
     assert "NPU busy:" in out
+    assert "; aggregate, lanes below" in out
+    assert "lane hwctx.200001.15: 63.2%  (432 jobs)" in out
     assert "Jobs:               857" in out
     assert "15.73 / 17.77 / 18.16 ms" in out
     assert "Mailbox IRQ:        856" in out
@@ -90,6 +113,9 @@ def test_report_json_output(trace_json, capsys):
     assert data["jobs"] == 857
     assert data["latency_ms"]["p50"] == 15.730
     assert data["mailbox_irq"] == 856
+    lane = {l["hwctx"]: l for l in data["busy_pct_by_lane"]}
+    assert round(lane["hwctx.200001.15"]["busy_pct"], 3) == 63.185
+    assert lane["hwctx.200001.15"]["jobs"] == 432
 
 
 def test_report_exit_1_on_garbage(tmp_path, capsys):
