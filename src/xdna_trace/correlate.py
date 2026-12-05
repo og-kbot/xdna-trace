@@ -1,0 +1,193 @@
+"""xdna-trace correlate — join request spans onto a trace (M-A2 Task 3).
+
+    xdna-trace correlate TRACE.json --journal F [--sse F ...] [-o OUT]
+
+Post-processing only (SPEC A.2): the trace must carry clock metadata
+(recorded with xdna-trace >= 0.3); without it the join is refused —
+never guessed.
+
+Output:
+- a merged Perfetto JSON (default TRACE-stem + .correlated.json):
+  request spans as duration bars on a per-request `requests` lane
+  (pid = the journal's lemond pid), job bars and debug_point events
+  unchanged, plus a "correlation" section consumed by
+  `report --correlated`.
+- a per-request summary table on stdout:
+
+    req-1  2.55 s  36 jobs  58.3% lane-max  28.6 tok/s  p50 16.1 ms
+
+  tok/s appears only when SSE sidecars are supplied; jobs/lane-max/p50
+  come from job bars strictly contained in the request span
+  (start_ns <= ts <= end_ns).
+"""
+import json
+import os
+import sys
+
+from .adapters import lemonade_journal, sse_workload
+from .report import _nearest_rank, _union_duration_us
+from .spans import clock_from_trace, join_spans
+
+REQUESTS_CAT = "requests"
+
+
+def _events_ns(trace):
+    """traceEvents with ts converted microseconds -> monotonic ns."""
+    return [
+        {**e, "ts": int(e["ts"] * 1000)}
+        for e in trace["traceEvents"]
+        if isinstance(e, dict) and isinstance(e.get("ts"), (int, float))
+    ]
+
+
+def _job_bars(events):
+    return [
+        e
+        for e in events
+        if e.get("ph") == "X" and e.get("name") == "NPU job"
+    ]
+
+
+def per_request_stats(span, events):
+    """Containment stats for one request over its joined events."""
+    bars = _job_bars(events)
+    durs_ms = sorted(b["dur"] / 1000.0 for b in bars)
+    p50 = _nearest_rank(durs_ms, 50)
+    span_us = span.duration_ns / 1000.0
+    lanes = {}
+    for b in bars:
+        s = max(b["ts"], span.start_ns) / 1000.0
+        e = min(b["ts"] + b["dur"] * 1000, span.end_ns) / 1000.0
+        if e > s:
+            lanes.setdefault(b.get("args", {}).get("hwctx"), []).append((s, e))
+    lane_max = (
+        max(_union_duration_us(ivs) / span_us for ivs in lanes.values())
+        if lanes and span_us
+        else 0.0
+    )
+    return {
+        "request_id": span.request_id,
+        "pid": span.pid,
+        "label": span.label,
+        "start_ns": span.start_ns,
+        "end_ns": span.end_ns,
+        "duration_s": span.duration_ns / 1e9,
+        "jobs": len(bars),
+        "lane_max_pct": 100.0 * lane_max,
+        "p50_ms": p50,
+    }
+
+
+def build_merged(trace, joined, sse_records):
+    """trace + request bars + correlation section -> merged trace dict."""
+    merged = json.loads(json.dumps(trace))  # job bars / debug_points kept
+    events = merged["traceEvents"]
+    requests = []
+    for i, entry in enumerate(joined):
+        span = entry["span"]
+        stats = per_request_stats(span, entry["events"])
+        rec = sse_records.get(span.request_id) if sse_records else None
+        if rec is not None:
+            stats["completion_tokens"] = rec["completion_tokens"]
+            stats["tok_per_s"] = sse_workload.tok_per_s(rec, span)
+        requests.append(stats)
+        events.append(
+            {
+                "name": span.request_id,
+                "cat": REQUESTS_CAT,
+                "ph": "X",
+                "ts": span.start_ns / 1000.0,
+                "dur": float(span.duration_ns) / 1000.0,
+                "pid": span.pid,
+                "tid": 700000 + i,  # one track per request on the lane
+                "args": {
+                    "comm": "requests",
+                    "label": span.label,
+                    "jobs": stats["jobs"],
+                    **(
+                        {"tok_per_s": round(stats["tok_per_s"], 2)}
+                        if "tok_per_s" in stats
+                        else {}
+                    ),
+                },
+            }
+        )
+    events.append(
+        {
+            "name": "process_name",
+            "ph": "M",
+            "pid": joined[0]["span"].pid if joined else 0,
+            "tid": 0,
+            "args": {"name": "lemond-requests"},
+        }
+    )
+    merged["correlation"] = {"requests": requests}
+    return merged
+
+
+def fmt_summary(requests):
+    lines = []
+    for r in requests:
+        tok = f"  {r['tok_per_s']:.1f} tok/s" if "tok_per_s" in r else ""
+        p50 = f"  p50 {r['p50_ms']:.1f} ms" if r["p50_ms"] is not None else ""
+        lines.append(
+            f"{r['request_id']}  {r['duration_s']:.2f} s"
+            f"  {r['jobs']} jobs  {r['lane_max_pct']:.1f}% lane-max"
+            f"{tok}{p50}"
+        )
+    return "\n".join(lines)
+
+
+def main(args):
+    try:
+        with open(args.trace) as fh:
+            trace = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: cannot read trace {args.trace}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        clock = clock_from_trace(trace)
+    except Exception as exc:  # MissingClockMetadata
+        print(f"error: {args.trace}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        with open(args.journal) as fh:
+            spans = lemonade_journal.journal_spans_monotonic(trace, fh.read())
+    except OSError as exc:
+        print(f"error: cannot read journal {args.journal}: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"error: {args.journal}: {exc}", file=sys.stderr)
+        return 1
+
+    joined = join_spans(spans, _events_ns(trace))
+
+    sse_records = {}
+    if args.sse:
+        for i, path in enumerate(args.sse):
+            try:
+                rec = sse_workload.parse_sse_file(path)
+            except (OSError, ValueError) as exc:
+                print(f"error: cannot read SSE sidecar {path}: {exc}", file=sys.stderr)
+                return 1
+            if i >= len(spans):
+                print(
+                    f"warning: more SSE sidecars than journal requests; "
+                    f"ignoring {path}",
+                    file=sys.stderr,
+                )
+                continue
+            sse_records[spans[i].request_id] = rec
+
+    merged = build_merged(trace, joined, sse_records)
+
+    out = args.output
+    if out is None:
+        stem = args.trace[: -len(".json")] if args.trace.endswith(".json") else args.trace
+        out = stem + ".correlated.json"
+    with open(out, "w") as fh:
+        json.dump(merged, fh, separators=(",", ":"))
+
+    print(fmt_summary(merged["correlation"]["requests"]))
+    print(f"merged: {out} (clock offset {clock['realtime_ns'] - clock['monotonic_ns']} ns)")
+    return 0
