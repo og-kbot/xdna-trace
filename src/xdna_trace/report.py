@@ -1,8 +1,168 @@
-"""Report subcommand — summary statistics from a Chrome Trace export.
+"""xdna-trace report — summary statistics from a Chrome Trace export.
 
-Stub; implemented in Task 3(b).
+Job pairing rule (deliberate, documented per MA1-TASKS Task 3b):
+jobs are paired from `xdna_job` instant events keyed by fence
+(fence_ctx, fence_seqno); start = phase "job run", end = phase
+"signaling fence" (job completion). Busy % is strictly
+sum(end - start) / trace window from these event pairs — never
+median * count. The trace window is last - first timestamp over all
+parsed instant events.
+
+debug_point-aware accounting: amdxdna_debug_point events do NOT
+alter pair matching — the xdna_job fence keys are authoritative.
+debug_point "job pushed" events (ctx "hwctx.<pid>.<id>:<seq>") are
+used only for per-process attribution, joined to each pair via
+(hwctx, hseq).
+
+Overlapping jobs (concurrent hwctx lanes) can legitimately push the
+busy sum above 100% of the single window; the value is reported
+as-is.
+
+Percentiles are nearest-rank. Exit 0 on data, 1 on unparseable or
+empty input.
 """
+import glob
+import json
+import math
+import os
+import sys
+
+BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
 
 
-def main(argv=None):
-    raise NotImplementedError("report is implemented in Task 3(b)")
+def _nearest_rank(sorted_vals, pct):
+    if not sorted_vals:
+        return None
+    rank = max(1, math.ceil(pct / 100.0 * len(sorted_vals)))
+    return sorted_vals[rank - 1]
+
+
+def summarize(trace):
+    """Compute the summary dict from a Chrome Trace export dict."""
+    if not isinstance(trace, dict) or "traceEvents" not in trace:
+        raise ValueError("not a Chrome Trace export (missing traceEvents)")
+    events = [e for e in trace["traceEvents"] if e.get("ph") == "i"]
+    if not events:
+        raise ValueError("no instant events in trace")
+
+    ts_all = [e["ts"] for e in events]
+    window_us = max(ts_all) - min(ts_all)
+
+    jobs = {}
+    for e in events:
+        if e["name"] != "xdna_job":
+            continue
+        a = e["args"]
+        if "fence_ctx" not in a:
+            continue
+        key = (a["fence_ctx"], a["fence_seqno"])
+        d = jobs.setdefault(key, {})
+        if a["phase"] == "job run":
+            d.update(run=e["ts"], hwctx=a.get("hwctx"), hseq=a.get("hseq"))
+        elif a["phase"] == "signaling fence":
+            d["end"] = e["ts"]
+    pairs = [d for d in jobs.values() if "run" in d and "end" in d]
+
+    durations_ms = sorted((d["end"] - d["run"]) / 1000.0 for d in pairs)
+    busy_us = sum(d["end"] - d["run"] for d in pairs)
+
+    irq = sum(1 for e in events if e["name"] == "mbox_irq_handle")
+
+    # per-process attribution via debug_point "job pushed" joins
+    pushed_by = {}
+    for e in events:
+        if e["name"] == "amdxdna_debug_point":
+            a = e["args"]
+            if a.get("phase") == "job pushed" and a.get("ctx", "").startswith("hwctx."):
+                pushed_by[a["ctx"]] = (e["pid"], a.get("comm", str(e["pid"])))
+
+    per_process = {}
+    for d in pairs:
+        ctx_key = f"{d.get('hwctx')}:{d.get('hseq')}"
+        pid, comm = pushed_by.get(ctx_key, (d.get("hwctx"), "unknown"))
+        proc = per_process.setdefault(
+            comm, {"comm": comm, "pid": pid, "jobs": 0, "hwctx": {}}
+        )
+        proc["jobs"] += 1
+        proc["hwctx"][d.get("hwctx")] = proc["hwctx"].get(d.get("hwctx"), 0) + 1
+
+    n = len(pairs)
+    return {
+        "busy_pct": 100.0 * busy_us / window_us if window_us else 0.0,
+        "jobs": n,
+        "dispatch_per_s": n / (window_us / 1e6) if window_us else 0.0,
+        "latency_ms": {
+            "p50": _nearest_rank(durations_ms, 50),
+            "p95": _nearest_rank(durations_ms, 95),
+            "max": durations_ms[-1] if durations_ms else None,
+        },
+        "mailbox_irq": irq,
+        "irq_per_job": irq / n if n else None,
+        "window_s": window_us / 1e6,
+        "per_process": sorted(
+            per_process.values(), key=lambda p: -p["jobs"]
+        ),
+    }
+
+
+def _fmt(summary):
+    lines = []
+    lines.append(
+        f"NPU busy:           {summary['busy_pct']:.1f}%"
+        f"          ({BUSY_WINDOW_NOTE})"
+    )
+    lines.append(
+        f"Jobs:               {summary['jobs']}"
+        f"  (dispatch {summary['dispatch_per_s']:.1f}/s)"
+    )
+    lat = summary["latency_ms"]
+    lines.append(
+        f"Latency p50/p95/max {lat['p50']:.2f} / {lat['p95']:.2f} / "
+        f"{lat['max']:.2f} ms"
+    )
+    lines.append(
+        f"Mailbox IRQ:        {summary['mailbox_irq']}"
+        f"            ({summary['irq_per_job']:.2f} per job)"
+    )
+    lines.append(f"Trace window:       {summary['window_s']:.3f} s")
+    parts = []
+    for proc in summary["per_process"]:
+        hw = ", ".join(
+            f"{name} ({count})"
+            for name, count in sorted(
+                proc["hwctx"].items(), key=lambda kv: -kv[1]
+            )
+        )
+        parts.append(f"{proc['comm']}-{proc['pid']}: {proc['jobs']} jobs, {hw}")
+    lines.append("Per-process:        " + ("; ".join(parts) if parts else "n/a"))
+    return "\n".join(lines)
+
+
+def find_trace(path_arg):
+    """Explicit path, or the newest ./xdna-trace-*.json in cwd."""
+    if path_arg:
+        return path_arg
+    candidates = glob.glob("xdna-trace-*.json")
+    if not candidates:
+        return None
+    return max(candidates, key=os.path.getmtime)
+
+
+def main(args):
+    path = find_trace(args.trace)
+    if path is None or not os.path.isfile(path):
+        print("error: no trace JSON found (pass one or run in a directory "
+              "with xdna-trace-*.json)", file=sys.stderr)
+        return 1
+    try:
+        with open(path) as fh:
+            trace = json.load(fh)
+        summary = summarize(trace)
+    except (ValueError, json.JSONDecodeError) as exc:
+        print(f"error: {path}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(_fmt(summary))
+    return 0

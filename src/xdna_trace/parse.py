@@ -65,6 +65,7 @@ def parse_fields(rest):
             "fence_ctx": int(m.group("ctx")),
             "fence_seqno": int(m.group("seq")),
             "hwctx": m.group("hwctx"),
+            "hseq": int(m.group("hseq")),
             "phase": m.group("phase").strip(),
             "op": int(m.group("op")),
         }

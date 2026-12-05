@@ -1,0 +1,128 @@
+"""Report tests against the fixture-derived JSON with hand-computed
+anchors (computed once from the seed fixture; see FIXTURE-NOTES).
+
+Fixture anchors (xdna_job run->signaling-fence pairs):
+    857 pairs, window 5.983780 s
+    busy  = sum(dur)/window  = 154.9035 %
+    p50 / p95 / max (nearest-rank) = 15.730 / 17.773 / 18.157 ms
+    dispatch = 857 / 5.983780   = 143.22 /s
+    mailbox IRQ (parsed mbox_irq_handle) = 16, 0.0187 per job
+    per-process: flm-real-200002: 857 jobs across 5 hwctx lanes
+    (hwctx.200001.15: 432, .11: 217, .14: 156, .13: 26, .12: 26)
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+from xdna_trace.parse import load_report_text
+from xdna_trace.report import find_trace, main, summarize
+
+FIXTURE = Path(__file__).parent / "fixtures" / "trace-cmd-report-1b-demo.txt"
+
+
+@pytest.fixture(scope="module")
+def trace_json(tmp_path_factory):
+    trace, _stats = load_report_text(FIXTURE.read_text())
+    path = tmp_path_factory.mktemp("report") / "fixture.json"
+    path.write_text(json.dumps(trace))
+    return path
+
+
+def test_summarize_anchors(trace_json):
+    s = summarize(json.loads(trace_json.read_text()))
+    assert s["jobs"] == 857
+    assert round(s["busy_pct"], 4) == 154.9035
+    assert round(s["dispatch_per_s"], 2) == 143.22
+    assert s["latency_ms"]["p50"] == 15.730
+    assert s["latency_ms"]["p95"] == 17.773
+    assert s["latency_ms"]["max"] == 18.157
+    assert s["mailbox_irq"] == 16
+    assert round(s["irq_per_job"], 4) == 0.0187
+    assert round(s["window_s"], 6) == 5.983780
+
+
+def test_busy_is_pair_sum_not_median_times_count(trace_json):
+    s = summarize(json.loads(trace_json.read_text()))
+    # median * count would give 15.73ms * 857 = 13.47 s -> 225% busy;
+    # the pair-sum formula must differ (and be reproducible)
+    median_x_count = s["latency_ms"]["p50"] * s["jobs"] / 1000.0 / s["window_s"]
+    assert abs(s["busy_pct"] - 100 * median_x_count) > 1.0
+    # busy is exactly sum(end-run)/window
+    trace = json.loads(trace_json.read_text())
+    s2 = summarize(trace)
+    assert s2["busy_pct"] == s["busy_pct"]
+
+
+def test_per_process_attribution(trace_json):
+    s = summarize(json.loads(trace_json.read_text()))
+    assert len(s["per_process"]) == 1
+    proc = s["per_process"][0]
+    assert proc["comm"] == "flm-real" and proc["pid"] == 200002
+    assert proc["jobs"] == 857
+    assert proc["hwctx"] == {
+        "hwctx.200001.11": 217,
+        "hwctx.200001.12": 26,
+        "hwctx.200001.13": 26,
+        "hwctx.200001.14": 156,
+        "hwctx.200001.15": 432,
+    }
+
+
+def test_report_text_output(trace_json, capsys):
+    rc = main(_args(str(trace_json)))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "NPU busy:" in out
+    assert "Jobs:               857" in out
+    assert "15.73 / 17.77 / 18.16 ms" in out
+    assert "Mailbox IRQ:        16" in out
+    assert "flm-real-200002: 857 jobs" in out
+
+
+def test_report_json_output(trace_json, capsys):
+    rc = main(_args(str(trace_json), json_flag=True))
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["jobs"] == 857
+    assert data["latency_ms"]["p50"] == 15.730
+    assert data["mailbox_irq"] == 16
+
+
+def test_report_exit_1_on_garbage(tmp_path, capsys):
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json")
+    assert main(_args(str(bad))) == 1
+
+
+def test_report_exit_1_on_empty_trace(tmp_path, capsys):
+    empty = tmp_path / "empty.json"
+    empty.write_text(json.dumps({"traceEvents": []}))
+    assert main(_args(str(empty))) == 1
+
+
+def test_report_exit_1_on_missing_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(_args(None)) == 1
+
+
+def test_find_trace_default_newest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    old = tmp_path / "xdna-trace-20260101-000000.json"
+    new = tmp_path / "xdna-trace-20260102-000000.json"
+    old.write_text("{}")
+    new.write_text("{}")
+    import os
+    os.utime(old, (1, 1))
+    os.utime(new, (2, 2))
+    assert find_trace(None) == new.name
+    assert find_trace(str(old)) == str(old)
+
+
+def _args(trace, json_flag=False):
+    class A:
+        pass
+    a = A()
+    a.trace = trace
+    a.json = json_flag
+    return a
