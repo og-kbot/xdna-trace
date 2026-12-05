@@ -4,10 +4,11 @@ Task 3(a) closed the v0.1 gap: amdxdna_debug_point events (2,575 in
 the fixture) are now parsed as point events with phase labels on the
 submitting process's lane.
 
-Anchor arithmetic: 6,020 prefix-filtered instant events + 2,575
-debug_point events + 857 synthesized "NPU job" bars = 9,452 exported
-trace events (FIXTURE-NOTES: 6,877 + 2,575 = 9,452; the count is over
-exported trace events, excluding process_name metadata).
+Anchor arithmetic: 6,020 prefix-filtered instant events (after the
+comm-regex fix that recovers 840 `<idle>-0` mbox_irq_handle lines)
++ 2,575 debug_point events + 857 synthesized "NPU job" bars
+= 10,292 exported trace events (FIXTURE-NOTES: 6,877 + 2,575 = 9,452
+was the pre-fix count; the comm fix adds 840 IRQ lines).
 """
 from pathlib import Path
 
@@ -24,9 +25,9 @@ def _parse_fixture():
 
 def test_golden_event_count():
     _trace, stats = _parse_fixture()
-    # FIXTURE-NOTES: 6,877 + 2,575 = 9,452 parsed (exported) events
-    assert stats["exported"] == 9452
-    assert stats["events"] == 6020 + 2575
+    # 6,020 + 2,575 + 840 recovered <idle> IRQ lines = 9,435 instants
+    assert stats["exported"] == 10292
+    assert stats["events"] == 6020 + 2575 + 840
 
 
 def test_golden_job_bar_count():
@@ -88,6 +89,30 @@ def test_unhandled_known_event_counted():
     # mbox_rx_worker is handled; craft one that is known but unhandled
     # is impossible today, so assert the counter exists and is zero
     assert stats["unhandled_known"] == 0
+
+
+def test_idle_comm_lines_parse():
+    # the v0.1 gap: '<idle>-0' comms were dropped by the comm pattern,
+    # so mbox_irq_handle was undercounted (16 of 856 in the fixture)
+    _trace, _stats = _parse_fixture()
+    irq = [e for e in _trace["traceEvents"] if e["name"] == "mbox_irq_handle"]
+    assert len(irq) == 856
+    # firmware IRQ lane: pid 0, tid = -(cpu + 1), comm 'fw-irq'
+    first = irq[0]
+    assert first["pid"] == 0 and first["tid"] < 0
+    assert first["args"]["comm"] == "fw-irq"
+
+
+def test_bracketed_kernel_comm_parses():
+    text = (
+        "          <idle>-0     [003] d.h1. 78099.715312: "
+        "mbox_irq_handle:      xdna_mailbox.122\n"
+    )
+    trace, stats = load_report_text(text)
+    assert stats["events"] == 1
+    e = trace["traceEvents"][0]
+    assert e["pid"] == 0 and e["tid"] == -4
+    assert e["args"]["cpu"] == 3
 
 
 def test_debug_point_unparseable_line_counted():

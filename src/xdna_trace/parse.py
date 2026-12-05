@@ -34,8 +34,12 @@ KNOWN_EVENTS = frozenset(
     )
 )
 
+# comm is non-greedy up to the trailing "-PID [CPU]" anchor so kernel
+# comms with brackets, slashes, colons or spaces (e.g. "<idle>-0",
+# "kworker/u64:4-200102") all match; the v0.1 pattern dropped
+# "<idle>-0" lines and silently undercounted mbox_irq_handle.
 EVENT_RE = re.compile(
-    r"^\s*(?P<comm>[\w\-\./:]+)-(?P<pid>\d+)\s+\[(?P<cpu>\d+)\]\s+"
+    r"^\s*(?P<comm>.+?)-(?P<pid>\d+)\s+\[(?P<cpu>\d+)\]\s+"
     r"(?P<flags>[\w\.dDhH\.]*)\s+(?P<ts>[\d\.]+):\s+"
     r"(?P<event>[\w]+):\s*(?P<rest>.*)$"
 )

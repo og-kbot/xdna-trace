@@ -6,9 +6,12 @@ Fixture anchors (xdna_job run->signaling-fence pairs):
     busy  = sum(dur)/window  = 154.9035 %
     p50 / p95 / max (nearest-rank) = 15.730 / 17.773 / 18.157 ms
     dispatch = 857 / 5.983780   = 143.22 /s
-    mailbox IRQ (parsed mbox_irq_handle) = 16, 0.0187 per job
+    mailbox IRQ (parsed mbox_irq_handle) = 856, 0.9988 per job
+    (post comm-regex fix: '<idle>-0' lines now parse; was 16)
     per-process: flm-real-200002: 857 jobs across 5 hwctx lanes
     (hwctx.200001.15: 432, .11: 217, .14: 156, .13: 26, .12: 26)
+    per-lane busy (interval union / window):
+    .11 26.054%, .12 1.066%, .13 2.069%, .14 3.559%, .15 63.185%
 """
 import json
 from pathlib import Path
@@ -37,8 +40,8 @@ def test_summarize_anchors(trace_json):
     assert s["latency_ms"]["p50"] == 15.730
     assert s["latency_ms"]["p95"] == 17.773
     assert s["latency_ms"]["max"] == 18.157
-    assert s["mailbox_irq"] == 16
-    assert round(s["irq_per_job"], 4) == 0.0187
+    assert s["mailbox_irq"] == 856
+    assert round(s["irq_per_job"], 4) == 0.9988
     assert round(s["window_s"], 6) == 5.983780
 
 
@@ -76,7 +79,7 @@ def test_report_text_output(trace_json, capsys):
     assert "NPU busy:" in out
     assert "Jobs:               857" in out
     assert "15.73 / 17.77 / 18.16 ms" in out
-    assert "Mailbox IRQ:        16" in out
+    assert "Mailbox IRQ:        856" in out
     assert "flm-real-200002: 857 jobs" in out
 
 
@@ -86,7 +89,7 @@ def test_report_json_output(trace_json, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["jobs"] == 857
     assert data["latency_ms"]["p50"] == 15.730
-    assert data["mailbox_irq"] == 16
+    assert data["mailbox_irq"] == 856
 
 
 def test_report_exit_1_on_garbage(tmp_path, capsys):
