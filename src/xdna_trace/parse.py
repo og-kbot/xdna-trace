@@ -1,0 +1,157 @@
+"""Parse `trace-cmd report` text output of amdxdna tracepoints into
+Chrome Trace Event format (Perfetto / chrome://tracing).
+
+Port of the v0.1 prototype `xdna_trace_export.py` (baseline, stdlib
+only). This is a behavior-preserving port: it includes the prototype's
+known gap — events whose name matches neither the `xdna_*` nor `mbox_*`
+prefix (notably `amdxdna_debug_point`) are dropped. Task 3(a) closes
+that gap deliberately, in a separate commit with its own tests.
+
+Lanes (pid/tid mapping):
+  - submitting process (flm, lemond, ...) -> its real pid
+  - firmware IRQ  -> pid 0, tid = -(cpu + 1)
+  - kworker       -> its real tid
+"""
+import json
+import re
+
+EVENT_RE = re.compile(
+    r"^\s*(?P<comm>[\w\-\./:]+)-(?P<pid>\d+)\s+\[(?P<cpu>\d+)\]\s+"
+    r"(?P<flags>[\w\.dDhH\.]*)\s+(?P<ts>[\d\.]+):\s+"
+    r"(?P<event>[\w]+):\s*(?P<rest>.*)$"
+)
+
+JOB_RE = re.compile(
+    r"fence=\(context:(?P<ctx>\d+),\s*seqno:(?P<seq>\d+)\),\s*"
+    r"(?P<hwctx>[\w\.]+)\s*seq#:(?P<hseq>\d+)\s+(?P<phase>[\w ]+?),\s*op=(?P<op>\d+)"
+)
+
+
+def parse_fields(rest):
+    """mbox events look like: 'xdna_mailbox.137 id 0x1d000029 opcode 0x2'"""
+    m = JOB_RE.match(rest)
+    if m:
+        return {
+            "fence_ctx": int(m.group("ctx")),
+            "fence_seqno": int(m.group("seq")),
+            "hwctx": m.group("hwctx"),
+            "phase": m.group("phase").strip(),
+            "op": int(m.group("op")),
+        }
+    args = {}
+    m = re.match(r"^(xdna_mailbox\.\d+)\s+(.*)$", rest)
+    if m:
+        args["channel"] = m.group(1)
+        for key, val in re.findall(r"\b(id|opcode)\s+(\S+)", m.group(2)):
+            args[key] = val
+    else:
+        args["detail"] = rest.strip()
+    return args
+
+
+def parse_report(lines):
+    """Parse `trace-cmd report` text lines into a Chrome Trace dict.
+
+    Returns (trace_dict, stats) where stats counts parsed instant
+    events and synthesized job bars (regression anchors from
+    tests/fixtures/FIXTURE-NOTES.md: 6877 events, 857 bars on the
+    seed fixture).
+    """
+    events = []
+    for line in lines:
+        m = EVENT_RE.match(line)
+        if not m:
+            continue
+        name = m.group("event")
+        if not (name.startswith("mbox_") or name.startswith("xdna_")):
+            continue
+        comm, pid, cpu, ts = (
+            m.group("comm"),
+            int(m.group("pid")),
+            int(m.group("cpu")),
+            float(m.group("ts")),
+        )
+        args = parse_fields(m.group("rest"))
+        if name == "mbox_irq_handle":
+            # firmware IRQ on an idle core: give it its own lane
+            tpid, ttid, tcomm = 0, -(cpu + 1), "fw-irq"
+        elif name == "xdna_job":
+            # attribute job kworkers to the owning hwctx pid (e.g. hwctx.200009.13)
+            owner = int(args.get("hwctx", "0.0").split(".")[1]) if args.get(
+                "hwctx", ""
+            ).count(".") >= 2 else 0
+            tpid, ttid, tcomm = owner, owner, comm
+            args["owner_pid"] = owner
+        else:
+            tpid, ttid, tcomm = pid, pid, comm
+        events.append(
+            {
+                "name": name,
+                "cat": "amdxdna",
+                "ph": "i",  # instant event
+                "ts": ts * 1_000_000,  # seconds -> microseconds
+                "pid": tpid,
+                "tid": ttid,
+                "args": {"comm": tcomm, "cpu": cpu, **args},
+            }
+        )
+    # attach process names so Perfetto renders lane labels
+    # synthesize duration events for xdna_job: submit("sent to device")
+    # until completion("signaling fence"), keyed by fence (ctx,seq)
+    jobs = {}
+    for e in events:
+        a = e["args"]
+        if e["name"] == "xdna_job" and "fence_ctx" in a:
+            key = (a["fence_ctx"], a["fence_seqno"])
+            if a["phase"] == "sent to device":
+                jobs[key] = {"start": e["ts"], "args": a}
+            elif a["phase"] == "signaling fence" and key in jobs:
+                jobs[key]["end"] = e["ts"]
+    bars = []
+    for i, (key, j) in enumerate(sorted(jobs.items())):
+        if "end" not in j:
+            continue
+        bars.append(
+            {
+                "name": "NPU job",
+                "cat": "amdxdna",
+                "ph": "X",
+                "ts": j["start"],
+                "dur": j["end"] - j["start"],
+                "pid": j["args"].get("owner_pid", 0),
+                "tid": 999000 + i % 64,
+                "args": {
+                    "comm": "npu-jobs",
+                    "fence": str(key),
+                    "hwctx": j["args"]["hwctx"],
+                    "op": j["args"]["op"],
+                },
+            }
+        )
+    named = {}
+    for e in events:
+        named.setdefault((e["pid"], e["tid"]), e["args"]["comm"])
+    meta = [
+        {
+            "name": "process_name",
+            "ph": "M",
+            "pid": pid,
+            "tid": 0,
+            "args": {"name": f"{comm}"},
+        }
+        for (pid, _tid), comm in named.items()
+    ]
+    stats = {
+        "events": len(events),
+        "job_bars": len(bars),
+        "exported": len(events) + len(bars),
+    }
+    return {"traceEvents": events + bars + meta}, stats
+
+
+def load_report_text(text):
+    return parse_report(text.splitlines())
+
+
+def dump(trace, fh):
+    json.dump(trace, fh, separators=(",", ":"))

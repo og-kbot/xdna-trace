@@ -1,0 +1,87 @@
+"""xdna-trace — capture and analyze amdxdna NPU kernel tracepoints.
+
+Usage:
+  xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
+  xdna-trace report [TRACE.json] [--json]
+  xdna-trace probe
+
+See README.md; SPEC A.1/A.2 for the feature set and non-goals
+(no TUI, no streaming stat, no eBPF, no HTTP proxy correlation).
+"""
+import argparse
+import sys
+
+from . import __version__
+from . import report as report_mod
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="xdna-trace",
+        description="Capture and analyze amdxdna NPU kernel tracepoints",
+    )
+    p.add_argument("--version", action="version", version=__version__)
+    sub = p.add_subparsers(dest="command")
+
+    rec = sub.add_parser(
+        "record", help="enable amdxdna tracepoints and capture a trace"
+    )
+    rec.add_argument(
+        "--duration",
+        type=float,
+        default=None,
+        metavar="S",
+        help="capture for S seconds (default) instead of a child command",
+    )
+    rec.add_argument(
+        "-o",
+        "--output",
+        dest="prefix",
+        default=None,
+        metavar="PREFIX",
+        help="output prefix (default ./xdna-trace-YYYYmmdd-HHMMSS)",
+    )
+    rec.add_argument(
+        "cmd",
+        nargs=argparse.REMAINDER,
+        help="workload command after '--' (otherwise --duration sleep)",
+    )
+
+    rep = sub.add_parser("report", help="summarize a trace JSON export")
+    rep.add_argument(
+        "trace",
+        nargs="?",
+        default=None,
+        help="trace JSON (default: newest ./xdna-trace-*.json)",
+    )
+    rep.add_argument(
+        "--json", action="store_true", help="emit the summary as JSON"
+    )
+
+    sub.add_parser("probe", help="check tracepoint availability and drift")
+
+    return p
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 2
+    if args.command == "report":
+        return report_mod.main(args)
+    if args.command == "record":
+        from . import record
+
+        return record.main(args)
+    if args.command == "probe":
+        from . import tracepoints
+
+        try:
+            tracepoints.probe()
+        except NotImplementedError as exc:
+            print(f"probe: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    return 2

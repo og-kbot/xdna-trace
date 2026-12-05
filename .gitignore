@@ -1,0 +1,8 @@
+*.dat
+__pycache__/
+dist/
+*.egg-info/
+.pytest_cache/
+xdna-trace-*.json
+xdna-trace-*.txt
+.pi-sessions/
