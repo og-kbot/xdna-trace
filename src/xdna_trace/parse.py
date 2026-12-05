@@ -2,10 +2,16 @@
 Chrome Trace Event format (Perfetto / chrome://tracing).
 
 Port of the v0.1 prototype `xdna_trace_export.py` (baseline, stdlib
-only). This is a behavior-preserving port: it includes the prototype's
-known gap — events whose name matches neither the `xdna_*` nor `mbox_*`
-prefix (notably `amdxdna_debug_point`) are dropped. Task 3(a) closes
-that gap deliberately, in a separate commit with its own tests.
+only), extended (v0.2 Task 3a) to parse `amdxdna_debug_point` as point
+events with phase labels ("job received", "job pushed", ...) on the
+submitting process's lane. The v0.1 prefix-filter gap that dropped
+these events is closed deliberately here.
+
+Event-name policy:
+- handled names are counted and parsed;
+- known-but-unhandled names are counted in stats["unhandled_known"];
+- unknown names produce a stderr warning per name (never silent) and
+  are counted in stats["unknown"].
 
 Lanes (pid/tid mapping):
   - submitting process (flm, lemond, ...) -> its real pid
@@ -14,6 +20,19 @@ Lanes (pid/tid mapping):
 """
 import json
 import re
+import sys
+
+# Events known to the parser (mirrors tracepoints.KNOWN_EVENTS).
+KNOWN_EVENTS = frozenset(
+    (
+        "amdxdna_debug_point",
+        "mbox_irq_handle",
+        "mbox_rx_worker",
+        "mbox_set_head",
+        "mbox_set_tail",
+        "xdna_job",
+    )
+)
 
 EVENT_RE = re.compile(
     r"^\s*(?P<comm>[\w\-\./:]+)-(?P<pid>\d+)\s+\[(?P<cpu>\d+)\]\s+"
@@ -25,6 +44,17 @@ JOB_RE = re.compile(
     r"fence=\(context:(?P<ctx>\d+),\s*seqno:(?P<seq>\d+)\),\s*"
     r"(?P<hwctx>[\w\.]+)\s*seq#:(?P<hseq>\d+)\s+(?P<phase>[\w ]+?),\s*op=(?P<op>\d+)"
 )
+
+# amdxdna_debug_point rest: 'flm-real:0 job received' or
+# 'hwctx.200001.13:52 job pushed'
+DEBUG_POINT_RE = re.compile(r"^(?P<ctx>[\w\.\-:]+)\s+(?P<phase>[\w ]+)$")
+
+
+def parse_debug_point(rest):
+    m = DEBUG_POINT_RE.match(rest.strip())
+    if not m:
+        return None
+    return {"ctx": m.group("ctx"), "phase": m.group("phase").strip()}
 
 
 def parse_fields(rest):
@@ -53,17 +83,37 @@ def parse_report(lines):
     """Parse `trace-cmd report` text lines into a Chrome Trace dict.
 
     Returns (trace_dict, stats) where stats counts parsed instant
-    events and synthesized job bars (regression anchors from
-    tests/fixtures/FIXTURE-NOTES.md: 6877 events, 857 bars on the
-    seed fixture).
+    events, synthesized job bars, debug_point events, and unhandled /
+    unknown event names (regression anchors from
+    tests/fixtures/FIXTURE-NOTES.md: 9,452 exported events — 6,020
+    prefix-filtered + 2,575 debug_point + 857 bars — on the seed
+    fixture).
     """
     events = []
+    debug_points = 0
+    unhandled_known = 0
+    unknown = {}
     for line in lines:
         m = EVENT_RE.match(line)
         if not m:
             continue
         name = m.group("event")
-        if not (name.startswith("mbox_") or name.startswith("xdna_")):
+        handled = (
+            name.startswith("mbox_")
+            or name.startswith("xdna_")
+            or name == "amdxdna_debug_point"
+        )
+        if not handled:
+            if name in KNOWN_EVENTS:
+                unhandled_known += 1
+            else:
+                unknown[name] = unknown.get(name, 0) + 1
+                if unknown[name] == 1:
+                    print(
+                        f"warning: unknown tracepoint '{name}' "
+                        "(counted, not parsed)",
+                        file=sys.stderr,
+                    )
             continue
         comm, pid, cpu, ts = (
             m.group("comm"),
@@ -82,6 +132,14 @@ def parse_report(lines):
             ).count(".") >= 2 else 0
             tpid, ttid, tcomm = owner, owner, comm
             args["owner_pid"] = owner
+        elif name == "amdxdna_debug_point":
+            dp = parse_debug_point(m.group("rest"))
+            if dp is None:
+                unknown[name] = unknown.get(name, 0) + 1
+                continue
+            debug_points += 1
+            args.update(dp)
+            tpid, ttid, tcomm = pid, pid, comm
         else:
             tpid, ttid, tcomm = pid, pid, comm
         events.append(
@@ -145,6 +203,9 @@ def parse_report(lines):
         "events": len(events),
         "job_bars": len(bars),
         "exported": len(events) + len(bars),
+        "debug_point": debug_points,
+        "unhandled_known": unhandled_known,
+        "unknown": unknown,
     }
     return {"traceEvents": events + bars + meta}, stats
 
