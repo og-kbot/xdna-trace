@@ -80,8 +80,13 @@ def main(argv=None):
 
         try:
             tracepoints.probe()
-        except NotImplementedError as exc:
-            print(f"probe: {exc}", file=sys.stderr)
+        except tracepoints.TracepointDrift as exc:
+            print(f"error: {exc}", file=sys.stderr)
             return 2
+        print(f"amdxdna tracepoints OK under {tracepoints.SYSFS_ROOT}")
         return 0
     return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
