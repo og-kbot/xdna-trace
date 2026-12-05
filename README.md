@@ -4,6 +4,10 @@ Capture and analyze amdxdna NPU kernel tracepoints: `trace-cmd
 start/stop/extract` capture wrapper plus a `trace-cmd report` text
 parser exporting Chrome Trace JSON (opens in ui.perfetto.dev).
 
+What this is and isn't (vs. nvtop and friends): see
+[docs/POSITIONING.md](docs/POSITIONING.md). Short version: profiler
+and evidence generator, not a live monitor.
+
 ## Usage
 
     xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
