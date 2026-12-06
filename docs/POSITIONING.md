@@ -1,4 +1,4 @@
-# Positioning — what xdna-trace is, and what it is not
+# What xdna-trace is, and what it is not
 
 One paragraph, for a developer deciding whether to install this:
 
@@ -15,15 +15,15 @@ One paragraph, for a developer deciding whether to install this:
 | Layer | Question answered | Tool |
 |-------|-------------------|------|
 | Ambient awareness | "Is the NPU busy right now? Who's on it? Hot? How much memory?" | **nvtop** (fdinfo/sysfs/hwmon counters, live TUI — and it supports amdxdna) |
-| Investigation & evidence | "Which request caused this? What did each job cost? Where did the time go?" | **xdna-trace** |
+| Investigation & evidence | "Which request caused this? What did each job cost? Where did the time go?" | **xdna-trace** (this tool) |
 | Continuous telemetry / regression gates | "Did tok/s regress between commits?" | benchmarks + fixtures in this repo (CI-able, headless) |
 
-We do not compete in nvtop's lane; our v1 explicitly excludes live
+This tool does not compete in nvtop's lane; v1 explicitly excludes live
 TUI views and power/temperature tiles (telemetry unreliable on 17f0;
-that problem belongs to battery-discharge methodology, not to a
+that problem belongs to battery-discharge methodology, not to this
 tracing tool).
 
-## Why a developer installs this (concrete)
+## Why a developer installs this tool
 
 1. **Post-mortem causality.** "FLM returned nothing" / "generation got
    slow at 14:32" → `xdna-trace record` around the incident → report
@@ -33,12 +33,11 @@ tracing tool).
    (request↔job causality, per-job firmware IPC) does not exist in
    counter interfaces.
 2. **Evidence for upstream.** Issues filed with a Perfetto trace and
-   per-job numbers get triaged; issues filed with "it's slow" don't.
-   This tool exists because we file those issues.
+   per-job numbers are likely get triaged and attention; issues filed with "it's slow" do not. This tool exists for testing and troubleshooting and because I couldn't find one. 
 3. **Regression gates.** Fixture corpus + paired tok/s benchmarks run
    headless in CI — a TUI monitor cannot gate a build.
 
-## Explicitly not us
+## Explicitly non-goals
 
 - **Not a monitor.** No continuous screen, no temperature/fan/clock
   tiles. Use nvtop for the glance; use xdna-trace when you need the
@@ -48,5 +47,5 @@ tracing tool).
   here requires out-of-tree modules.
 - **Not engine-locked.** The correlation join layer consumes generic
   request spans (`pid/tid/start_ns/end_ns/request_id/label`); Lemonade
-  is the first adapter, not the assumption. A second runtime adapter
+  is the first adapter. A second runtime adapter
   is welcome once a second consumer exists.
