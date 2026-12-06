@@ -1,5 +1,7 @@
 # xdna-trace
 
+[![CI](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml)
+
 Capture and analyze amdxdna NPU kernel tracepoints: `trace-cmd
 start/stop/extract` capture wrapper plus a `trace-cmd report` text
 parser exporting Chrome Trace JSON (opens in ui.perfetto.dev).

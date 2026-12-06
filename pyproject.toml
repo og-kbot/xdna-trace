@@ -4,10 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xdna-trace"
-version = "0.2.0"
-description = "Capture and analyze amdxdna NPU kernel tracepoints"
+version = "0.3.0"
+description = "Profiler and evidence generator for the AMD XDNA NPU: capture amdxdna kernel tracepoints, correlate with inference requests, export Perfetto traces"
+readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["amd", "xdna", "npu", "ryzen-ai", "tracing", "perfetto", "profiler"]
+
+[project.urls]
+Homepage = "https://github.com/og-kbot/xdna-trace"
+Documentation = "https://github.com/og-kbot/xdna-trace/blob/main/docs/POSITIONING.md"
 
 [project.scripts]
 xdna-trace = "xdna_trace.cli:main"
