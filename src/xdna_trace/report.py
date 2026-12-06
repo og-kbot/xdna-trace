@@ -194,6 +194,23 @@ def find_trace(path_arg):
     return max(candidates, key=os.path.getmtime)
 
 
+def fmt_request_sections(correlation):
+    """Per-request sections from a correlate merged JSON."""
+    lines = ["Requests (correlated):"]
+    for r in correlation.get("requests", []):
+        tok = (
+            f"  {r['tok_per_s']:.1f} tok/s  ({r['completion_tokens']} tokens)"
+            if "tok_per_s" in r
+            else ""
+        )
+        p50 = f"  p50 {r['p50_ms']:.1f} ms" if r.get("p50_ms") is not None else ""
+        lines.append(
+            f"  {r['request_id']}  {r['duration_s']:.2f} s"
+            f"  {r['jobs']} jobs  {r['lane_max_pct']:.1f}% lane-max{tok}{p50}"
+        )
+    return "\n".join(lines) if len(lines) > 1 else "Requests (correlated): none"
+
+
 def main(args):
     path = find_trace(args.trace)
     if path is None or not os.path.isfile(path):
@@ -211,4 +228,19 @@ def main(args):
         print(json.dumps(summary, indent=2))
     else:
         print(_fmt(summary))
+    if getattr(args, "correlated", None):
+        try:
+            with open(args.correlated) as fh:
+                correlation = json.load(fh).get("correlation")
+        except (OSError, json.JSONDecodeError, AttributeError) as exc:
+            print(f"error: cannot read {args.correlated}: {exc}", file=sys.stderr)
+            return 1
+        if correlation is None:
+            print(
+                f"error: {args.correlated} has no correlation section "
+                "(not a correlate output)",
+                file=sys.stderr,
+            )
+            return 1
+        print(fmt_request_sections(correlation))
     return 0

@@ -2,7 +2,8 @@
 
 Usage:
   xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
-  xdna-trace report [TRACE.json] [--json]
+  xdna-trace report [TRACE.json] [--json] [--correlated M.json]
+  xdna-trace correlate TRACE.json --journal F [--sse F ...]
   xdna-trace probe
 
 See README.md; SPEC A.1/A.2 for the feature set and non-goals
@@ -57,6 +58,37 @@ def build_parser():
     rep.add_argument(
         "--json", action="store_true", help="emit the summary as JSON"
     )
+    rep.add_argument(
+        "--correlated",
+        default=None,
+        metavar="MERGED.json",
+        help="per-request sections from a correlate output",
+    )
+
+    cor = sub.add_parser(
+        "correlate",
+        help="join request spans (journal/SSE) onto a trace",
+    )
+    cor.add_argument("trace", help="trace JSON (must carry clock metadata)")
+    cor.add_argument(
+        "--journal", required=True, help="lemond journal text file"
+    )
+    cor.add_argument(
+        "--sse",
+        action="append",
+        dest="sse",
+        default=None,
+        metavar="FILE",
+        help="SSE .jsonl sidecar (repeatable; assigned to requests in "
+        "journal order)",
+    )
+    cor.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        metavar="OUT",
+        help="merged JSON path (default TRACE-stem.correlated.json)",
+    )
 
     sub.add_parser("probe", help="check tracepoint availability and drift")
 
@@ -71,6 +103,10 @@ def main(argv=None):
         return 2
     if args.command == "report":
         return report_mod.main(args)
+    if args.command == "correlate":
+        from . import correlate
+
+        return correlate.main(args)
     if args.command == "record":
         from . import record
 

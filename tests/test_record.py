@@ -12,7 +12,8 @@ import textwrap
 
 import pytest
 
-from xdna_trace import record
+from xdna_trace import record, spans
+from xdna_trace.spans import clock_from_trace
 from xdna_trace.tracepoints import KNOWN_EVENTS, SUBSYSTEM
 
 REPORT_TEXT = "\n".join(
@@ -287,3 +288,47 @@ def test_child_workload_invoked(env):
     assert marker.exists()
     flat = [" ".join(i) for i in _invocations(env)]
     assert "start -e amdxdna" in flat
+
+
+# --- record-side clock sampling ----------------------------------------
+
+
+
+def test_sample_clock_shape():
+    clock = spans.sample_clock()
+    assert set(clock) == {"realtime_ns", "monotonic_ns"}
+    assert all(isinstance(v, int) for v in clock.values())
+    # realtime_ns is epoch-scale, monotonic_ns is uptime-scale
+    assert clock["realtime_ns"] > 1_600_000_000_000_000_000
+    assert 0 < clock["monotonic_ns"] < clock["realtime_ns"]
+
+
+def test_record_embeds_clock_metadata(env):
+    rc = _run_record(env, duration=0)
+    assert rc == 0
+    json_path = env.prefix + ".json"
+    with open(json_path) as fh:
+        trace = json.load(fh)
+    assert "clock" in trace
+    clock = trace["clock"]
+    assert set(clock) == {"realtime_ns", "monotonic_ns"}
+    assert all(isinstance(v, int) for v in clock.values())
+    # round-trip: metadata is usable by the join layer
+    assert clock_from_trace(trace) == clock
+
+
+def test_record_samples_clock_before_trace_cmd_start(env, monkeypatch):
+    real_sample_clock = record.sample_clock
+
+    def logged_sample():
+        with open(env.log, "a") as fh:
+            fh.write("SAMPLE_CLOCK\n")
+        return real_sample_clock()
+
+    monkeypatch.setattr(record, "sample_clock", logged_sample)
+    rc = _run_record(env, duration=0)
+    assert rc == 0
+    lines = env.log.read_text().splitlines()
+    assert lines.index("SAMPLE_CLOCK") < next(
+        i for i, l in enumerate(lines) if l.startswith("start")
+    )

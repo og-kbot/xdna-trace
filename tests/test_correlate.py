@@ -1,0 +1,181 @@
+"""Offline tests for `xdna-trace correlate` + report integration
+(M-A2 Task 3), against the paired fixtures (see tests/test_adapters.py
+header for the clock-metadata augmentation note).
+
+Deviation from the task brief, documented deliberately: strict
+containment (start_ns <= ts <= end_ns) with the fixtures' documented
+clock pair gives 36 in-span job bars for pair1/req-1, not 54. The
+pair1 trace's first event sits 2.26 s after the request start and its
+last 18 job bars land within ~0.16 s after "Streaming completed" —
+the trace covers only the decode tail of the request. 54 is the
+trace's TOTAL job-bar count; strict containment is kept as the honest
+per-request attribution.
+"""
+import json
+
+import pytest
+
+from xdna_trace import correlate, report
+from xdna_trace.cli import build_parser
+
+FIX = "tests/fixtures"
+
+# containment ground truth derived from the fixtures' clock pair
+PAIR1_REQ1_JOBS = 36
+PAIR2_REQ2_JOBS = 31
+PAIR1_TOTAL_BARS = 54
+PAIR1_DEBUG_POINTS = 163
+
+
+def run_correlate(trace, journal, out, sse=(), extra=()):
+    argv = ["correlate", trace, "--journal", journal]
+    for s in sse:
+        argv += ["--sse", s]
+    argv += ["-o", str(out)] + list(extra)
+    args = build_parser().parse_args(argv)
+    return correlate.main(args)
+
+
+def load(path):
+    with open(path) as fh:
+        return json.load(fh)
+
+
+def test_merged_json_structure(tmp_path):
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json",
+        f"{FIX}/ma2-lemond-journal.txt",
+        out=out,
+        sse=[f"{FIX}/ma2_gen1.jsonl"],
+    )
+    assert rc == 0
+    merged = load(out)
+    orig = load(f"{FIX}/ma2-pair1.json")
+
+    # requests lane present: one duration bar per request, one track each
+    reqs = [e for e in merged["traceEvents"] if e.get("cat") == "requests"]
+    assert [r["name"] for r in reqs] == ["req-1", "req-2"]
+    assert all(r["ph"] == "X" and r["pid"] == 200101 for r in reqs)
+    assert len({r["tid"] for r in reqs}) == 2  # one track per request
+    # spans ordered and equal to journal ground truth (2.553 s / 2.516 s)
+    assert reqs[0]["ts"] <= reqs[1]["ts"]
+    assert reqs[0]["dur"] == pytest.approx(2_553_000.0)
+    assert reqs[1]["dur"] == pytest.approx(2_516_000.0)
+    # lane label metadata
+    meta = [e for e in merged["traceEvents"] if e.get("ph") == "M"]
+    assert any(
+        m["pid"] == 200101 and m["args"]["name"] == "lemond-requests" for m in meta
+    )
+    # job bars and debug_point events unchanged
+    bars = [e for e in merged["traceEvents"] if e.get("ph") == "X" and e.get("name") == "NPU job"]
+    assert len(bars) == PAIR1_TOTAL_BARS
+    assert bars == [e for e in orig["traceEvents"] if e.get("ph") == "X" and e.get("name") == "NPU job"]
+    dps = [e for e in merged["traceEvents"] if e.get("name") == "amdxdna_debug_point"]
+    assert len(dps) == PAIR1_DEBUG_POINTS
+    # flm-real debug_point lane events kept
+    assert any(e["args"].get("phase") == "job received" for e in dps)
+    # correlation section
+    requests = merged["correlation"]["requests"]
+    assert [r["request_id"] for r in requests] == ["req-1", "req-2"]
+    assert requests[0]["completion_tokens"] == 73
+    assert requests[0]["tok_per_s"] == pytest.approx(73 / 2.553, rel=1e-6)
+
+
+def test_per_request_job_counts_match_containment(tmp_path):
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt", out=out
+    )
+    assert rc == 0
+    requests = load(out)["correlation"]["requests"]
+    assert requests[0]["jobs"] == PAIR1_REQ1_JOBS
+    assert requests[1]["jobs"] == 0  # pair1 trace lies outside req-2
+    # cross-check: count bars by the same containment rule independently
+    trace = load(f"{FIX}/ma2-pair1.json")
+    r = requests[0]
+    bars = [
+        e
+        for e in trace["traceEvents"]
+        if e.get("ph") == "X" and e.get("name") == "NPU job"
+    ]
+    assert sum(1 for b in bars if r["start_ns"] <= b["ts"] * 1000 <= r["end_ns"]) == PAIR1_REQ1_JOBS
+
+
+def test_pair2_request_correlation(tmp_path):
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair2.json",
+        f"{FIX}/ma2-lemond-journal.txt",
+        out=out,
+        sse=[f"{FIX}/ma2_gen2.jsonl"],
+    )
+    assert rc == 0
+    requests = load(out)["correlation"]["requests"]
+    assert requests[1]["jobs"] == PAIR2_REQ2_JOBS
+    assert requests[0]["jobs"] == 0
+
+
+def test_summary_table_toks_formatting(capsys, tmp_path):
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json",
+        f"{FIX}/ma2-lemond-journal.txt",
+        out=out,
+        sse=[f"{FIX}/ma2_gen1.jsonl"],
+    )
+    assert rc == 0
+    lines = capsys.readouterr().out.splitlines()
+    req1 = lines[0]
+    # req-1  2.55 s  36 jobs  8.1% lane-max  28.6 tok/s  p50 16.1 ms
+    assert req1.startswith("req-1  2.55 s  36 jobs  ")
+    assert "lane-max" in req1
+    assert "28.6 tok/s" in req1
+    assert "p50 16.1 ms" in req1
+    # no SSE sidecar -> no tok/s column
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt", out=out
+    )
+    assert rc == 0
+    req1 = capsys.readouterr().out.splitlines()[0]
+    assert "tok/s" not in req1
+
+
+def test_refuses_join_without_clock_metadata(tmp_path, capsys):
+    trace = load(f"{FIX}/ma2-pair1.json")
+    del trace["clock"]
+    bare = tmp_path / "bare.json"
+    bare.write_text(json.dumps(trace))
+    rc = run_correlate(str(bare), f"{FIX}/ma2-lemond-journal.txt", out=tmp_path / "m.json")
+    assert rc == 1
+    assert "refusing to guess" in capsys.readouterr().err
+
+
+def test_report_correlated_sections(capsys, tmp_path):
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json",
+        f"{FIX}/ma2-lemond-journal.txt",
+        out=out,
+        sse=[f"{FIX}/ma2_gen1.jsonl"],
+    )
+    assert rc == 0
+    args = build_parser().parse_args(
+        ["report", f"{FIX}/ma2-pair1.json", "--correlated", str(out)]
+    )
+    capsys.readouterr()
+    assert report.main(args) == 0
+    outtext = capsys.readouterr().out
+    assert "Requests (correlated):" in outtext
+    assert "req-1  2.55 s  36 jobs" in outtext
+    assert "28.6 tok/s  (73 tokens)" in outtext
+    # trace stats and request sections coexist
+    assert "NPU busy:" in outtext
+
+
+def test_report_correlated_requires_correlation_section(tmp_path, capsys):
+    args = build_parser().parse_args(
+        ["report", f"{FIX}/ma2-pair1.json", "--correlated", f"{FIX}/ma2-pair1.json"]
+    )
+    assert report.main(args) == 1
+    assert "no correlation section" in capsys.readouterr().err

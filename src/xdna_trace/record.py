@@ -31,6 +31,7 @@ import time
 from datetime import datetime
 
 from . import parse, tracepoints
+from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
 
 # Module-level so tests can inject a fake /sys root.
@@ -201,6 +202,9 @@ def main(args):
     interrupted = False
     try:
         try:
+            # SPEC M-A2: sample the clock pair BEFORE tracing starts so
+            # the realtime<->monotonic offset covers the whole capture.
+            clock = sample_clock()
             _run([TRACE_CMD, "start", "-e", SUBSYSTEM])
             started = True
             workload_rc = _run_workload(cmd, args.duration)
@@ -222,6 +226,7 @@ def main(args):
             _run([TRACE_CMD, "reset"])
             proc = _run([TRACE_CMD, "report", dat], capture=True)
             trace, stats = parse.parse_report(proc.stdout.splitlines())
+            trace["clock"] = clock
             with open(json_path, "w") as fh:
                 parse.dump(trace, fh)
             if stats["exported"] == 0:
