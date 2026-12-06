@@ -2,94 +2,223 @@
 
 [![CI](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml)
 
-Capture and analyze amdxdna NPU kernel tracepoints: `trace-cmd
-start/stop/extract` capture wrapper plus a `trace-cmd report` text
-parser exporting Chrome Trace JSON (opens in ui.perfetto.dev).
+> `xdna-trace` is a **profiler and evidence generator for the AMD XDNA
+> NPU**. It captures every kernel job and firmware IPC event with
+> microsecond timestamps, correlates them with the inference requests
+> that caused them, and hands you a summary plus a Perfetto trace you
+> can read in a browser and paste into a bug report. When something on
+> the NPU is slow, stalled, or silent, it answers *why* — per job, per
+> request — with artifacts.
 
-What this is and isn't (vs. nvtop and friends): see
-[docs/POSITIONING.md](docs/POSITIONING.md). Short version: profiler
-and evidence generator, not a live monitor.
+## Where this fits (and where it doesn't)
+
+| Layer | Question answered | Tool |
+|-------|-------------------|------|
+| Ambient awareness | "Is the NPU busy right now? Who's on it? Hot?" | **nvtop** (counter-based live TUI — supports amdxdna) |
+| Investigation & evidence | "Which request caused this? What did each job cost? Where did the time go?" | **xdna-trace** (this tool) |
+| Continuous telemetry / regression gates | "Did tok/s regress between commits?" | benchmarks + fixtures in this repo (CI-able, headless) |
+
+- **Not a monitor.** No live screen, no temperature/power tiles. Use
+  nvtop for the glance; use xdna-trace for the autopsy.
+- **Not a kernel change.** Userspace-only: reads the amdxdna
+  tracepoints mainline already exposes. Works with the in-tree
+  driver; nothing here requires out-of-tree modules.
+- **Not engine-locked.** The correlation join layer consumes generic
+  request spans; Lemonade is the first adapter. A second runtime
+  adapter is welcome once a second consumer exists.
+
+Measured tracing overhead: **+0.38% tok/s** on a 1B decode benchmark
+(see [benchmarks/RESULTS.md](benchmarks/RESULTS.md)) — cheap enough to
+leave on while you reproduce an incident.
+
+## Requirements
+
+- Linux, kernel ≥ 6.14 with in-tree `amdxdna` driver and an AMD XDNA
+  NPU (Ryzen AI). Other platforms: the parser/tests still run (fully
+  offline fixture suite), but there is nothing to trace.
+- `trace-cmd` ≥ 3.4 (tested with 3.4.0; `record` works around its
+  SIGINT flush bug, see below).
+- Python ≥ 3.12, stdlib only.
+- `record` needs root (it re-execs itself via `sudo`); `report` /
+  `correlate` / `probe` do not.
+
+## Install
+
+```bash
+git clone https://github.com/og-kbot/xdna-trace
+cd xdna-trace
+python -m venv .venv && .venv/bin/pip install -e .
+# or: pipx install .
+```
 
 ## Usage
 
-    xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
-    xdna-trace report [TRACE.json] [--json] [--correlated MERGED.json]
-    xdna-trace correlate TRACE.json --journal F [--sse F ...] [-o OUT]
-    xdna-trace probe
+Four commands:
 
-- `record` requires root; it re-execs itself via `sudo` if needed.
-  Capture uses the verified pattern: `trace-cmd start -e amdxdna` →
-  workload → `trace-cmd stop` → `trace-cmd extract` (never
-  `trace-cmd record` + SIGINT, which yields eventless dat files on
-  trace-cmd 3.4.0). Tracepoint enable state is saved and restored
-  (also on SIGINT/SIGTERM); if restore fails the saved state file
-  `PREFIX.tracepoint-state.txt` is printed loudly.
-- `report` prints NPU busy %, job count, latency percentiles,
-  mailbox IRQ count, per-process attribution; `--json` emits the same
-  fields as one JSON object. `--correlated MERGED.json` (a
-  `correlate` output) appends per-request sections.
-- `probe` checks tracepoint availability/drift (live host only).
+```
+xdna-trace probe                                # tracepoint availability & drift check
+xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
+xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
+xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
+```
 
-## Request-span correlation (v0.3)
+### `record` — capture
 
-`correlate` joins Lemonade request spans onto a trace so a request's
-tok/s lines up with its job bars — the M-A2 gate. Capture and
-correlation stay decoupled: record normally, then post-process:
+`record` enables the amdxdna tracepoints, runs your workload (or
+waits `--duration` seconds), and writes `PREFIX.dat` (raw) plus
+`PREFIX.json` (Chrome Trace, opens in ui.perfetto.dev). Default
+`PREFIX` is `./xdna-trace-<timestamp>`.
 
-    sudo xdna-trace record --duration 10 -o run1          # embeds clock
-    xdna-trace correlate run1.json --journal lemond.txt \
-        --sse gen1.jsonl -o run1.correlated.json
+```bash
+# capture 10 seconds of whatever the NPU is doing
+sudo xdna-trace record --duration 10
 
-How it works:
+# capture exactly one workload: wrap it (recommended — the trace then
+# covers the entire request, not a window you hope intersects it)
+sudo xdna-trace record -o mytrace -- curl -s localhost:13305/v1/chat/completions \
+    -d '{"model":"gemma3-1b-FLM","messages":[{"role":"user","content":"hi"}],"max_tokens":100}' \
+    -H 'Content-Type: application/json'
+```
 
-- `record` samples `time.time_ns()` + `CLOCK_MONOTONIC` *before*
-  `trace-cmd start` and embeds both into the trace JSON as
-  `"clock": {"realtime_ns": ..., "monotonic_ns": ...}` — the
-  realtime↔monotonic offset that bridges journal wall clock to kernel
-  trace timestamps. Traces without it are refused with an error,
-  never guessed.
-- The journal adapter parses lemond Info lines (`POST ... -
-  Streaming` / `Streaming completed - 200 OK`, ms wall clock, no
-  request IDs) into `RequestSpan`s with synthesized ids `req-1`,
-  `req-2`, ... and the lemond PID from the log line.
-- The join is strict containment (`start_ns <= event.ts <= end_ns`,
-  monotonic ns). Jobs whose bars start inside the span are the
-  request's; request spans with no events are reported, not dropped.
-- The SSE sidecar (`.jsonl`, one `data: {...}` chunk per line) is the
-tok/s source: `usage.completion_tokens` when the stream carries it,
-otherwise the content-chunk count, over the span duration.
+Safety properties (tested):
 
-The merged JSON is a normal Perfetto trace plus a `requests` lane
-(one track per request, pid = the lemond pid); job bars and
-debug_point events are unchanged. The stdout table:
+- Tracepoint enable state is saved before capture and restored in a
+  `finally` — including SIGINT/SIGTERM (exit 130) and workload
+  failure. If restore itself fails, the saved state is left in
+  `PREFIX.tracepoint-state.txt` and printed loudly.
+- Capture uses `trace-cmd start → workload → stop → extract`, never
+  `trace-cmd record` + SIGINT — on trace-cmd 3.4.0 the latter yields
+  multi-megabyte dat files with zero events.
+- Exit codes: `0` ok · `2` usage/no-root · `3` trace-cmd failure ·
+  `4` export parsed but contained zero amdxdna events (your workload
+  had no NPU activity) · `130` interrupted (state restored).
 
-    req-1  2.55 s  36 jobs  8.1% lane-max  28.6 tok/s  p50 16.1 ms
+### `report` — summarize
 
-`report --correlated` renders the same per-request table appended to
-the trace summary.
+```bash
+xdna-trace report mytrace.json          # newest ./xdna-trace-*.json if no arg
+xdna-trace report mytrace.json --json   # same numbers, one JSON object
+```
 
-A full offline walkthrough exists in `tests/test_correlate.py`
-against the paired fixtures (`tests/fixtures/ma2-*` copied from
-`npu-campaign/baseline/`, where the capture notes live).
+Example (real output, 1B model decode on a Ryzen AI 7 350):
+
+```
+NPU busy:           161.3%  (job run->signaling-fence pairs / window; aggregate, lanes below)
+  lane hwctx.200001.15: 68.8%  (254 jobs)
+  lane hwctx.200001.11: 28.3%  (127 jobs)
+Jobs:               381  (dispatch 117.8/s)
+Latency p50/p95/max 16.32 / 17.80 / 18.33 ms
+Mailbox IRQ:        382            (1.00 per job)
+Trace window:       3.235 s
+Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.200001.11 (127)
+```
+
+Reading it:
+
+- **Aggregate busy may exceed 100%** — it is the sum of job
+  durations over the window; jobs genuinely overlap across hardware
+  contexts. The **per-lane lines** (interval-union per hwctx, each
+  ≤100%) are the honest per-context utilization; their sum is the
+  real device utilization ceiling.
+- **Latency** is per-job (one decode token is several jobs), nearest-
+  rank percentiles.
+- **Mailbox IRQ ≈ 1.00/job** is the firmware-IPC round trip per job.
+
+### `correlate` — attribute jobs to requests
+
+Joins a trace with request boundaries so the Perfetto view (and the
+per-request table) shows *which request* drove which job bars. The
+Lemonade adapter consumes the server's journal lines; an SSE workload
+sidecar supplies token rates.
+
+```bash
+# 1. capture with the request wrapped inside
+sudo xdna-trace record -o gate -- curl ... -o gen.jsonl ...
+
+# 2. slice the journal for the same window
+journalctl --user -u lemond --since "5 minutes ago" --no-pager \
+    | grep -E "POST /api|Streaming completed" > journal.txt
+
+# 3. join
+xdna-trace correlate gate.json --journal journal.txt --sse gen.jsonl
+```
+
+Output:
+
+```
+req-1  6.34 s  368 jobs  33.7% lane-max  29.3 tok/s  p50 16.3 ms
+merged: gate.correlated.json (clock offset 1796432955040128236 ns)
+```
+
+`gate.correlated.json` is a Chrome Trace with a `requests` track —
+request spans as bars above the job bars. Open it at
+<https://ui.perfetto.dev> (or `chrome://tracing`):
+
+![xdna-trace correlated view in Perfetto](docs/images/perfetto-correlated-trace.png)
+
+*(1B decode: 667 NPU jobs attributed to one request — request span,
+per-hwctx job lanes, and userspace dispatch events in one view.)*
+
+Requests whose span fell outside the trace window report `0 jobs` —
+honest non-coverage, not fake attribution.
+
+Notes:
+
+- Wall-clock (journal) ↔ monotonic (trace) conversion uses the clock
+  offset `record` embeds in the JSON. Old traces without the offset
+  are refused, never guessed.
+- lemond logs carry no request IDs; v1 synthesizes sequence numbers
+  (`req-1`, `req-2`, ... in log order).
+- `--sse` is repeatable; sidecars are assigned to requests in journal
+  order.
+
+### `probe` — capability check
+
+Run as root (the tracing tree is root-readable on most systems):
+prints available amdxdna tracepoints and their field schemas, and
+errors loudly — never silently misparses — when the kernel's
+tracepoints don't match the parser's expectations (tracepoint drift
+between kernel releases).
+
+## The evidence workflow (why this exists)
+
+1. Something is wrong: a generation stalls, "server returned
+   nothing", decode is slow today.
+2. `sudo xdna-trace record -- <repro>` → `report` → you know job
+   count, latency distribution, lane concurrency, IRQ rate.
+3. `correlate` → you know which request, and its tok/s vs. its jobs.
+4. Attach the JSON to the GitHub issue. Issues with a Perfetto trace
+   and per-job numbers get triaged; "it's slow" does not.
+
+## Overhead & benchmarks
+
+`benchmarks/overhead.py` (needs the live host) runs paired
+tracing-off/on decode measurements:
+
+```bash
+sudo .venv/bin/python benchmarks/overhead.py --runs 10 --threshold 5
+```
+
+Latest result (Ryzen AI 7 350, gemma3-1b-FLM, warm): **+0.38%** tok/s
+delta, verdict PASS — details in
+[benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 
 ## Development
 
-Python ≥3.12, stdlib-only runtime; pytest is the sole dev dependency.
+```bash
+python -m venv .venv && .venv/bin/pip install -e .[dev]
+.venv/bin/pytest          # 68 tests, fully offline
+```
 
-    pip install -e .[dev]
-    pytest
+The test suite runs against a fixture corpus (`tests/fixtures/`) —
+captured `trace-cmd report` output with regression-anchored event
+counts — so parser and report behavior are verifiable with no root,
+no `/sys/kernel/tracing`, no `/dev/accel*`, and no NPU. That is also
+what CI runs.
 
-All tests run offline against `tests/fixtures/` — no root, no
-`/sys/kernel/tracing`, no `/dev/accel*`, no network. The binary
-`trace.dat` is never committed; only the text report fixture.
+See [docs/POSITIONING.md](docs/POSITIONING.md) for the full
+positioning statement.
 
-## DoD reference
+## License
 
-See `npu-campaign/SPEC.md` §A.1/A.2 and
-`npu-campaign/tasks/MA1-TASKS.md` (M-A1 gate) /
-`MA2-TASKS.md` (M-A2 correlation gate).
-
-## Non-goals (v1, SPEC A.2)
-
-No TUI/top view, no streaming `trace_pipe` stat mode, no eBPF, no
-localhost HTTP-reverse-proxy correlation.
+MIT — see [LICENSE](LICENSE).
