@@ -60,6 +60,7 @@ xdna-trace probe                                # tracepoint availability & drif
 xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
 xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
 xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
+xdna-trace recover [STATE] [--reset]            # escape hatch for wedged state
 ```
 
 ### `record` — capture
@@ -82,16 +83,37 @@ sudo xdna-trace record -o mytrace -- curl -s localhost:13305/v1/chat/completions
 
 Safety properties (tested):
 
+- **Privilege model:** `record` requires root and never escalates on
+  its own — run it as `sudo xdna-trace record ...` (without root it
+  fails fast, printing the exact command to re-run). When invoked
+  via sudo, your **workload command runs with privileges dropped
+  back to your user** — only the tracer is privileged — and output
+  files are chowned back to you, so no root-owned files land in your
+  workspace.
+- **Global side effects, stated plainly:** `record` enables the
+  amdxdna tracepoint subsystem and runs `trace-cmd reset`, both of
+  which are system-wide ftrace state. If another tracer is active on
+  the machine, this tool will disturb it. Tracepoint enable state is
+  snapshotted and restored (see below); `trace-cmd reset` is not
+  reversible by anyone.
 - Tracepoint enable state is saved before capture and restored in a
-  `finally` — including SIGINT/SIGTERM (exit 130) and workload
-  failure. If restore itself fails, the saved state is left in
-  `PREFIX.tracepoint-state.txt` and printed loudly.
+  `finally` — including SIGINT/SIGTERM and workload failure. If
+  restore itself fails, the saved state is left in
+  `PREFIX.tracepoint-state.txt` and `xdna-trace recover` can restore
+  it later; `recover --reset` force-disables amdxdna tracepoints when
+  no state file survives (e.g. after SIGKILL).
+- Signals are handled without raising out of subprocess internals:
+  SIGINT/SIGTERM set a flag and are forwarded to the active child
+  (workload or trace-cmd); capture unwinds through the same restore
+  path as every other exit.
 - Capture uses `trace-cmd start → workload → stop → extract`, never
   `trace-cmd record` + SIGINT — on trace-cmd 3.4.0 the latter yields
-  multi-megabyte dat files with zero events.
-- Exit codes: `0` ok · `2` usage/no-root · `3` trace-cmd failure ·
-  `4` export parsed but contained zero amdxdna events (your workload
-  had no NPU activity) · `130` interrupted (state restored).
+  multi-megabyte dat files with zero events. The `.dat` is durable
+  from `extract` onward; a later parse failure can't destroy
+  evidence.
+- Exit codes: `0` ok · `2` usage/no-root/drift · `3` trace-cmd
+  failure · `4` zero amdxdna events (workload had no NPU activity) ·
+  `130` SIGINT (128+signum) · `143` SIGTERM · `N` workload's own rc.
 
 ### `report` — summarize
 

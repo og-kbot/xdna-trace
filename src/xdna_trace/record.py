@@ -7,23 +7,44 @@ Capture pattern (verified on trace-cmd 3.4.0, where `trace-cmd record`
     trace-cmd extract -o P.dat   -> trace-cmd reset
     trace-cmd report P.dat       -> parsed -> P.json
 
+Privilege model (v0.3.1, per external code review):
+
+- `record` requires root and NEVER auto-escalates: without root it
+  fails fast with the exact `sudo ...` command to re-run.
+- When invoked via sudo (SUDO_UID/SUDO_GID present), the user's
+  workload command is run with privileges DROPPED back to the
+  invoking user (tracing stays root, the workload does not).
+- Output artifacts (.json/.dat/.tracepoint-state.txt) are chowned
+  back to the invoking user so no root-owned files litter $HOME.
+
+Signal handling (v0.3.1): the handler does not raise out of
+subprocess internals. It sets a flag and forwards the signal to the
+active child (workload or trace-cmd); the main loop checks the flag
+at well-defined checkpoints and unwinds through the same
+finally-restore path as every other exit.
+
 Tracepoint enable state (the subsystem `enable` file AND every
 per-event `enable`) is saved to `P.tracepoint-state.txt` BEFORE
-enabling and restored in a `finally` — including on SIGINT/SIGTERM
-and workload failure. If restore fails, the state file path is
-printed loudly so the operator can restore manually.
+enabling anything and restored in a `finally` — on success, workload
+failure, SIGINT/SIGTERM, and trace-cmd failure. Restoration order
+matters (v0.3.1): per-event files are written FIRST, the subsystem
+aggregate LAST, and a saved "X" (mixed) subsystem value is never
+written (sysfs accepts only 0/1; the per-event writes reproduce the
+mixed state). If restore fails, the state file path is printed loudly
+so the operator can restore manually — or run `xdna-trace recover`.
 
 Exit codes:
-    0   success
-    2   usage error, no root (non-interactive), or tracepoint drift
-    3   trace-cmd failure
-    4   export parsed zero amdxdna events (workload had no NPU
-        activity)
-    130 interrupted by SIGINT/SIGTERM
-    N   the workload command's own exit status is propagated
+    0       success
+    2       usage error, no root, or tracepoint drift
+    3       trace-cmd failure (incl. state restore failure)
+    4       export parsed zero amdxdna events (no NPU activity)
+    130     interrupted by SIGINT (128+signum)
+    143     interrupted by SIGTERM (128+signum)
+    N       the workload command's own exit status is propagated
 """
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -42,22 +63,24 @@ STATE_SUFFIX = ".tracepoint-state.txt"
 DAT_SUFFIX = ".dat"
 JSON_SUFFIX = ".json"
 
+# Signal state: set by the handler, read at checkpoints. Never raise
+# from the handler itself (an exception mid-subprocess.run orphans
+# the child and can wedge trace-cmd ring-buffer state).
+_interrupted_sig = None
+_active_child = None
+
 
 class TraceCmdError(RuntimeError):
-    """A trace-cmd invocation failed."""
-
-
-class SignalExit(Exception):
-    """SIGINT/SIGTERM was delivered mid-capture."""
+    """A trace-cmd invocation failed (stderr attached when captured)."""
 
 
 def _read_enable(path):
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         return fh.read().strip()
 
 
 def _write_enable(path, value):
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         fh.write(value + "\n")
 
 
@@ -77,99 +100,194 @@ def _event_dirs(sysfs_root=None):
 def save_state(sysfs_root=None):
     """Snapshot subsystem + per-event enable values."""
     sysfs_root = SYSFS_ROOT if sysfs_root is None else sysfs_root
-    state = {"subsystem": _read_enable(os.path.join(sysfs_root, "events", SUBSYSTEM, "enable")),
-             "events": {}}
+    state = {
+        "subsystem": _read_enable(
+            os.path.join(sysfs_root, "events", SUBSYSTEM, "enable")
+        ),
+        "events": {},
+    }
     for name, path in _event_dirs(sysfs_root):
         state["events"][name] = _read_enable(path)
     return state
 
 
 def restore_state(state, sysfs_root=None):
-    """Write saved enable values back. Returns list of failures."""
+    """Write saved enable values back. Returns list of failures.
+
+    Order (v0.3.1): per-event files FIRST, subsystem aggregate LAST.
+    Writing 1 to the subsystem enable enables EVERY event in it, so
+    subsystem-first would clobber per-event values; per-event-first
+    reproduces the exact prior state and the subsystem aggregate
+    follows. A saved subsystem value of "X" (mixed) is never written
+    — sysfs accepts only 0/1 — because the per-event writes already
+    reproduce it.
+    """
     sysfs_root = SYSFS_ROOT if sysfs_root is None else sysfs_root
     failures = []
-    subsys = os.path.join(sysfs_root, "events", SUBSYSTEM, "enable")
-    try:
-        _write_enable(subsys, state["subsystem"])
-    except OSError as exc:
-        failures.append(f"{subsys}: {exc}")
-    for name, value in state["events"].items():
+    for name, value in state.get("events", {}).items():
         path = os.path.join(sysfs_root, "events", SUBSYSTEM, name, "enable")
+        if value not in ("0", "1"):
+            failures.append(f"{path}: unrestorable saved value {value!r}")
+            continue
         try:
             _write_enable(path, value)
         except OSError as exc:
             failures.append(f"{path}: {exc}")
+    subsys = os.path.join(sysfs_root, "events", SUBSYSTEM, "enable")
+    subsys_value = state.get("subsystem")
+    if subsys_value in ("0", "1"):
+        try:
+            _write_enable(subsys, subsys_value)
+        except OSError as exc:
+            failures.append(f"{subsys}: {exc}")
+    elif subsys_value not in ("X", None):
+        failures.append(f"{subsys}: unrestorable saved value {subsys_value!r}")
     return failures
 
 
 def _run(argv, capture=False):
-    proc = subprocess.run(
+    """Run a trace-cmd step; never raise from a signal handler.
+
+    stderr is captured and attached to TraceCmdError so failures are
+    diagnosable ("exited 1" alone tells the operator nothing).
+    """
+    global _active_child
+    proc = subprocess.Popen(
         argv,
         stdout=subprocess.PIPE if capture else None,
-        stderr=None,
+        stderr=subprocess.PIPE,
         text=True,
     )
+    _active_child = proc
+    try:
+        out, err = proc.communicate()
+    finally:
+        _active_child = None
     if proc.returncode != 0:
-        raise TraceCmdError(
-            f"{' '.join(argv)} exited {proc.returncode}"
-        )
-    return proc
+        msg = f"{' '.join(argv)} exited {proc.returncode}"
+        if err and err.strip():
+            msg += f": {err.strip()}"
+        raise TraceCmdError(msg)
+    return out
+
+
+def _privilege_drop_preexec():
+    """Drop to the sudo-invoking user for the workload, if applicable.
+
+    Returns a preexec_fn when running as root with SUDO_UID/SUDO_GID
+    in the environment (i.e. we were invoked via sudo); otherwise
+    None. The tracer stays root; the user's workload command does not
+    run as root.
+    """
+    uid_s = os.environ.get("SUDO_UID")
+    gid_s = os.environ.get("SUDO_GID")
+    if os.geteuid() == 0 and uid_s and gid_s:
+        uid, gid = int(uid_s), int(gid_s)
+        if uid != 0:
+
+            def drop():
+                os.setgid(gid)
+                os.setuid(uid)
+
+            return drop
+    return None
+
+
+def _chown_to_sudo_user(paths):
+    """Chown output artifacts back to the sudo-invoking user."""
+    uid_s = os.environ.get("SUDO_UID")
+    gid_s = os.environ.get("SUDO_GID")
+    if os.geteuid() == 0 and uid_s and gid_s:
+        for p in paths:
+            try:
+                if os.path.exists(p):
+                    os.chown(p, int(uid_s), int(gid_s))
+            except (OSError, ValueError):
+                pass  # ownership is convenience, never worth failing on
 
 
 def _run_workload(cmd, duration):
+    """Run the user's workload (privileges dropped) or sleep it out.
+
+    The sleep path polls the interrupt flag so SIGINT terminates a
+    long --duration capture promptly instead of at the next syscall.
+    """
+    global _active_child
     if cmd:
-        return subprocess.run(cmd).returncode
-    time.sleep(duration or 0)
-    return 0
+        proc = subprocess.Popen(cmd, preexec_fn=_privilege_drop_preexec())
+        _active_child = proc
+        try:
+            return proc.wait()
+        finally:
+            _active_child = None
+    end = time.monotonic() + (duration or 0)
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0 or _interrupted_sig is not None:
+            return 0
+        time.sleep(min(0.2, remaining))
 
 
 def _install_signal_handlers():
     def handler(signum, _frame):
-        raise SignalExit(signum)
+        # Set the flag; forward to the active child so it terminates
+        # promptly; the main loop unwinds at the next checkpoint.
+        # Never raise here — an exception inside subprocess internals
+        # orphans the child (review v0.3.1 finding).
+        global _interrupted_sig
+        if _interrupted_sig is None:
+            _interrupted_sig = signum
+        child = _active_child
+        if child is not None:
+            try:
+                child.send_signal(signum)
+            except (ProcessLookupError, ValueError):
+                pass
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, handler)
 
 
-def _reexec_sudo(argv):
-    """Re-exec ourselves under sudo; only reached when euid != 0.
-
-    On success execvp never returns. Returns only if sudo is
-    unavailable (message already printed).
-    """
-    full = ["sudo", sys.executable, "-m", "xdna_trace.cli"] + argv
-    try:
-        os.execvp(full[0], full)
-    except FileNotFoundError:
-        print(
-            "xdna-trace record requires root and sudo is not available; "
-            "re-run with sudo.",
-            file=sys.stderr,
-        )
+def _suggest_sudo_command(args, cmd):
+    argv = ["sudo", "xdna-trace", "record"]
+    if args.duration is not None:
+        argv += ["--duration", str(args.duration)]
+    if args.prefix:
+        argv += ["-o", args.prefix]
+    if cmd:
+        argv += ["--"] + cmd
+    return " ".join(shlex.quote(a) for a in argv)
 
 
 def main(args):
+    global _interrupted_sig, _active_child
+    _interrupted_sig = None
+    _active_child = None
+
     cmd = list(args.cmd or [])
     if cmd and cmd[0] == "--":
         cmd = cmd[1:]
     if args.duration is not None and cmd:
-        print("error: --duration and a workload command are mutually exclusive",
-              file=sys.stderr)
+        print(
+            "error: --duration and a workload command are mutually exclusive",
+            file=sys.stderr,
+        )
         return 2
     if not cmd and args.duration is None:
-        print("error: specify --duration S or a workload after '--'",
-              file=sys.stderr)
+        print("error: specify --duration S or a workload after '--'", file=sys.stderr)
         return 2
 
     if os.geteuid() != 0:
-        sudo_argv = ["record"]
-        if args.duration is not None:
-            sudo_argv += ["--duration", str(args.duration)]
-        if args.prefix:
-            sudo_argv += ["-o", args.prefix]
-        if cmd:
-            sudo_argv += ["--"] + cmd
-        _reexec_sudo(sudo_argv)
-        return 2  # exec failed (sudo unavailable, non-interactive)
+        # v0.3.1: no silent privilege escalation. Fail fast with the
+        # exact command to re-run (perf/trace-cmd norm).
+        print(
+            "error: xdna-trace record requires root.\n"
+            f"  re-run as: {_suggest_sudo_command(args, cmd)}\n"
+            "(the workload itself is run with privileges dropped to "
+            "your user; see README)",
+            file=sys.stderr,
+        )
+        return 2
 
     prefix = args.prefix or f"./xdna-trace-{datetime.now():%Y%m%d-%H%M%S}"
     dat = prefix + DAT_SUFFIX
@@ -190,44 +308,40 @@ def main(args):
     try:
         state = save_state(SYSFS_ROOT)
     except OSError as exc:
-        print(f"error: cannot read tracepoint state under {SYSFS_ROOT}: {exc}",
-              file=sys.stderr)
+        print(
+            f"error: cannot read tracepoint state under {SYSFS_ROOT}: {exc}",
+            file=sys.stderr,
+        )
         return 2
-    with open(state_path, "w") as fh:
+    with open(state_path, "w", encoding="utf-8") as fh:
         json.dump(state, fh, indent=1, sort_keys=True)
 
     _install_signal_handlers()
     exit_code = 0
     started = False
-    interrupted = False
+    workload_rc = None
     try:
-        try:
-            # SPEC M-A2: sample the clock pair BEFORE tracing starts so
-            # the realtime<->monotonic offset covers the whole capture.
-            clock = sample_clock()
-            _run([TRACE_CMD, "start", "-e", SUBSYSTEM])
-            started = True
-            workload_rc = _run_workload(cmd, args.duration)
-        except SignalExit:
-            interrupted = True
-        finally:
-            if started:
-                try:
-                    _run([TRACE_CMD, "stop"])
-                except TraceCmdError:
-                    pass  # extract will surface it if tracing is stuck
-        if interrupted:
-            exit_code = 130
-        else:
+        # SPEC M-A2: sample the clock pair BEFORE tracing starts so
+        # the realtime<->monotonic offset covers the whole capture.
+        clock = sample_clock()
+        _run([TRACE_CMD, "start", "-e", SUBSYSTEM])
+        started = True
+        workload_rc = _run_workload(cmd, args.duration)
+
+        if _interrupted_sig is None:
+            _run([TRACE_CMD, "stop"])
+            started = False
             _run([TRACE_CMD, "extract", "-o", dat])
             # NB: trace-cmd 3.4.0's `reset` takes no -e; bare reset
             # disables tracing+events. True restoration of the prior
-            # enable state is done by _restore_state() in the finally.
+            # enable state is done by restore_state() in the finally.
+            # The .dat is durable from extract onward — a later
+            # report/parse failure cannot destroy evidence.
             _run([TRACE_CMD, "reset"])
-            proc = _run([TRACE_CMD, "report", dat], capture=True)
-            trace, stats = parse.parse_report(proc.stdout.splitlines())
+            proc_out = _run([TRACE_CMD, "report", dat], capture=True)
+            trace, stats = parse.parse_report(proc_out.splitlines())
             trace["clock"] = clock
-            with open(json_path, "w") as fh:
+            with open(json_path, "w", encoding="utf-8") as fh:
                 parse.dump(trace, fh)
             if stats["exported"] == 0:
                 print(
@@ -242,15 +356,96 @@ def main(args):
         print(f"error: {exc}", file=sys.stderr)
         exit_code = 3
     finally:
+        if started:
+            try:
+                _run([TRACE_CMD, "stop"])
+            except TraceCmdError:
+                pass  # extract would surface it; here we only restore
         failures = restore_state(state, SYSFS_ROOT)
         if failures:
             print(
                 f"ERROR: tracepoint state restore failed; saved state is in "
-                f"{state_path} — restore manually",
+                f"{state_path} — restore manually or run "
+                f"'xdna-trace recover {state_path}'",
                 file=sys.stderr,
             )
             for f in failures:
                 print(f"  {f}", file=sys.stderr)
             if exit_code == 0:
                 exit_code = 3
+        _chown_to_sudo_user([json_path, dat, state_path])
+
+    if _interrupted_sig is not None and exit_code in (0, 3, 4):
+        exit_code = 128 + _interrupted_sig
     return exit_code
+
+
+def recover(args):
+    """xdna-trace recover — escape hatch for wedged tracepoint state.
+
+    Restores tracepoint enable state from a saved state file (the
+    .tracepoint-state.txt written by every record run), or with
+    --reset disables all amdxdna tracepoints outright when no state
+    file survives (e.g. after SIGKILL).
+    """
+    if os.geteuid() != 0:
+        print(
+            "error: xdna-trace recover requires root; re-run with sudo",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.reset:
+        base = os.path.join(SYSFS_ROOT, "events", SUBSYSTEM)
+        failures = []
+        for name, path in _event_dirs():
+            try:
+                _write_enable(path, "0")
+            except OSError as exc:
+                failures.append(f"{path}: {exc}")
+        try:
+            _write_enable(os.path.join(base, "enable"), "0")
+        except OSError as exc:
+            failures.append(f"{os.path.join(base, 'enable')}: {exc}")
+        try:
+            _run([TRACE_CMD, "reset"])
+        except TraceCmdError as exc:
+            failures.append(f"trace-cmd reset: {exc}")
+        if failures:
+            for f in failures:
+                print(f"error: {f}", file=sys.stderr)
+            return 3
+        print("amdxdna tracepoints disabled; tracing reset")
+        return 0
+
+    state_path = args.state
+    if state_path is None:
+        import glob
+
+        candidates = sorted(glob.glob("./xdna-trace-*.tracepoint-state.txt"))
+        if not candidates:
+            print(
+                "error: no state file given and none found "
+                "(./xdna-trace-*.tracepoint-state.txt); "
+                "use --reset to disable amdxdna tracepoints outright",
+                file=sys.stderr,
+            )
+            return 2
+        state_path = candidates[-1]
+        print(f"using newest state file: {state_path}")
+
+    try:
+        with open(state_path, encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"error: cannot read {state_path}: {exc}", file=sys.stderr)
+        return 2
+
+    failures = restore_state(state, SYSFS_ROOT)
+    if failures:
+        print(f"ERROR: restore from {state_path} failed:", file=sys.stderr)
+        for f in failures:
+            print(f"  {f}", file=sys.stderr)
+        return 3
+    print(f"tracepoint state restored from {state_path}")
+    return 0

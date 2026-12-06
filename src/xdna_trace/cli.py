@@ -5,6 +5,7 @@ Usage:
   xdna-trace report [TRACE.json] [--json] [--correlated M.json]
   xdna-trace correlate TRACE.json --journal F [--sse F ...]
   xdna-trace probe
+  xdna-trace recover [STATE] [--reset]
 
 See README.md; SPEC A.1/A.2 for the feature set and non-goals
 (no TUI, no streaming stat, no eBPF, no HTTP proxy correlation).
@@ -92,6 +93,25 @@ def build_parser():
 
     sub.add_parser("probe", help="check tracepoint availability and drift")
 
+    recov = sub.add_parser(
+        "recover",
+        help="restore tracepoint state from a record state file, or "
+        "--reset to disable amdxdna tracepoints after a crash",
+    )
+    recov.add_argument(
+        "state",
+        nargs="?",
+        default=None,
+        help="state file from a record run (default: newest "
+        "./xdna-trace-*.tracepoint-state.txt)",
+    )
+    recov.add_argument(
+        "--reset",
+        action="store_true",
+        help="disable all amdxdna tracepoints and reset tracing "
+        "(when no state file survives, e.g. after SIGKILL)",
+    )
+
     return p
 
 
@@ -111,6 +131,10 @@ def main(argv=None):
         from . import record
 
         return record.main(args)
+    if args.command == "recover":
+        from . import record
+
+        return record.recover(args)
     if args.command == "probe":
         from . import tracepoints
 
