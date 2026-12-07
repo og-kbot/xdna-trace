@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xdna-trace"
-version = "0.3.1"
+version = "0.3.2"
 description = "Profiler and evidence generator for the AMD XDNA NPU: capture amdxdna kernel tracepoints, correlate with inference requests, export Perfetto traces"
 readme = "README.md"
 requires-python = ">=3.12"

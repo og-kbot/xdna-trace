@@ -213,6 +213,12 @@ Notes:
 - Wall-clock (journal) ↔ monotonic (trace) conversion uses the clock
   offset `record` embeds in the JSON. Old traces without the offset
   are refused, never guessed.
+- **Span semantics:** lemond logs `POST ... - Streaming` when
+  streaming *begins* — i.e. after prompt processing — so a request
+  span covers **decode only**. Prefill jobs run before the span opens
+  and are correctly *not* attributed to it; they still appear in
+  `report`'s whole-window numbers. That's why `report` p50 (all jobs)
+  and `correlate` p50 (decode jobs) can differ.
 - lemond logs carry no request IDs; v1 synthesizes sequence numbers
   (`req-1`, `req-2`, ... in log order).
 - `--sse` is repeatable; sidecars are assigned to requests in journal
