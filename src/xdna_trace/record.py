@@ -343,6 +343,11 @@ def main(args):
             trace["clock"] = clock
             with open(json_path, "w", encoding="utf-8") as fh:
                 parse.dump(trace, fh)
+            print(
+                f"trace: {json_path} "
+                f"({stats['exported']} events, "
+                f"{stats.get("job_bars", 0)} job bars)"
+            )
             if stats["exported"] == 0:
                 print(
                     "warning: zero amdxdna events in the export — "
