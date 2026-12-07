@@ -27,15 +27,17 @@ class TracepointDrift(Exception):
 
 
 def list_events(sysfs_root=SYSFS_ROOT):
-    """Names of tracepoints under events/<SUBSYSTEM>/."""
+    """Names of tracepoints under events/<SUBSYSTEM>/.
+
+    Raises PermissionError when tracefs itself is unreadable (it is
+    mode 0700 root:root on most distros) — the caller can distinguish
+    that from a genuinely absent driver.
+    """
     base = os.path.join(sysfs_root, "events", SUBSYSTEM)
-    try:
-        return sorted(
-            d for d in os.listdir(base)
-            if os.path.isfile(os.path.join(base, d, "format"))
-        )
-    except OSError:
-        return []
+    return sorted(
+        d for d in os.listdir(base)
+        if os.path.isfile(os.path.join(base, d, "format"))
+    )
 
 
 def probe(sysfs_root=SYSFS_ROOT):
@@ -46,7 +48,16 @@ def probe(sysfs_root=SYSFS_ROOT):
     (missing events break the parser; unknown events mean the
     tracepoint class evolved).
     """
-    found = list_events(sysfs_root)
+    try:
+        found = list_events(sysfs_root)
+    except PermissionError:
+        raise TracepointDrift(
+            f"cannot read {sysfs_root}/events/{SUBSYSTEM}: permission "
+            "denied — tracefs is root-only on most distros; "
+            "re-run with sudo",
+        ) from None
+    except OSError:
+        found = []
     if not found:
         raise TracepointDrift(
             f"no amdxdna tracepoints under {sysfs_root}/events/{SUBSYSTEM}; "

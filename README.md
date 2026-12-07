@@ -39,8 +39,10 @@ leave on while you reproduce an incident.
 - `trace-cmd` ≥ 3.4 (tested with 3.4.0; `record` works around its
   SIGINT flush bug, see below).
 - Python ≥ 3.12, stdlib only.
-- `record` needs root (it re-execs itself via `sudo`); `report` /
-  `correlate` / `probe` do not.
+- Root required for `record` / `probe` / `recover` (tracefs is
+  mode 0700 `root:root` on most distros — v0.3.1 does NOT
+  auto-escalate; it fails fast with the command to re-run);
+  `report` / `correlate` are post-processing and run unprivileged.
 
 ## Install
 
@@ -51,24 +53,26 @@ python -m venv .venv && .venv/bin/pip install -e .
 # or: pipx install .
 ```
 
-**Note on `sudo`:** `record` (and `recover`) need root. If the
-entry point lives in a venv, invoke it by path — root does not
-inherit your venv's PATH:
-
-```bash
-sudo .venv/bin/xdna-trace record ...
-```
+**Note on `sudo`:** `record`, `probe`, and `recover` run against tracefs
+(`/sys/kernel/tracing`), which is mode 0700 `root:root` on most
+distros — so those commands need root regardless of the driver's
+capabilities. A tracepoint set that can't be read is reported as a
+permission error with the sudo hint, never misdiagnosed as a missing
+driver. `report` and `correlate` are post-processing and run fine
+unprivileged.
 
 ## Usage
 
 Five commands:
 
 ```
-xdna-trace probe                                # tracepoint availability & drift check
-xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
-xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
-xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
-xdna-trace recover [STATE] [--reset]            # escape hatch for wedged state
+```bash
+sudo .venv/bin/xdna-trace probe          # tracefs is root-only (mode 0700) on most distros
+sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
+.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
+.venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
+sudo .venv/bin/xdna-trace recover [STATE] [--reset]
+```
 ```
 
 ### `record` — capture
@@ -216,7 +220,8 @@ Notes:
 
 ### `probe` — capability check
 
-Run as root (the tracing tree is root-readable on most systems):
+Run as root (tracefs is root-only on most distros; without root the
+error names the permission problem and suggests sudo):
 prints available amdxdna tracepoints and their field schemas, and
 errors loudly — never silently misparses — when the kernel's
 tracepoints don't match the parser's expectations (tracepoint drift
