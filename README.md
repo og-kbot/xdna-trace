@@ -51,9 +51,17 @@ python -m venv .venv && .venv/bin/pip install -e .
 # or: pipx install .
 ```
 
+**Note on `sudo`:** `record` (and `recover`) need root. If the
+entry point lives in a venv, invoke it by path — root does not
+inherit your venv's PATH:
+
+```bash
+sudo .venv/bin/xdna-trace record ...
+```
+
 ## Usage
 
-Four commands:
+Five commands:
 
 ```
 xdna-trace probe                                # tracepoint availability & drift check
@@ -154,8 +162,20 @@ Lemonade adapter consumes the server's journal lines; an SSE workload
 sidecar supplies token rates.
 
 ```bash
-# 1. capture with the request wrapped inside
-sudo xdna-trace record -o gate -- curl ... -o gen.jsonl ...
+# 0. load a model into the Lemonade server (one-time per session)
+curl -s 127.0.0.1:13305/api/v1/load -H 'Content-Type: application/json' \
+    -d '{"model_name": "gemma3-1b-FLM"}'
+
+# 1. capture with the request wrapped inside: the SSE stream itself
+#    is the sidecar (curl -N saves raw `data:` lines; stream_options
+#    asks Lemonade for the usage chunk with authoritative counts)
+sudo .venv/bin/xdna-trace record -o gate -- curl -sN \
+    127.0.0.1:13305/api/v1/chat/completions \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"gemma3-1b-FLM","stream":true,
+         "stream_options":{"include_usage":true},
+         "messages":[{"role":"user","content":"Summarize what an NPU is in two sentences."}]}' \
+    -o gen.jsonl
 
 # 2. slice the journal for the same window
 journalctl --user -u lemond --since "5 minutes ago" --no-pager \
