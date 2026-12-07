@@ -354,8 +354,9 @@ def main(args):
                     "warning: zero amdxdna events in the export — "
                     "the workload had no NPU activity. If your workload "
                     "should have used the NPU, check that it actually "
-                    "succeeded (its output/errors appear above; e.g. an "
-                    "invalid request gets a 400 and touches no NPU)",
+                    "succeeded: where its output landed depends on how "
+                    "it was invoked (with curl -o FILE, e.g. the HTTP "
+                    "error body is in FILE, not on your terminal)",
                     file=sys.stderr,
                 )
                 exit_code = 4
