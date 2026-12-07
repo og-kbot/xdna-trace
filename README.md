@@ -65,14 +65,12 @@ unprivileged.
 
 Five commands:
 
-```
 ```bash
 sudo .venv/bin/xdna-trace probe          # tracefs is root-only (mode 0700) on most distros
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
 .venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
 sudo .venv/bin/xdna-trace recover [STATE] [--reset]
-```
 ```
 
 ### `record` — capture

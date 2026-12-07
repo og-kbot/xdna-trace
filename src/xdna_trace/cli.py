@@ -74,7 +74,9 @@ def build_parser():
         rep,
         "examples:\n"
         "  xdna-trace report                 # newest ./xdna-trace-*.json\n"
-        "  xdna-trace report demo.json --json",
+        "  xdna-trace report demo.json --json\n"
+        "MERGED.json is a correlate output (default: TRACE-stem"
+        ".correlated.json) — run 'xdna-trace correlate --help' first",
     )
     rep.add_argument(
         "trace",
@@ -98,7 +100,13 @@ def build_parser():
     )
     _epilog(
         cor,
-        "example (see README for the full recipe):\n"
+        "journal contract: lines matching 'POST /api|Streaming completed' "
+        "from the lemond user journal, i.e.\n"
+        "  journalctl --user -u lemond --since '5 minutes ago' --no-pager\n"
+        "    | grep -E 'POST /api|Streaming completed' > journal.txt\n"
+        "--sse FILE is the raw SSE stream (curl -N ... -o FILE) captured "
+        "inside the same record run; without it, requests get no tok/s\n"
+        "example:\n"
         "  xdna-trace correlate demo.json --journal journal.txt "
         "--sse gen.jsonl\n"
         "trace must have been recorded with xdna-trace >= 0.3 (clock "
@@ -126,8 +134,14 @@ def build_parser():
     )
 
     prb = sub.add_parser("probe", help="check tracepoint availability and drift")
-    _epilog(prb, "requires root (tracefs is root-only on most distros):\n"
-              "  sudo xdna-trace probe")
+    _epilog(
+        prb,
+        "requires root (tracefs is root-only on most distros):\n"
+        "  sudo xdna-trace probe\n"
+        "healthy output:\n"
+        "  amdxdna tracepoints OK under /sys/kernel/tracing\n"
+        "on drift it prints what differs and exits 2",
+    )
 
     recov = sub.add_parser(
         "recover",
