@@ -450,6 +450,10 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
         (env.prefix + ".json", 1000, 1000),
         (env.prefix + ".dat", 1000, 1000),
         (env.prefix + ".tracepoint-state.txt", 1000, 1000),
+        # the output directory too — created root-side by makedirs, and
+        # a root-owned dir blocks the dropped-privilege workload from
+        # writing sidecar files there (walkthrough finding #4)
+        (str(env.outdir), 1000, 1000),
     }
 
 

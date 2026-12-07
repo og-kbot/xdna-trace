@@ -172,13 +172,13 @@ curl -s 127.0.0.1:13305/api/v1/load -H 'Content-Type: application/json' \
 
 # 1. capture with the request wrapped inside: the SSE stream itself
 #    is the sidecar (curl -N saves raw `data:` lines; stream_options
-#    asks Lemonade for the usage chunk with authoritative counts)
+#    asks Lemonade for the usage chunk with authoritative counts).
+#    NB: the JSON payload must stay on ONE line — a newline inside a
+#    JSON string is invalid, so don't let your editor wrap it.
 sudo .venv/bin/xdna-trace record -o gate -- curl -sN \
     127.0.0.1:13305/api/v1/chat/completions \
     -H 'Content-Type: application/json' \
-    -d '{"model":"gemma3-1b-FLM","stream":true,
-         "stream_options":{"include_usage":true},
-         "messages":[{"role":"user","content":"Summarize what an NPU is in two sentences."}]}' \
+    -d '{"model":"gemma3-1b-FLM","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"Summarize what an NPU is in two sentences."}]}' \
     -o gen.jsonl
 
 # 2. slice the journal for the same window

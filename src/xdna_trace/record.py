@@ -193,12 +193,13 @@ def _privilege_drop_preexec():
     return None
 
 
-def _chown_to_sudo_user(paths):
-    """Chown output artifacts back to the sudo-invoking user."""
+def _chown_to_sudo_user(paths, out_dir=None):
+    """Chown output artifacts (and the output directory, when record
+    created it) back to the sudo-invoking user."""
     uid_s = os.environ.get("SUDO_UID")
     gid_s = os.environ.get("SUDO_GID")
     if os.geteuid() == 0 and uid_s and gid_s:
-        for p in paths:
+        for p in list(paths) + ([out_dir] if out_dir else []):
             try:
                 if os.path.exists(p):
                     os.chown(p, int(uid_s), int(gid_s))
@@ -351,7 +352,10 @@ def main(args):
             if stats["exported"] == 0:
                 print(
                     "warning: zero amdxdna events in the export — "
-                    "the workload had no NPU activity",
+                    "the workload had no NPU activity. If your workload "
+                    "should have used the NPU, check that it actually "
+                    "succeeded (its output/errors appear above; e.g. an "
+                    "invalid request gets a 400 and touches no NPU)",
                     file=sys.stderr,
                 )
                 exit_code = 4
@@ -378,7 +382,7 @@ def main(args):
                 print(f"  {f}", file=sys.stderr)
             if exit_code == 0:
                 exit_code = 3
-        _chown_to_sudo_user([json_path, dat, state_path])
+        _chown_to_sudo_user([json_path, dat, state_path], out_dir)
 
     if _interrupted_sig is not None and exit_code in (0, 3, 4):
         exit_code = 128 + _interrupted_sig
