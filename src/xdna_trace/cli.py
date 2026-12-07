@@ -17,16 +17,36 @@ from . import __version__
 from . import report as report_mod
 
 
+def _epilog(parser, text):
+    parser.formatter_class = argparse.RawDescriptionHelpFormatter
+    parser.epilog = text
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="xdna-trace",
         description="Capture and analyze amdxdna NPU kernel tracepoints",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="typical flow: probe -> record -> report -> correlate\n"
+              "run each command with --help for examples",
     )
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="command")
 
     rec = sub.add_parser(
         "record", help="enable amdxdna tracepoints and capture a trace"
+    )
+    _epilog(
+        rec,
+        "requires root: run under sudo (tracefs is root-only on most "
+        "distros; the workload itself runs with privileges dropped to "
+        "your user)\n"
+        "examples:\n"
+        "  sudo xdna-trace record --duration 10\n"
+        "  sudo xdna-trace record -o demo --duration 5\n"
+        "  sudo xdna-trace record -o demo -- my-workload --arg\n"
+        "outputs: PREFIX.json (trace), PREFIX.dat (raw), "
+        "PREFIX.tracepoint-state.txt (restore point)",
     )
     rec.add_argument(
         "--duration",
@@ -50,6 +70,12 @@ def build_parser():
     )
 
     rep = sub.add_parser("report", help="summarize a trace JSON export")
+    _epilog(
+        rep,
+        "examples:\n"
+        "  xdna-trace report                 # newest ./xdna-trace-*.json\n"
+        "  xdna-trace report demo.json --json",
+    )
     rep.add_argument(
         "trace",
         nargs="?",
@@ -69,6 +95,14 @@ def build_parser():
     cor = sub.add_parser(
         "correlate",
         help="join request spans (journal/SSE) onto a trace",
+    )
+    _epilog(
+        cor,
+        "example (see README for the full recipe):\n"
+        "  xdna-trace correlate demo.json --journal journal.txt "
+        "--sse gen.jsonl\n"
+        "trace must have been recorded with xdna-trace >= 0.3 (clock "
+        "metadata); older traces are refused, never guessed at",
     )
     cor.add_argument("trace", help="trace JSON (must carry clock metadata)")
     cor.add_argument(
@@ -91,12 +125,22 @@ def build_parser():
         help="merged JSON path (default TRACE-stem.correlated.json)",
     )
 
-    sub.add_parser("probe", help="check tracepoint availability and drift")
+    prb = sub.add_parser("probe", help="check tracepoint availability and drift")
+    _epilog(prb, "requires root (tracefs is root-only on most distros):\n"
+              "  sudo xdna-trace probe")
 
     recov = sub.add_parser(
         "recover",
         help="restore tracepoint state from a record state file, or "
         "--reset to disable amdxdna tracepoints after a crash",
+    )
+    _epilog(
+        recov,
+        "requires root\n"
+        "examples:\n"
+        "  sudo xdna-trace recover demo.tracepoint-state.txt\n"
+        "  sudo xdna-trace recover            # newest ./*.tracepoint-state.txt\n"
+        "  sudo xdna-trace recover --reset    # last resort: disable all",
     )
     recov.add_argument(
         "state",
