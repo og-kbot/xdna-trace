@@ -49,6 +49,16 @@ JOB_RE = re.compile(
     r"(?P<hwctx>[\w\.]+)\s*seq#:(?P<hseq>\d+)\s+(?P<phase>[\w ]+?),\s*op=(?P<op>\d+)"
 )
 
+# capture-clock calibration markers written by `record` via trace_marker:
+# the ftrace clock ([local] sched_clock) can drift from CLOCK_MONOTONIC
+# (observed ~2.1 s over a 46 h boot), so each capture embeds markers
+# whose wall/mono we know exactly, letting parse compute the true
+# ftrace<->wall offset instead of assuming the clocks agree.
+MARKER_TAG = "XDNA-TRACE-MARK"
+MARKER_RE = re.compile(
+    MARKER_TAG + r"\s+wall=(?P<wall>\d+)\s+mono=(?P<mono>\d+)"
+)
+
 # amdxdna_debug_point rest: 'flm-real:0 job received' or
 # 'hwctx.200001.13:52 job pushed'
 DEBUG_POINT_RE = re.compile(r"^(?P<ctx>[\w\.\-:]+)\s+(?P<phase>[\w ]+)$")
@@ -98,11 +108,20 @@ def parse_report(lines):
     debug_points = 0
     unhandled_known = 0
     unknown = {}
+    markers = []
     for line in lines:
         m = EVENT_RE.match(line)
         if not m:
             continue
         name = m.group("event")
+        # trace-cmd 3.4.0 renders trace_marker writes as event
+        # name 'print'; older stacks use 'tracing_mark_write'
+        if name in ("tracing_mark_write", "print"):
+            mm = MARKER_RE.search(m.group("rest"))
+            if mm:
+                markers.append((int(mm.group("wall")), int(mm.group("mono")),
+                                int(float(m.group("ts")) * 1e9)))
+            continue
         handled = (
             name.startswith("mbox_")
             or name.startswith("xdna_")
@@ -211,7 +230,19 @@ def parse_report(lines):
         "debug_point": debug_points,
         "unhandled_known": unhandled_known,
         "unknown": unknown,
+        "markers": len(markers),
     }
+    if len(markers) >= 2:
+        # wall = ftrace_ts + offset_wall_ft; drift = CLOCK_MONOTONIC -
+        # ftrace_clock (how far the trace clock lags monotonic)
+        wall_offs = sorted(w - ts for w, _mono, ts in markers)
+        drifts = sorted(mono - ts for _w, mono, ts in markers)
+        n = len(wall_offs) // 2
+        stats["clock_marker"] = {
+            "offset_ns": wall_offs[n],
+            "drift_ns": drifts[n],
+            "ft_mono_ns": markers[0][2],
+        }
     return {"traceEvents": events + bars + meta}, stats
 
 

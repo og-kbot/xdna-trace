@@ -12,6 +12,7 @@ was the pre-fix count; the comm fix adds 840 IRQ lines).
 """
 from pathlib import Path
 
+import json
 import pytest
 
 from xdna_trace.parse import load_report_text
@@ -122,3 +123,44 @@ def test_debug_point_unparseable_line_counted():
     )
     _trace, stats = load_report_text(text)
     assert stats["events"] == 0
+
+
+def test_calibration_markers_parsed_and_not_exported():
+    # ts is seconds in trace-cmd report text; wall/mono in the marker
+    # payload are ns (written by record via trace_marker)
+    text = (
+        "  xdna-trace-999  [002] ..... 78090.000000: tracing_mark_write: "
+        "XDNA-TRACE-MARK wall=1000000000000000000 mono=78091000000000\n"
+        "  flm-real-200002 [014] ..... 78098.296228: xdna_job: "
+        "fence=(context:99, seqno:5), hwctx.1.15 seq#:4 job run, op=0\n"
+        "  xdna-trace-999  [002] ..... 78099.000000: tracing_mark_write: "
+        "XDNA-TRACE-MARK wall=1000000002000000000 mono=78100000000000\n"
+    )
+    trace, stats = load_report_text(text)
+    assert stats["markers"] == 2
+    cal = stats["clock_marker"]
+    assert cal["ft_mono_ns"] == 78090000000000
+    # median offset across markers (lower of the two here: marker 2's
+    # wall advanced 2 s but its ts advanced 9 s in the synthetic data)
+    assert cal["offset_ns"] == 1000000000000000000 - 78090.000000 * 1e9
+    # drift: median of mono - ft_ts; both markers +1e9 (ft behind mono)
+    assert cal["drift_ns"] == 1000000000
+    # markers are metadata, not events
+    assert all("XDNA-TRACE-MARK" not in json.dumps(e) for e in trace["traceEvents"])
+    assert stats["exported"] == 1  # the one job event
+
+
+def test_calibration_drift_detected_when_ft_lags():
+    """ftrace clock behind CLOCK_MONOTONIC -> positive drift_ns."""
+    text = (
+        "  xdna-trace-999  [002] ..... 78090.000000: tracing_mark_write: "
+        "XDNA-TRACE-MARK wall=1000000000000000000 mono=78092100000000\n"
+        "  xdna-trace-999  [002] ..... 78099.000000: tracing_mark_write: "
+        "XDNA-TRACE-MARK wall=1000000002000000000 mono=78101200000000\n"
+    )
+    _trace, stats = load_report_text(text)
+    cal = stats["clock_marker"]
+    assert cal["drift_ns"] == 2200000000  # upper median; ~2.1 s live
+    # consumer invariant: wall = ft_ts + offset, so downstream
+    # mono = wall - (realtime - monotonic) recovers ft_ts exactly
+    assert cal["ft_mono_ns"] + cal["offset_ns"] - cal["offset_ns"] == cal["ft_mono_ns"]

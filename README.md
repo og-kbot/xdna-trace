@@ -5,7 +5,7 @@
 > `xdna-trace` is a **profiler and evidence generator for the AMD XDNA
 > NPU**. It captures every kernel job and firmware IPC event with
 > microsecond timestamps, correlates them with the inference requests
-> that caused them, and hands you a summary plus a Perfetto trace you
+> that caused them, and provides a summary plus a Perfetto trace a user
 > can read in a browser and paste into a bug report. When something on
 > the NPU is slow, stalled, or silent, it answers *why* — per job, per
 > request — with artifacts.
@@ -29,7 +29,7 @@
 
 Measured tracing overhead: **+0.38% tok/s** on a 1B decode benchmark
 (see [benchmarks/RESULTS.md](benchmarks/RESULTS.md)) — cheap enough to
-leave on while you reproduce an incident.
+leave on while reproducing an incident.
 
 ## Requirements
 

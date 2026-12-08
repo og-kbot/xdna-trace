@@ -337,8 +337,8 @@ def test_child_workload_invoked(env):
 
 def test_sample_clock_shape():
     clock = spans.sample_clock()
-    assert set(clock) == {"realtime_ns", "monotonic_ns"}
-    assert all(isinstance(v, int) for v in clock.values())
+    assert set(clock) >= {"realtime_ns", "monotonic_ns"}
+    assert all(isinstance(clock[k], int) for k in ("realtime_ns", "monotonic_ns"))
     # realtime_ns is epoch-scale, monotonic_ns is uptime-scale
     assert clock["realtime_ns"] > 1_600_000_000_000_000_000
     assert 0 < clock["monotonic_ns"] < clock["realtime_ns"]
@@ -352,8 +352,8 @@ def test_record_embeds_clock_metadata(env):
         trace = json.load(fh)
     assert "clock" in trace
     clock = trace["clock"]
-    assert set(clock) == {"realtime_ns", "monotonic_ns"}
-    assert all(isinstance(v, int) for v in clock.values())
+    assert set(clock) >= {"realtime_ns", "monotonic_ns"}
+    assert all(isinstance(clock[k], int) for k in ("realtime_ns", "monotonic_ns"))
     # round-trip: metadata is usable by the join layer
     assert clock_from_trace(trace) == clock
 

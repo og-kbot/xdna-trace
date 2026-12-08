@@ -321,15 +321,38 @@ def main(args):
     exit_code = 0
     started = False
     workload_rc = None
+    marker_fh = None
     try:
         # SPEC M-A2: sample the clock pair BEFORE tracing starts so
         # the realtime<->monotonic offset covers the whole capture.
         clock = sample_clock()
         _run([TRACE_CMD, "start", "-e", SUBSYSTEM])
         started = True
+        # Calibrate: the ftrace clock ([local] sched_clock) can drift
+        # from CLOCK_MONOTONIC (observed ~2.1 s on a 46 h boot), so
+        # bracket the capture with trace_marker events whose wall/mono
+        # we know exactly; parse computes the true offset from them.
+        try:
+            marker_fh = open("/sys/kernel/tracing/trace_marker", "w")
+            marker_fh.write(
+                f"XDNA-TRACE-MARK wall={time.time_ns()} "
+                f"mono={time.monotonic_ns()}\n"
+            )
+            marker_fh.flush()
+        except OSError:
+            marker_fh = None
         workload_rc = _run_workload(cmd, args.duration)
 
         if _interrupted_sig is None:
+            if marker_fh is not None:
+                try:
+                    marker_fh.write(
+                        f"XDNA-TRACE-MARK wall={time.time_ns()} "
+                        f"mono={time.monotonic_ns()}\n"
+                    )
+                    marker_fh.flush()
+                except OSError:
+                    pass
             _run([TRACE_CMD, "stop"])
             started = False
             _run([TRACE_CMD, "extract", "-o", dat])
@@ -341,6 +364,25 @@ def main(args):
             _run([TRACE_CMD, "reset"])
             proc_out = _run([TRACE_CMD, "report", dat], capture=True)
             trace, stats = parse.parse_report(proc_out.splitlines())
+            cal = stats.get("clock_marker")
+            if cal:
+                # wall = ft_ts + offset; consumers derive
+                # mono = wall - (realtime - monotonic) = ft_ts exactly,
+                # even when the ftrace clock drifts from monotonic.
+                clock = {
+                    "realtime_ns": cal["ft_mono_ns"] + cal["offset_ns"],
+                    "monotonic_ns": cal["ft_mono_ns"],
+                    "offset_source": "trace_marker",
+                    "drift_ns": cal["drift_ns"],
+                }
+            else:
+                clock["offset_source"] = "clock_sample"
+                if stats.get("markers") == 1:
+                    print(
+                        "warning: only one calibration marker survived — "
+                        "clock offset uses the sampled clock pair",
+                        file=sys.stderr,
+                    )
             trace["clock"] = clock
             with open(json_path, "w", encoding="utf-8") as fh:
                 parse.dump(trace, fh)
@@ -384,6 +426,8 @@ def main(args):
             if exit_code == 0:
                 exit_code = 3
         _chown_to_sudo_user([json_path, dat, state_path], out_dir)
+        if marker_fh is not None:
+            marker_fh.close()
 
     if _interrupted_sig is not None and exit_code in (0, 3, 4):
         exit_code = 128 + _interrupted_sig
