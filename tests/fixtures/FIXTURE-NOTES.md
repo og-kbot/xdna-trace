@@ -48,3 +48,10 @@ All process identifiers in fixtures are synthetic: original host
 PIDs (hwctx/flm/lemond/kworker classes) were remapped into the
 synthetic 200xxx space, and the journal hostname was replaced with
 "host". Golden counts and durations are unchanged.
+
+## Timezone pin (conftest.py)
+
+Journal fixtures carry naive local timestamps recorded in UTC-5.
+tests/conftest.py pins TZ="XXX5" (POSIX, UTC-5, no DST) for the
+whole suite so journal-wall interpretation is deterministic on any
+runner; the suite is verified TZ-independent.
