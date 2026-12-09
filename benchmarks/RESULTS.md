@@ -37,3 +37,19 @@ via lemond).
 Single-host indication, one machine, one model, n=3 per arm. Together
 with the paired bench above: capture overhead is indistinguishable
 from zero at these workloads.
+
+## Causality a counter cannot give: FLM prefill chunking (2026-12-09)
+
+A single `record` capture around streaming requests at four prompt
+sizes (110 / 1176 / 4753 / 8213 tokens, gemma3-1b-FLM) showed prefill
+TTFT stepping 0.58 → 1.25 → 4.18 → 7.12 s — and the trace explains
+why: prefill executes in chunks of exactly **208 jobs with an
+identical lane mix** (hwctx 14:156, 13:26, 12:26), regardless of how
+full the chunk is. 4k and 8k prompts are exact integer multiples
+(416, 624 jobs). An nvtop user sees "NPU busy" the whole time; only
+the trace answers "why didn't my shorter prompt get faster" — chunk
+quantization inside the FLM runtime, invisible to any counter
+interface. (Held as internal evidence; not filed upstream — no
+actionable surface in the wrapping repo.)
+
+Repro: npu-campaign experiments/tier1/runs/20261209-f2-repro/.
