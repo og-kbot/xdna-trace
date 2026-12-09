@@ -407,9 +407,11 @@ def main(args):
         print(
             f"error: output directory path contains a symlink "
             f"component ({out_dir} resolves to "
-            f"{os.path.realpath(out_dir)}); root writing into a "
-            f"symlinked directory is a symlink-attack vector — "
-            f"choose a real directory",
+            f"{os.path.realpath(out_dir)}). A root write into a "
+            f"symlinked directory is a symlink-attack vector, so "
+            f"record requires a real directory. If your path is a "
+            f"trusted convenience symlink (NixOS-style HOME, a "
+            f"linked work dir), pass its resolved path instead",
             file=sys.stderr,
         )
         return 2
@@ -459,6 +461,7 @@ def main(args):
         dat_stat = os.stat(dat, follow_symlinks=False)
     except OSError as exc:
         print(f"error: cannot create {dat}: {exc}", file=sys.stderr)
+        lock_fh.close()
         return 2
 
     _install_signal_handlers()

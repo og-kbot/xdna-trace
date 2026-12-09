@@ -754,3 +754,28 @@ def test_no_passwd_uid_drops_root_home(monkeypatch):
     env = record._workload_env(54321)
     assert "HOME" not in env
     assert env["USER"] == "54321"
+
+
+def test_lock_released_on_dat_precreate_failure(env, monkeypatch, capsys):
+    """The dat pre-create early return must not leak the capture lock
+    in-process (regression for the G2 class)."""
+    from xdna_trace.cli import build_parser
+
+    real_open = record._safe_open_write
+    dat_path = env.prefix + ".dat"
+
+    def open_spy(path, *a, **kw):
+        if path == dat_path:
+            raise OSError(13, "denied")
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr(record, "_safe_open_write", open_spy)
+    args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "0"])
+    assert record.main(args) == 2
+    # lock must be free again: we can take it right now
+    lockfh = open(env.tmp / "lock", "w")
+    try:
+        import fcntl
+        fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        lockfh.close()
