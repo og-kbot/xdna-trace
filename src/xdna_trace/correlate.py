@@ -26,7 +26,7 @@ import sys
 
 from .adapters import lemonade_journal, sse_workload
 from .report import _nearest_rank, _union_duration_us
-from .spans import clock_from_trace, join_spans
+from .spans import MissingClockMetadata, clock_from_trace, join_spans
 
 REQUESTS_CAT = "requests"
 
@@ -145,9 +145,18 @@ def main(args):
     except (OSError, json.JSONDecodeError) as exc:
         print(f"error: cannot read trace {args.trace}: {exc}", file=sys.stderr)
         return 1
+    if not isinstance(trace, dict) or not isinstance(
+        trace.get("traceEvents"), list
+    ):
+        print(
+            f"error: {args.trace}: not an xdna-trace JSON trace "
+            '(expected {"traceEvents": [...], "clock": {...}})',
+            file=sys.stderr,
+        )
+        return 1
     try:
         clock = clock_from_trace(trace)
-    except Exception as exc:  # MissingClockMetadata
+    except MissingClockMetadata as exc:
         print(f"error: {args.trace}: {exc}", file=sys.stderr)
         return 1
     try:

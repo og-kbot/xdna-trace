@@ -179,3 +179,17 @@ def test_report_correlated_requires_correlation_section(tmp_path, capsys):
     )
     assert report.main(args) == 1
     assert "no correlation section" in capsys.readouterr().err
+
+
+def test_malformed_trace_graceful_exit(tmp_path, monkeypatch, capsys):
+    """Not-an-xdna-trace JSON -> exit 1 with a message, no traceback."""
+    from xdna_trace import correlate
+    from xdna_trace.cli import build_parser
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"nope": 1}')
+    args = build_parser().parse_args(
+        ["correlate", str(bad), "--journal", str(tmp_path / "j.txt")])
+    (tmp_path / "j.txt").write_text("")
+    rc = correlate.main(args)
+    assert rc == 1
+    assert "not an xdna-trace JSON trace" in capsys.readouterr().err
