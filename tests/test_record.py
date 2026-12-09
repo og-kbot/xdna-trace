@@ -554,3 +554,58 @@ def test_output_writes_use_nofollow(env):
         fh.write("{}")
     with pytest.raises(OSError):
         r._safe_open_write(p)  # O_EXCL: no overwrite
+
+
+def test_workload_env_scrubbed(monkeypatch):
+    """Dropped workload gets no injection vectors, no sudo remnants,
+    and the target account's HOME — not root's."""
+    monkeypatch.setenv("SUDO_UID", str(os.getuid()))
+    monkeypatch.setenv("SUDO_GID", str(os.getgid()))
+    monkeypatch.setenv("LD_PRELOAD", "/evil.so")
+    monkeypatch.setenv("PYTHONPATH", "/evil")
+    monkeypatch.setenv("HOME", "/root")
+    monkeypatch.setenv("SUDO_COMMAND", "xdna-trace record")
+    import pwd as pwdmod
+    env = record._workload_env(os.getuid())
+    for k in ("LD_PRELOAD", "PYTHONPATH", "SUDO_COMMAND",
+              "SUDO_UID", "SUDO_GID"):
+        assert k not in env
+    assert env["HOME"] == pwdmod.getpwuid(os.getuid()).pw_dir
+    assert env["USER"] == pwdmod.getpwuid(os.getuid()).pw_name
+
+
+def test_drop_resets_groups_umask_then_ids(monkeypatch):
+    """Drop: groups first, umask, then setgid->setuid (order matters:
+    setgroups needs root)."""
+    calls = []
+    monkeypatch.setenv("SUDO_UID", "12345")
+    monkeypatch.setenv("SUDO_GID", "12345")
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(record.os, "initgroups",
+                        lambda name, gid: calls.append(("initgroups", name, gid)))
+    monkeypatch.setattr(record.os, "umask", lambda m: calls.append(("umask", m)))
+    monkeypatch.setattr(record.os, "setgid", lambda g: calls.append(("setgid", g)))
+    monkeypatch.setattr(record.os, "setuid", lambda u: calls.append(("setuid", u)))
+    monkeypatch.setattr(record.pwd, "getpwuid",
+                        lambda u: type("PW", (), {"pw_name": "fakeuser"})())
+    fn = record._privilege_drop_preexec()
+    fn()
+    assert calls == [("initgroups", "fakeuser", 12345), ("umask", 0o022),
+                     ("setgid", 12345), ("setuid", 12345)]
+
+
+def test_drop_without_passwd_entry_falls_back_to_empty_groups(monkeypatch):
+    monkeypatch.setenv("SUDO_UID", "54321")
+    monkeypatch.setenv("SUDO_GID", "54321")
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(record.pwd, "getpwuid",
+                        lambda u: (_ for _ in ()).throw(KeyError(u)))
+    calls = []
+    monkeypatch.setattr(record.os, "setgroups", lambda g: calls.append(g))
+    monkeypatch.setattr(record.os, "initgroups", lambda n, g: calls.append("bad"))
+    monkeypatch.setattr(record.os, "umask", lambda m: None)
+    monkeypatch.setattr(record.os, "setgid", lambda g: None)
+    monkeypatch.setattr(record.os, "setuid", lambda u: None)
+    fn = record._privilege_drop_preexec()
+    fn()
+    assert calls == [[]]  # setgroups([]), initgroups never reached

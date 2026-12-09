@@ -44,6 +44,7 @@ Exit codes:
 """
 import json
 import os
+import pwd
 import shlex
 import signal
 import subprocess
@@ -195,6 +196,29 @@ def _refuse_existing_outputs(dat, json_path, state_path):
     return False
 
 
+_ENV_SCRUB = (
+    # dynamic-linker and interpreter injection vectors
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_BIND_NOW",
+    "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONINSPECT",
+    # sudo's own bookkeeping — the workload is not sudo anymore
+    "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_PS1",
+)
+
+
+def _workload_env(uid):
+    """Environment for the dropped-privilege workload: root's env
+    minus injection vectors and sudo remnants, with HOME/USER/LOGNAME
+    set to the target account (not /root)."""
+    env = {k: v for k, v in os.environ.items() if k not in _ENV_SCRUB}
+    try:
+        pw = pwd.getpwuid(uid)
+        env["HOME"] = pw.pw_dir
+        env["USER"] = env["LOGNAME"] = pw.pw_name
+    except KeyError:
+        pass  # uid without passwd entry: leave env HOMEless, still safe
+    return env
+
+
 def _privilege_drop_preexec():
     """Drop to the sudo-invoking user for the workload, if applicable.
 
@@ -210,6 +234,15 @@ def _privilege_drop_preexec():
         if uid != 0:
 
             def drop():
+                # Supplementary groups: root's groups (disk, wheel, ...)
+                # must NOT survive the drop. initgroups gives the target
+                # user's real groups; an account with no passwd entry
+                # gets none.
+                try:
+                    os.initgroups(pwd.getpwuid(uid).pw_name, gid)
+                except KeyError:
+                    os.setgroups([])
+                os.umask(0o022)  # not root's umask
                 os.setgid(gid)
                 os.setuid(uid)
 
@@ -239,7 +272,9 @@ def _run_workload(cmd, duration):
     """
     global _active_child
     if cmd:
-        proc = subprocess.Popen(cmd, preexec_fn=_privilege_drop_preexec())
+        drop = _privilege_drop_preexec()
+        env = _workload_env(int(os.environ["SUDO_UID"])) if drop else None
+        proc = subprocess.Popen(cmd, env=env, preexec_fn=drop)
         _active_child = proc
         try:
             return proc.wait()
