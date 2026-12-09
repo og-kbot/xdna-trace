@@ -501,7 +501,7 @@ cpus=16
    kworker/u64:4-200102 [010] ..... 78098.402706: xdna_job:             fence=(context:9910, seqno:346), hwctx.200001.14 seq#:345 sent to device, op=0
           <idle>-0     [004] d.h1. 78098.405096: mbox_irq_handle:      xdna_mailbox.121
    kworker/u64:4-200102 [010] ..... 78098.405099: mbox_rx_worker:       xdna_mailbox.121
-   kworker/u64:4-200102 [010] ..... 78098.200009: xdna_job:             fence=(context:9910, seqno:346), hwctx.200001.14 seq#:345 signaling fence, op=0
+   kworker/u64:4-200102 [010] ..... 78098.405107: xdna_job:             fence=(context:9910, seqno:346), hwctx.200001.14 seq#:345 signaling fence, op=0
    kworker/u64:4-200102 [010] ..... 78098.405109: mbox_set_head:        xdna_mailbox.121 id 0x1d00005a opcode 0x18
    kworker/u64:8-413101 [004] ..... 78098.405110: xdna_job:             fence=(context:9910, seqno:346), hwctx.200001.14 seq#:345 job free, op=0
    kworker/u64:8-413101 [004] ..... 78098.405110: amdxdna_debug_point:  hwctx.200001.14:345 job release
