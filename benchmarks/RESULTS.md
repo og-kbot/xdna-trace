@@ -20,3 +20,20 @@ workload — well under the 5% [OPEN-B] threshold. "Production-safe
 tracing" claim now rests on a measured number.
 
 Re-run: `sudo .venv/bin/python benchmarks/overhead.py --runs 10`
+
+
+## Interleaved paired A/B under a real mixed workload (2026-12-08)
+
+Protocol: 3 rounds of alternated untraced/traced runs, p8k prompt +
+128-token decode, sidecar wall-clock rates (trace-clock independent),
+alternation defeats slow drift (thermal/cache), medians defeat
+single-run noise. Same host as above (Ryzen AI 7 350, gemma3-1b-FLM
+via lemond).
+
+- untraced: 34.91 / 34.88 / 34.80 tok/s (median 34.88)
+- traced:   35.04 / 34.90 / 35.01 tok/s (median 35.01)
+- delta: -0.36% (traced marginally FASTER — i.e. noise)
+
+Single-host indication, one machine, one model, n=3 per arm. Together
+with the paired bench above: capture overhead is indistinguishable
+from zero at these workloads.
