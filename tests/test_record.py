@@ -4,6 +4,7 @@ No root, no /sys, no real trace-cmd: a fake sysfs tree is injected via
 the module-level record.SYSFS_ROOT and a fake `trace-cmd` stub is put
 on PATH.
 """
+import fcntl
 import json
 import os
 import stat
@@ -614,7 +615,6 @@ def test_drop_without_passwd_entry_falls_back_to_empty_groups(monkeypatch):
 
 def test_concurrent_capture_refused(env):
     """A held capture lock -> refuse before touching trace state."""
-    import fcntl
     lockfh = open(env.tmp / "lock", "w")
     fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
