@@ -27,9 +27,12 @@
   request spans; Lemonade is the first adapter. A second runtime
   adapter is welcome once a second consumer exists.
 
-Measured tracing overhead: **+0.38% tok/s** on a 1B decode benchmark
-(see [benchmarks/RESULTS.md](benchmarks/RESULTS.md)) — cheap enough to
-leave on while reproducing an incident.
+Measured tracing overhead: indistinguishable from zero on real
+workloads — interleaved traced/untraced paired runs (3 rounds, p8k
+prompt + 128-token decode) measured traced at -0.36% vs untraced,
+i.e. within noise; a paired micro-benchmark measured +0.38% tok/s
+(see [benchmarks/RESULTS.md](benchmarks/RESULTS.md)). Both are
+single-host indications on one machine, not universal claims.
 
 ## Requirements
 
@@ -250,15 +253,29 @@ tracing-off/on decode measurements:
 sudo .venv/bin/python benchmarks/overhead.py --runs 10 --threshold 5
 ```
 
-Latest result (Ryzen AI 7 350, gemma3-1b-FLM, warm): **+0.38%** tok/s
-delta, verdict PASS — details in
-[benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+Latest paired-bench result (Ryzen AI 7 350, gemma3-1b-FLM, warm):
+**+0.38%** tok/s delta, verdict PASS — details in
+[benchmarks/RESULTS.md](benchmarks/RESULTS.md). Under a real mixed
+workload (4k prompts, concurrent requests, batch embeddings) the
+interleaved A/B delta was -0.36% — noise. Treat both numbers as
+single-host indications, not guarantees.
+
+## Privacy
+
+Traces and reports contain identifiers from your machine: process
+names and PIDs, hwctx instance IDs (which embed the submitting
+process's PID), model names, and kernel version. Request content can
+appear if you attach SSE sidecars (they carry prompts, chunk by
+chunk). Nothing is sent anywhere by the tool itself — but if you
+attach captures to a public issue, you are publishing that data.
+Summarize with `report` (smaller, less identifying) rather than
+attaching raw traces when possible.
 
 ## Development
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e .[dev]
-.venv/bin/pytest          # 68 tests, fully offline
+.venv/bin/pytest          # 92 tests, fully offline
 ```
 
 The test suite runs against a fixture corpus (`tests/fixtures/`) —
