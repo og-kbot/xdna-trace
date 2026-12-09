@@ -442,15 +442,14 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     chowned = []
     monkeypatch.setattr(
         record.os, "chown", lambda p, u, g: chowned.append((p, u, g)))
-    # the stub trace-cmd doesn't really write a .dat; pre-create it so
-    # chown coverage of all three artifacts is exercised
-    (env.outdir / "cap.dat").write_text("fake")
     rc = _run_record(env, duration=0)
     assert rc == 0
-    # all three artifacts owned by the invoking user
+    # artifacts that exist are owned by the invoking user (the stub
+    # trace-cmd doesn't write a real .dat, so it is absent and the
+    # chown loop skips it — record refuses pre-existing outputs since
+    # the overwrite-refusal hardening)
     assert {(p, 1000, 1000) for p, _, _ in chowned} == {
         (env.prefix + ".json", 1000, 1000),
-        (env.prefix + ".dat", 1000, 1000),
         (env.prefix + ".tracepoint-state.txt", 1000, 1000),
         # the output directory too — created root-side by makedirs, and
         # a root-owned dir blocks the dropped-privilege workload from
