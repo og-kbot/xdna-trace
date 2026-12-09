@@ -62,6 +62,7 @@ def env(tmp_path, monkeypatch):
     report = tmp_path / "report.txt"
     report.write_text(REPORT_TEXT)
 
+    (sysfs / "trace_marker").write_text("")
     monkeypatch.setattr(record, "SYSFS_ROOT", str(sysfs))
     monkeypatch.setattr(record, "LOCK_PATH", str(tmp_path / "lock"))
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
@@ -71,7 +72,7 @@ def env(tmp_path, monkeypatch):
 
     return type("Env", (), {
         "sysfs": sysfs, "outdir": outdir, "log": log, "tmp": tmp_path,
-        "prefix": str(outdir / "cap"),
+        "prefix": str(outdir / "cap"), "marker": sysfs / "trace_marker",
     })()
 
 
@@ -655,3 +656,15 @@ def test_missing_tracepoint_refuses(env):
     rc = _run_record(env, duration=0)
     assert rc == 2
     assert _invocations(env) == []
+
+
+def test_calibration_markers_written_to_injectable_trace_marker(env):
+    """Both capture brackets hit <SYSFS_ROOT>/trace_marker — the path
+    is injectable like every other sysfs path (v0.4.0 hardening)."""
+    rc = _run_record(env, duration=0)
+    assert rc == 0
+    writes = env.marker.read_text().splitlines()
+    assert len(writes) == 2
+    for line in writes:
+        assert line.startswith("XDNA-TRACE-MARK wall=")
+        assert " mono=" in line

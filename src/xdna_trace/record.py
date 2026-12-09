@@ -437,7 +437,7 @@ def main(args):
         # bracket the capture with trace_marker events whose wall/mono
         # we know exactly; parse computes the true offset from them.
         try:
-            marker_fh = open("/sys/kernel/tracing/trace_marker", "w")
+            marker_fh = open(os.path.join(SYSFS_ROOT, "trace_marker"), "w")
             marker_fh.write(
                 f"XDNA-TRACE-MARK wall={time.time_ns()} "
                 f"mono={time.monotonic_ns()}\n"
