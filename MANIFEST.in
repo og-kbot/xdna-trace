@@ -1,0 +1,7 @@
+include CHANGELOG.md
+include SECURITY.md
+graft docs
+graft benchmarks
+graft tests
+global-exclude __pycache__ *.pyc *.pyo
+prune benchmarks/__pycache__

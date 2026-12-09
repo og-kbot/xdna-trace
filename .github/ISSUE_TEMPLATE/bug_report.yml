@@ -1,0 +1,42 @@
+name: Bug report
+description: Report a problem with xdna-trace. Please include the environment block — without it we can usually only guess.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing. Two asks up front:
+
+        - **Please do not attach raw traces or `.dat` files.** Traces
+          contain process names, PIDs and hwctx IDs from your machine.
+          Attach `xdna-trace report` output (or a `--json` summary)
+          instead; attach a trace only if a maintainer asks.
+        - Run `sudo xdna-trace probe` first. If it fails, the problem
+          is the driver/tracefs setup, not the tool.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you ran, what you expected, what you got. Include the exact command and the full terminal output.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        - kernel: (uname -r)
+        - amdxdna version: (modinfo amdxdna | grep ^version)
+        - trace-cmd version: (trace-cmd --version)
+        - xdna-trace version: (pip show xdna-trace | grep Version)
+        - distro:
+        - NPU device: (lspci -d 1022: | grep -i "acceler")
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Smallest command sequence that shows the problem, ideally with --duration or a trivial workload.
+    validations:
+      required: true
