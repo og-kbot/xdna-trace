@@ -729,3 +729,28 @@ def test_json_path_replaced_midcapture_handled(env, monkeypatch, capsys):
     rc = record.main(args)
     assert rc == 3
     assert "cannot write" in capsys.readouterr().err
+
+
+def test_lock_unavailable_reported_distinctly(env, monkeypatch, capsys):
+    """Unopenable lock (read-only /run) is NOT reported as 'capture in
+    progress' — distinct message, rc 2."""
+    import xdna_trace.record as r
+    monkeypatch.setattr(r, "LOCK_PATH", str(env.tmp / "ro" / "lock"))
+    (env.tmp / "ro").mkdir()
+    (env.tmp / "ro").chmod(0o500)  # real uid cannot create files there
+    rc = _run_record(env, duration=0)
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "capture lock" in err
+    assert "in progress" not in err
+
+
+def test_no_passwd_uid_drops_root_home(monkeypatch):
+    """uid without a passwd entry: HOME must NOT survive as /root."""
+    monkeypatch.setenv("HOME", "/root")
+    monkeypatch.delenv("SUDO_UID", raising=False)
+    monkeypatch.setattr(record.pwd, "getpwuid",
+                        lambda u: (_ for _ in ()).throw(KeyError(u)))
+    env = record._workload_env(54321)
+    assert "HOME" not in env
+    assert env["USER"] == "54321"

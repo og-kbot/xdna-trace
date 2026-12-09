@@ -68,19 +68,24 @@ LOCK_PATH = "/run/xdna-trace.lock"
 
 def _acquire_capture_lock(path=None):
     """Non-blocking exclusive lock held for the whole capture.
-    Returns the open lock file, or None when another capture is
-    already holding it."""
+
+    Returns (lock_fh, error): (fh, None) on success, (None, None)
+    when another capture holds the lock, (None, message) when the
+    lock cannot be used at all (read-only /run, odd permissions) —
+    callers must not treat that as 'capture in progress'.
+    """
     path = LOCK_PATH if path is None else path
     try:
-        fh = open(path, "w")
-    except OSError:
-        return None
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        fh = os.fdopen(fd, "w")
+    except OSError as exc:
+        return None, f"cannot open capture lock {path}: {exc}"
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         fh.close()
-        return None
-    return fh
+        return None, None
+    return fh, None
 
 TRACE_CMD = "trace-cmd"
 STATE_SUFFIX = ".tracepoint-state.txt"
@@ -222,7 +227,10 @@ def _refuse_existing_outputs(dat, json_path, state_path):
 _ENV_SCRUB = (
     # dynamic-linker and interpreter injection vectors
     "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_BIND_NOW",
+    "LD_DEBUG", "LD_DEBUG_OUTPUT",
+    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
     "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONINSPECT",
+    "PYTHONBREAKPOINT", "PYTHONFAULTHANDLER", "PYTHONWARNINGS",
     # sudo's own bookkeeping — the workload is not sudo anymore
     "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_PS1",
 )
@@ -238,7 +246,8 @@ def _workload_env(uid):
         env["HOME"] = pw.pw_dir
         env["USER"] = env["LOGNAME"] = pw.pw_name
     except KeyError:
-        pass  # uid without passwd entry: leave env HOMEless, still safe
+        env.pop("HOME", None)  # no passwd entry -> do NOT inherit /root
+        env["USER"] = env["LOGNAME"] = str(uid)
     return env
 
 
@@ -263,8 +272,8 @@ def _privilege_drop_preexec():
                 # gets none.
                 try:
                     os.initgroups(pwd.getpwuid(uid).pw_name, gid)
-                except KeyError:
-                    os.setgroups([])
+                except (KeyError, OSError):
+                    os.setgroups([])  # root can always drop all groups
                 os.umask(0o022)  # not root's umask
                 os.setgid(gid)
                 os.setuid(uid)
@@ -380,7 +389,10 @@ def main(args):
     if _refuse_existing_outputs(dat, json_path, state_path):
         return 2
 
-    lock_fh = _acquire_capture_lock()
+    lock_fh, lock_err = _acquire_capture_lock()
+    if lock_err is not None:
+        print(f"error: {lock_err}", file=sys.stderr)
+        return 2
     if lock_fh is None:
         print(
             f"error: another xdna-trace capture is in progress "
@@ -410,6 +422,7 @@ def main(args):
         _, unknown_events = tracepoints.probe(SYSFS_ROOT)
     except tracepoints.TracepointDrift as exc:
         print(f"error: {exc}", file=sys.stderr)
+        lock_fh.close()
         return 2
     if unknown_events:
         print(
@@ -427,6 +440,7 @@ def main(args):
             f"error: cannot read tracepoint state under {SYSFS_ROOT}: {exc}",
             file=sys.stderr,
         )
+        lock_fh.close()
         return 2
     with _safe_open_write(state_path) as fh:
         json.dump(state, fh, indent=1, sort_keys=True)
