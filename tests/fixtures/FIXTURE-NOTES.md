@@ -41,3 +41,10 @@ the same workload class.
   fixture. Regenerate on-host if needed.
 - hwctx PIDs in this capture: `hwctx.200001.*` (lemond's FLM child
   process).
+
+## Synthetic identifiers (v0.4.0 privacy scrub)
+
+All process identifiers in fixtures are synthetic: original host PIDs
+were remapped (hwctx/flm 420xxx/455xxx -> 200001/200002, lemond
+200101 -> 200101, kworker 200102 -> 200102) and the journal hostname
+was replaced with "host". Golden counts and durations are unchanged.
