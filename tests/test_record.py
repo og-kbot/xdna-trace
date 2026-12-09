@@ -62,6 +62,7 @@ def env(tmp_path, monkeypatch):
     report.write_text(REPORT_TEXT)
 
     monkeypatch.setattr(record, "SYSFS_ROOT", str(sysfs))
+    monkeypatch.setattr(record, "LOCK_PATH", str(tmp_path / "lock"))
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("TRACE_LOG", str(log))
@@ -609,3 +610,26 @@ def test_drop_without_passwd_entry_falls_back_to_empty_groups(monkeypatch):
     fn = record._privilege_drop_preexec()
     fn()
     assert calls == [[]]  # setgroups([]), initgroups never reached
+
+
+def test_concurrent_capture_refused(env):
+    """A held capture lock -> refuse before touching trace state."""
+    import fcntl
+    lockfh = open(env.tmp / "lock", "w")
+    fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        rc = _run_record(env, duration=0)
+        assert rc == 2
+        assert _invocations(env) == []
+    finally:
+        lockfh.close()
+
+
+def test_lock_released_after_capture(env):
+    rc = _run_record(env, duration=0)
+    assert rc == 0
+    lockfh = open(env.tmp / "lock", "w")
+    try:
+        fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # must succeed
+    finally:
+        lockfh.close()

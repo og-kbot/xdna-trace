@@ -42,6 +42,7 @@ Exit codes:
     143     interrupted by SIGTERM (128+signum)
     N       the workload command's own exit status is propagated
 """
+import fcntl
 import json
 import os
 import pwd
@@ -58,6 +59,28 @@ from .tracepoints import SUBSYSTEM
 
 # Module-level so tests can inject a fake /sys root.
 SYSFS_ROOT = tracepoints.SYSFS_ROOT
+
+# Single-writer lock for global, destructive ftrace state. Two
+# concurrent records (or record vs perf/bpftrace fiddling with
+# tracefs) interleave save/enable/restore and trace-cmd reset.
+LOCK_PATH = "/run/xdna-trace.lock"
+
+
+def _acquire_capture_lock(path=None):
+    """Non-blocking exclusive lock held for the whole capture.
+    Returns the open lock file, or None when another capture is
+    already holding it."""
+    path = LOCK_PATH if path is None else path
+    try:
+        fh = open(path, "w")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
 
 TRACE_CMD = "trace-cmd"
 STATE_SUFFIX = ".tracepoint-state.txt"
@@ -357,6 +380,16 @@ def main(args):
     if _refuse_existing_outputs(dat, json_path, state_path):
         return 2
 
+    lock_fh = _acquire_capture_lock()
+    if lock_fh is None:
+        print(
+            f"error: another xdna-trace capture is in progress "
+            f"(lock: {LOCK_PATH}); concurrent captures would corrupt "
+            f"each other's tracepoint save/restore and trace-cmd state",
+            file=sys.stderr,
+        )
+        return 2
+
     out_dir = os.path.dirname(os.path.abspath(prefix))
     os.makedirs(out_dir, exist_ok=True)
 
@@ -490,6 +523,7 @@ def main(args):
         _chown_to_sudo_user([json_path, dat, state_path], out_dir)
         if marker_fh is not None:
             marker_fh.close()
+        lock_fh.close()
 
     if _interrupted_sig is not None and exit_code in (0, 3, 4):
         exit_code = 128 + _interrupted_sig
