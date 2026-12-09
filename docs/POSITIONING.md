@@ -1,14 +1,37 @@
 # What xdna-trace is, and what it is not
 
-One paragraph, for a developer deciding whether to install this:
+## The ecosystem problem
+
+NPUs in laptops are underused not because the silicon is weak, but
+because the tooling between the silicon and the developer barely
+exists. GPUs earned nsys/ncu/Perfetto workflows over a decade; CPUs
+have perf; the XDNA NPU in every Ryzen AI machine has nvtop counters
+("is it busy?") and silence ("why is it busy, for whom, at what
+cost?"). The insight this tool is built on: counters cannot answer
+causality questions at any sampling rate — which request caused a
+given job, what it cost, where the time went is information that
+does not exist in counter interfaces. It exists in the mainline
+driver's tracepoints, and nobody had packaged it into evidence.
+Developers build applications for accelerators they can measure.
+
+The audience is honestly small and specific: people building or
+debugging NPU workloads on Ryzen AI (the Lemonade/FLM ecosystem
+today), upstream maintainers who receive the resulting evidence, and
+you, six months from now, when something regresses and you need to
+know whether it was the workload, the driver, or the firmware. It is
+not for Windows NPU users, other accelerator vendors, or anyone
+wanting a live dashboard.
+
+## One paragraph, for a developer deciding whether to install this:
 
 > `xdna-trace` is a **profiler and evidence generator for the AMD XDNA
-> NPU**. It captures every kernel job and firmware IPC event with
+> NPU**. It captures the kernel-job and firmware-IPC events the
+> mainline amdxdna driver exposes via its tracepoints, with
 > microsecond timestamps, correlates them with the inference requests
-> that caused them, and hands you a summary plus a Perfetto trace you
-> can read in a browser and paste into a bug report. When something on
-> the NPU is slow, stalled, or silent, it answers *why* — per job, per
-> request — with artifacts.
+> that caused them (single-runtime adapter; Lemonade first), and hands
+> you a summary plus a Perfetto trace you can read in a browser and
+> paste into a bug report. When something on the NPU is slow, stalled,
+> or silent, it answers *why* — per job, per request — with artifacts.
 
 ## The layer map
 
@@ -33,7 +56,7 @@ tracing tool).
    (request↔job causality, per-job firmware IPC) does not exist in
    counter interfaces.
 2. **Evidence for upstream.** Issues filed with a Perfetto trace and
-   per-job numbers are likely get triaged and attention; issues filed with "it's slow" do not. This tool exists for testing and troubleshooting and because I couldn't find one. 
+   per-job numbers are likely get triaged and attention; issues filed with "it's slow" do not. This tool exists for testing and troubleshooting and because I couldn't find one.
 3. **Regression gates.** Fixture corpus + paired tok/s benchmarks run
    headless in CI — a TUI monitor cannot gate a build.
 
