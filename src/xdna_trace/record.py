@@ -391,6 +391,16 @@ def main(args):
         return 2
 
     out_dir = os.path.dirname(os.path.abspath(prefix))
+    if os.path.realpath(out_dir) != os.path.abspath(out_dir):
+        print(
+            f"error: output directory path contains a symlink "
+            f"component ({out_dir} resolves to "
+            f"{os.path.realpath(out_dir)}); root writing into a "
+            f"symlinked directory is a symlink-attack vector — "
+            f"choose a real directory",
+            file=sys.stderr,
+        )
+        return 2
     os.makedirs(out_dir, exist_ok=True)
 
     # SPEC A.1.5 drift check (live mode only): fail before touching
@@ -420,6 +430,22 @@ def main(args):
         return 2
     with _safe_open_write(state_path) as fh:
         json.dump(state, fh, indent=1, sort_keys=True)
+
+    # Pre-create the .dat so trace-cmd extract cannot be aimed at a
+    # symlink planted during the (possibly minutes-long) workload.
+    # extract re-opens the path, so we also verify the inode identity
+    # immediately before the call (dat_st_dev/dat_st_ino); a swap in
+    # the microseconds between check and open remains theoretically
+    # possible and is documented in SECURITY.md — do not point record
+    # at directories writable by untrusted users.
+    dat_created = False
+    try:
+        _safe_open_write(dat).close()
+        dat_created = True
+        dat_stat = os.stat(dat, follow_symlinks=False)
+    except OSError as exc:
+        print(f"error: cannot create {dat}: {exc}", file=sys.stderr)
+        return 2
 
     _install_signal_handlers()
     exit_code = 0
@@ -459,6 +485,14 @@ def main(args):
                     pass
             _run([TRACE_CMD, "stop"])
             started = False
+            st = os.stat(dat, follow_symlinks=False)
+            if (st.st_dev, st.st_ino) != (dat_stat.st_dev, dat_stat.st_ino):
+                raise TraceCmdError(
+                    f"{dat} was replaced while the capture ran "
+                    "(possible symlink attack); refusing to write over "
+                    "the replacement — the trace events are still in "
+                    "the buffer but cannot be extracted safely"
+                )
             _run([TRACE_CMD, "extract", "-o", dat])
             # NB: trace-cmd 3.4.0's `reset` takes no -e; bare reset
             # disables tracing+events. True restoration of the prior
@@ -488,8 +522,14 @@ def main(args):
                         file=sys.stderr,
                     )
             trace["clock"] = clock
-            with _safe_open_write(json_path) as fh:
-                parse.dump(trace, fh)
+            try:
+                with _safe_open_write(json_path) as fh:
+                    parse.dump(trace, fh)
+            except OSError as exc:
+                raise TraceCmdError(
+                    f"cannot write {json_path} (file appeared or was "
+                    f"replaced while the capture ran): {exc}"
+                ) from None
             print(
                 f"trace: {json_path} "
                 f"({stats['exported']} events, "
@@ -533,6 +573,17 @@ def main(args):
         if marker_fh is not None:
             marker_fh.close()
         lock_fh.close()
+        if dat_created and not started and exit_code == 3 and not os.path.lexists(
+            prefix + JSON_SUFFIX
+        ):
+            # a failed capture leaves the pre-created empty .dat behind
+            # only if nothing replaced it; remove our empty file to
+            # avoid confusing recover/refuse logic on re-run
+            try:
+                if os.stat(dat, follow_symlinks=False).st_size == 0:
+                    os.unlink(dat)
+            except OSError:
+                pass
 
     if _interrupted_sig is not None and exit_code in (0, 3, 4):
         exit_code = 128 + _interrupted_sig

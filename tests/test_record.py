@@ -447,12 +447,12 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
         record.os, "chown", lambda p, u, g: chowned.append((p, u, g)))
     rc = _run_record(env, duration=0)
     assert rc == 0
-    # artifacts that exist are owned by the invoking user (the stub
-    # trace-cmd doesn't write a real .dat, so it is absent and the
-    # chown loop skips it — record refuses pre-existing outputs since
-    # the overwrite-refusal hardening)
+    # all three artifacts are owned by the invoking user — the .dat
+    # because record pre-creates it (TOCTOU hardening), so it exists
+    # even though the stub never writes content
     assert {(p, 1000, 1000) for p, _, _ in chowned} == {
         (env.prefix + ".json", 1000, 1000),
+        (env.prefix + ".dat", 1000, 1000),
         (env.prefix + ".tracepoint-state.txt", 1000, 1000),
         # the output directory too — created root-side by makedirs, and
         # a root-owned dir blocks the dropped-privilege workload from
@@ -668,3 +668,64 @@ def test_calibration_markers_written_to_injectable_trace_marker(env):
     for line in writes:
         assert line.startswith("XDNA-TRACE-MARK wall=")
         assert " mono=" in line
+
+
+def test_dat_replaced_during_capture_refused(env, monkeypatch, capsys):
+    """If the pre-created .dat is swapped mid-capture, extract is
+    refused with rc=3 and state restore still runs (TOCTOU hardening)."""
+    prefix2 = str(env.outdir / "cap2")
+    from xdna_trace.cli import build_parser
+    args = build_parser().parse_args(["record", "-o", prefix2, "--duration", "0"])
+    orig_stat = record.os.stat
+    dat_stat_calls = {"n": 0}
+
+    def stat_spy(path, *a, **kw):
+        out = orig_stat(path, *a, **kw)
+        if path == prefix2 + ".dat":
+            dat_stat_calls["n"] += 1
+            if dat_stat_calls["n"] == 2:  # the pre-extract identity check
+                import types
+                return types.SimpleNamespace(
+                    st_dev=out.st_dev, st_ino=out.st_ino + 1)
+        return out
+
+    monkeypatch.setattr(record.os, "stat", stat_spy)
+    rc = record.main(args)
+    assert rc == 3
+    assert "was replaced" in capsys.readouterr().err
+    assert dat_stat_calls["n"] >= 2  # pre-create + pre-extract (+chown)
+
+
+def test_symlinked_output_dir_refused(env, monkeypatch, capsys):
+    """A symlinked component in the output directory path -> refuse."""
+    realdir = env.tmp / "realdir"
+    realdir.mkdir()
+    linkdir = env.tmp / "linkdir"
+    os.symlink(str(realdir), str(linkdir))
+    from xdna_trace.cli import build_parser
+    args = build_parser().parse_args(
+        ["record", "-o", str(linkdir / "cap"), "--duration", "0"])
+    rc = record.main(args)
+    assert rc == 2
+    assert "symlink" in capsys.readouterr().err
+    assert _invocations(env) == []
+
+
+def test_json_path_replaced_midcapture_handled(env, monkeypatch, capsys):
+    """A symlink planted at the JSON path during the capture yields a
+    clean rc=3 error, not a traceback (restore still runs)."""
+    from xdna_trace.cli import build_parser
+
+    real_open = record._safe_open_write
+    json_path = env.prefix + ".json"
+
+    def open_spy(path, *a, **kw):
+        if path == json_path:
+            raise FileExistsError(17, "planted")
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr(record, "_safe_open_write", open_spy)
+    args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "0"])
+    rc = record.main(args)
+    assert rc == 3
+    assert "cannot write" in capsys.readouterr().err
