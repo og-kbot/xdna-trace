@@ -3,7 +3,7 @@
 [![CI](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml)
 
 > `xdna-trace` is a **profiler and evidence generator for the AMD XDNA
-> NPU**. It captures every kernel job and firmware IPC event with
+> NPU**. It captures each kernel job and firmware IPC event with
 > microsecond timestamps, correlates them with the inference requests
 > that caused them, and provides a summary plus a Perfetto trace a user
 > can read in a browser and paste into a bug report. When something on
@@ -13,9 +13,9 @@
 ## Where this fits (and where it doesn't)
 
 GPUs have profilers; CPUs have perf; the XDNA NPU in every Ryzen AI
-machine has counters and silence. xdna-trace is the observability
-layer between the driver's tracepoints and the developer: request↔job
-causality, per-job cost, evidence that can be used to file upstream. Full
+machine has counters and silence. xdna-trace is an observation
+layer between the driver's tracepoints and the dev: request↔job
+causality, per-job cost, for evidence that can be used to file upstream. Full
 reasoning in [docs/POSITIONING.md](docs/POSITIONING.md).
 
 | Layer | Question answered | Tool |
