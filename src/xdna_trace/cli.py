@@ -197,10 +197,15 @@ def main(argv=None):
         from . import tracepoints
 
         try:
-            tracepoints.probe()
+            _, unknown = tracepoints.probe()
         except tracepoints.TracepointDrift as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        if unknown:
+            print(
+                "kernel has tracepoints this parser does not know "
+                "(captured but not parsed): " + ", ".join(unknown)
+            )
         print(f"amdxdna tracepoints OK under {tracepoints.SYSFS_ROOT}")
         return 0
     return 2

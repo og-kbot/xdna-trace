@@ -43,10 +43,15 @@ def list_events(sysfs_root=SYSFS_ROOT):
 def probe(sysfs_root=SYSFS_ROOT):
     """Check the amdxdna tracepoint set against KNOWN_EVENTS.
 
-    Returns a dict {event: format_text} for the events present.
-    Raises TracepointDrift if the set differs from KNOWN_EVENTS
-    (missing events break the parser; unknown events mean the
-    tracepoint class evolved).
+    Returns (formats, unknown): formats is a dict {event:
+    format_text} for KNOWN_EVENTS present; unknown is the sorted list
+    of events this kernel has that the parser does not know — the
+    tracepoint class evolved. Unknown events are captured (they are
+    real events; the parser will skip and count them) but reported so
+    the operator knows the kernel is newer than the parser.
+
+    Raises TracepointDrift only for events the parser NEEDS that are
+    missing — that breaks parsing outright.
     """
     try:
         found = list_events(sysfs_root)
@@ -67,18 +72,15 @@ def probe(sysfs_root=SYSFS_ROOT):
     present = set(found)
     missing = sorted(expected - present)
     unknown = sorted(present - expected)
-    if missing or unknown:
-        parts = []
-        if missing:
-            parts.append("missing: " + ", ".join(missing))
-        if unknown:
-            parts.append("unknown (kernel tracepoint drift): " + ", ".join(unknown))
+    if missing:
         kernel = os.uname().release
         raise TracepointDrift(
-            f"tracepoint drift on kernel {kernel} — " + "; ".join(parts)
+            f"tracepoint drift on kernel {kernel} — parser-required "
+            f"events missing: " + ", ".join(missing)
         )
     base = os.path.join(sysfs_root, "events", SUBSYSTEM)
-    return {
+    formats = {
         name: open(os.path.join(base, name, "format")).read()
-        for name in found
+        for name in found if name in expected
     }
+    return formats, unknown

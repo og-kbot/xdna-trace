@@ -633,3 +633,25 @@ def test_lock_released_after_capture(env):
         fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)  # must succeed
     finally:
         lockfh.close()
+
+
+def test_unknown_tracepoints_warn_and_continue(env, capsys):
+    """Kernel newer than parser: unknown events captured, warned,
+    never fatal."""
+    extra = env.sysfs / "events" / SUBSYSTEM / "xdna_future_thing"
+    extra.mkdir()
+    (extra / "format").write_text("format:fake\n")
+    (extra / "enable").write_text("0\n")
+    rc = _run_record(env, duration=0)
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "does not know" in err and "xdna_future_thing" in err
+
+
+def test_missing_tracepoint_refuses(env):
+    """A parser-required event absent -> hard fail, nothing touched."""
+    import shutil
+    shutil.rmtree(env.sysfs / "events" / SUBSYSTEM / "xdna_job")
+    rc = _run_record(env, duration=0)
+    assert rc == 2
+    assert _invocations(env) == []

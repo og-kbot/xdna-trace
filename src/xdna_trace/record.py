@@ -393,12 +393,21 @@ def main(args):
     out_dir = os.path.dirname(os.path.abspath(prefix))
     os.makedirs(out_dir, exist_ok=True)
 
-    # SPEC A.1.5 drift check (live mode only): fail before touching state.
+    # SPEC A.1.5 drift check (live mode only): fail before touching
+    # state when parser-required events are missing; warn on unknown
+    # (kernel newer than parser — captured, counted, reported).
     try:
-        tracepoints.probe(SYSFS_ROOT)
+        _, unknown_events = tracepoints.probe(SYSFS_ROOT)
     except tracepoints.TracepointDrift as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if unknown_events:
+        print(
+            "warning: kernel has amdxdna tracepoints this parser does "
+            "not know (captured but not parsed): "
+            + ", ".join(unknown_events),
+            file=sys.stderr,
+        )
 
     # Save state BEFORE enabling anything.
     try:
