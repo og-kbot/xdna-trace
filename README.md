@@ -15,7 +15,7 @@
 GPUs have profilers; CPUs have perf; the XDNA NPU in every Ryzen AI
 machine has counters and silence. xdna-trace is the observability
 layer between the driver's tracepoints and the developer: request↔job
-causality, per-job cost, evidence you can file upstream. Full
+causality, per-job cost, evidence that can be used to file upstream. Full
 reasoning in [docs/POSITIONING.md](docs/POSITIONING.md).
 
 | Layer | Question answered | Tool |
