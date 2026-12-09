@@ -74,6 +74,8 @@ def env(tmp_path, monkeypatch):
 
 
 def _invocations(env):
+    if not env.log.exists():
+        return []
     return [l.split() for l in env.log.read_text().splitlines() if l.strip()]
 
 
@@ -524,3 +526,32 @@ def test_recover_reset_disables_all(env, monkeypatch):
 def test_recover_requires_root(env, monkeypatch):
     monkeypatch.setattr(record.os, "geteuid", lambda: 1000)
     assert _run_recover(env, ["--reset"]) == 2
+
+
+def test_refuses_existing_output(env):
+    """Never clobber prior captures (also the symlink-attack gate)."""
+    (env.outdir / "cap.json").write_text("prior capture")
+    rc = _run_record(env, duration=0)
+    assert rc == 2
+    assert _invocations(env) == []  # nothing touched before the check
+
+
+def test_refuses_symlinked_output(env, monkeypatch):
+    """Pre-planted symlink at an output path -> refuse, never follow."""
+    target = env.tmp / "victim"
+    os.symlink(str(target), env.prefix + ".json")
+    monkeypatch.setenv("TRACE_LOG", str(env.log))  # ensure untouched
+    rc = _run_record(env, duration=0)
+    assert rc == 2
+    assert _invocations(env) == []
+    assert not target.exists()
+
+
+def test_output_writes_use_nofollow(env):
+    """The write helper itself is O_NOFOLLOW|O_EXCL."""
+    import xdna_trace.record as r
+    p = env.tmp / "out" / "new.json"
+    with r._safe_open_write(p) as fh:
+        fh.write("{}")
+    with pytest.raises(OSError):
+        r._safe_open_write(p)  # O_EXCL: no overwrite

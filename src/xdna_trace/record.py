@@ -171,6 +171,30 @@ def _run(argv, capture=False):
     return out
 
 
+def _safe_open_write(path):
+    """Open path for writing as root, refusing symlinks and existing
+    files (O_NOFOLLOW|O_CREAT|O_EXCL). A root tool must never follow a
+    pre-planted symlink to an arbitrary target."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
+def _refuse_existing_outputs(dat, json_path, state_path):
+    """Refuse to overwrite any prior capture artifact, symlinked or
+    not. Record has no business clobbering files, and symlinked output
+    paths are the classic root-write attack."""
+    existing = [p for p in (dat, json_path, state_path) if os.path.lexists(p)]
+    if existing:
+        print(
+            "error: refusing to overwrite existing output file(s):\n  "
+            + "\n  ".join(existing)
+            + "\nchoose a different -o prefix (or move the old capture)",
+            file=sys.stderr,
+        )
+        return True
+    return False
+
+
 def _privilege_drop_preexec():
     """Drop to the sudo-invoking user for the workload, if applicable.
 
@@ -295,6 +319,9 @@ def main(args):
     json_path = prefix + JSON_SUFFIX
     state_path = prefix + STATE_SUFFIX
 
+    if _refuse_existing_outputs(dat, json_path, state_path):
+        return 2
+
     out_dir = os.path.dirname(os.path.abspath(prefix))
     os.makedirs(out_dir, exist_ok=True)
 
@@ -314,7 +341,7 @@ def main(args):
             file=sys.stderr,
         )
         return 2
-    with open(state_path, "w", encoding="utf-8") as fh:
+    with _safe_open_write(state_path) as fh:
         json.dump(state, fh, indent=1, sort_keys=True)
 
     _install_signal_handlers()
@@ -384,7 +411,7 @@ def main(args):
                         file=sys.stderr,
                     )
             trace["clock"] = clock
-            with open(json_path, "w", encoding="utf-8") as fh:
+            with _safe_open_write(json_path) as fh:
                 parse.dump(trace, fh)
             print(
                 f"trace: {json_path} "
