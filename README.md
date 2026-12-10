@@ -72,10 +72,13 @@ unprivileged.
 
 ## Usage
 
-Five commands:
+Six commands; `doctor` is step zero — run it first, it names what's
+missing and how to fix it (`--json` output is good for bug reports):
 
 ```bash
-sudo .venv/bin/xdna-trace probe          # tracefs is root-only (mode 0700) on most distros
+.venv/bin/xdna-trace doctor              # unprivileged: partial picture
+sudo .venv/bin/xdna-trace doctor         # full picture incl. sensor probe
+sudo .venv/bin/xdna-trace probe          # tracepoint detail (root-only tracefs)
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
 .venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]

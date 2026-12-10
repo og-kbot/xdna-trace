@@ -27,7 +27,9 @@ def build_parser():
         prog="xdna-trace",
         description="Capture and analyze amdxdna NPU kernel tracepoints",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="typical flow: probe -> record -> report -> correlate\n"
+        epilog="typical flow: doctor -> record -> report -> correlate\n"
+              "(doctor is step zero: run it first, it says what's missing\n"
+              "and how to fix it; probe gives tracepoint detail)\n"
               "run each command with --help for examples",
     )
     p.add_argument("--version", action="version", version=__version__)

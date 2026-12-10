@@ -281,6 +281,9 @@ def _check_lock():
         return dict(id="lock", status="fail",
                     detail=f"cannot create capture lock {record.LOCK_PATH}: {exc}",
                     fix="check /run permissions")
+    # honesty note (SPEC non-goal "read-only diagnostic"): this check
+    # may create the lock file when absent — a deliberate, benign
+    # write, identical to what record does on every capture.
     fh = os.fdopen(fd, "w")
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
