@@ -1,8 +1,28 @@
 # Changelog
 
-## Unreleased (v0.6.0)
+## Unreleased (v0.7.0)
 
-- (planned) power/clock overlay per tasks/overlay/DESIGN-draft.md
+- (planned) benchmark harness v2 per benchmarks/PROTOCOL.md
+
+## v0.6.0 (2026-12-10)
+
+- power/clock overlay (spike-gated at v0.5.0, design in
+  tasks/overlay/DESIGN-draft.md): in-record PowerSampler (250 ms,
+  ioctl-bracketed timestamps), PREFIX.power.jsonl sidecar carrying
+  the final clock dict verbatim; report gains derived
+  energy_per_job figures, correlate gains energy_mj /
+  energy_per_token_mj. Absent sidecar = warn, never refuse;
+  <2 samples per window = omitted, never invented
+- first live overlay capture: 18/18 samples, power consistent with
+  the spike; per-job energy correctly omitted at 250 ms grid
+  (7.25 ms job windows) — request-level integration only, per
+  RESULTS.md
+- benchmarks/PROTOCOL.md: five-number matrix spec, energy-boundary
+  freeze rule pre-stated, busy% gate criteria, bench promotion
+  criteria
+- note: the overlay's commits were squash-merged inside PR #1
+  (8bf0026, titled after the ci fix); the CHANGELOG and tag message
+  are the authoritative record, not that commit title
 
 ## v0.5.0 (2026-12-10)
 
