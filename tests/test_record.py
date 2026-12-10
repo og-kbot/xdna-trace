@@ -447,21 +447,24 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
         record.os, "chown", lambda p, u, g: chowned.append((p, u, g)))
     rc = _run_record(env, duration=0.2)
     assert rc == 0
-    # all three artifacts are owned by the invoking user — the .dat
-    # because record pre-creates it (TOCTOU hardening), so it exists
-    # even though the stub never writes content
-    assert {(p, 1000, 1000) for p, _, _ in chowned} == {
+    # all artifacts are owned by the invoking user — the .dat because
+    # record pre-creates it (TOCTOU hardening), so it exists even though
+    # the stub never writes content. The power sidecar is conditional:
+    # it survives only when the sampler got real samples (accel device
+    # present); on hardware-less runners it is unlinked (n_ok == 0)
+    # and must NOT be chowned (CI-caught host assumption).
+    expected = {
         (env.prefix + ".json", 1000, 1000),
         (env.prefix + ".dat", 1000, 1000),
         (env.prefix + ".tracepoint-state.txt", 1000, 1000),
-        # v0.6.0: power sidecar (present when the sampler got real
-        # samples; unlinked otherwise)
-        (env.prefix + ".power.jsonl", 1000, 1000),
         # the output directory too — created root-side by makedirs, and
         # a root-owned dir blocks the dropped-privilege workload from
         # writing sidecar files there (walkthrough finding #4)
         (str(env.outdir), 1000, 1000),
     }
+    if os.path.lexists(env.prefix + ".power.jsonl"):
+        expected.add((env.prefix + ".power.jsonl", 1000, 1000))
+    assert {(p, 1000, 1000) for p, _, _ in chowned} == expected
 
 
 def test_trace_cmd_error_carries_stderr(env, monkeypatch):
