@@ -26,13 +26,10 @@ def fake_record_main(mw):
         # argv is the parsed Namespace the real record.main receives
         assert argv.cmd, "workload-command mode required (cmd=[--, sh, -c, script])"
         prefix = argv.prefix
-        # the workload command's curl writes the response — simulate it
-        resp = Path(prefix + "-resp.json")  # not the real name; the
-        # harness derives it — easier: harness passes payload/resp paths
-        # inside the sh -c string, so parse them back out
-        script = argv.cmd[-1] if isinstance(argv.cmd, list) else argv.cmd
-        resp_path = script.split("-o ")[1].split(";")[0].strip()
-        json.dump(RESP, open(resp_path, "w"))
+        # the workload command's curl writes the SSE stream — simulate
+        script = argv.cmd[-1]
+        sse_path = script.split("-o ")[1].split(";")[0].strip()
+        Path(sse_path).write_text("data: {}\n\n")
         import time as t
         t0 = 80847900000000.0  # µs trace axis, matches fixture clock
         with open(prefix + ".json", "w") as fh:
@@ -80,10 +77,17 @@ def fake_correlate_main(tokens=64):
     return fake
 
 
-RESP = {"usage": {"prefill_duration_ttft": 0.493,
-                  "completion_tokens": 64,
-                  "decoding_duration": 1.6,
-                  "decoding_speed_tps": 40.0}}
+RESP = None  # SSE mode: usage comes from the journal telemetry line
+
+JOURNAL = (
+    "Dec 10 02:51:01 arch lemond[2775]: 2026-12-10 02:51:01.844 [Info] "
+    "(Server) POST /api/v1/chat/completions - Streaming\n"
+    "Dec 10 02:51:03 arch lemond[2775]: 2026-12-10 02:51:03.844 [Info] "
+    "(Server) Streaming completed - 200 OK\n"
+    "Dec 10 02:51:03 arch lemond[2775]: 2026-12-10 02:51:03.900 [Info] "
+    "(Telemetry) Inference completed: model=gemma3:1b, tokens=79 "
+    "(in=15, out=64), ttft=0.493s, tps=40.0\n"
+)
 
 
 @pytest.fixture
@@ -111,8 +115,10 @@ def wired(monkeypatch, tmp_path):
 
 
 def test_full_matrix_rows_and_summary(wired, tmp_path):
+    j = tmp_path / "j.txt"
+    j.write_text(JOURNAL)
     rc = bench_matrix.main(["--outdir", str(tmp_path / "m"), "--runs",
-                            "2", "--journal", "/dev/null",
+                            "2", "--journal", str(j),
                             "--models", "gemma3-1b-FLM",
                             "--classes", "short-decode"])
     assert rc == 0
@@ -122,13 +128,17 @@ def test_full_matrix_rows_and_summary(wired, tmp_path):
     # five numbers present, derived ones traceable
     r = rows[0]
     assert r["energy_per_token_mj"] == pytest.approx(3960.0 / 64)
+    # derived in the harness from energy_mj + telemetry tokens
+    assert r["completion_tokens"] == 64
     assert r["ttft_ms"] == pytest.approx(493.0)
-    assert r["tok_per_s"] == pytest.approx(64 / 1.6)
+    assert r["tok_per_s"] == pytest.approx(40.0)
     assert r["decode_power_mw"] == 1980
     assert r["idle_baseline_mw"] == 273.0
     # summary carries median+IQR shape
     draft = (tmp_path / "m" / "RESULTS-draft.md").read_text()
-    assert "±" in draft and "1980.00" in draft
+    assert "1980.00 ±0.00" in draft
+    # (the n=1, no-IQR path was validated live in the smoke cell —
+    # two identical fakes here always show ±0.00)
     # the harness went through the package mains
     assert wired["calls"]["record"][0].command == "record"
     assert wired["calls"]["correlate"][0].command == "correlate"
@@ -141,8 +151,10 @@ def test_failed_run_recorded_matrix_continues(wired, monkeypatch, tmp_path):
             return 3  # this run fails
         return fake_record_main(1980)(argv)
     monkeypatch.setattr(bench_matrix.record, "main", rec)
+    j = tmp_path / "j.txt"
+    j.write_text(JOURNAL)
     rc = bench_matrix.main(["--outdir", str(tmp_path / "m"), "--runs",
-                            "2", "--journal", "/dev/null",
+                            "2", "--journal", str(j),
                             "--models", "gemma3-1b-FLM",
                             "--classes", "short-decode"])
     assert rc == 0  # matrix continued; failure recorded as a row
@@ -170,8 +182,10 @@ def test_interrupt_stops_after_current_cell(wired, monkeypatch, tmp_path):
     # first run completes, flag set, second run never starts
     t = threading.Timer(0.05, trigger)
     t.start()
+    j = tmp_path / "j.txt"
+    j.write_text(JOURNAL)
     rc = bench_matrix.main(["--outdir", str(tmp_path / "m"), "--runs",
-                            "3", "--journal", "/dev/null",
+                            "3", "--journal", str(j),
                             "--models", "gemma3-1b-FLM",
                             "--classes", "short-decode"])
     t.join()
@@ -186,7 +200,7 @@ def test_harness_failure_returns_1(wired, monkeypatch, tmp_path):
         raise RuntimeError("boom")
     monkeypatch.setattr(bench_matrix.record, "main", rec)
     rc = bench_matrix.main(["--outdir", str(tmp_path / "m"), "--runs",
-                            "1", "--journal", "/dev/null",
+                            "1", "--journal", "journald",
                             "--models", "gemma3-1b-FLM",
                             "--classes", "short-decode"])
     assert rc == 1
@@ -203,10 +217,23 @@ def test_omitted_stays_omitted(wired, monkeypatch, tmp_path):
                 {"request_id": "req-1", "energy_mj": None}]}}, fh)
         return 0
     monkeypatch.setattr(bench_matrix.correlate, "main", cor)
+    monkeypatch.setattr(bench_matrix, "snapshot_journal",
+                        lambda outdir: "/dev/null")
     rc = bench_matrix.main(["--outdir", str(tmp_path / "m"), "--runs",
-                            "1", "--journal", "/dev/null",
+                            "1", "--journal", "journald",
                             "--models", "gemma3-1b-FLM",
                             "--classes", "short-decode"])
     assert rc == 0
     rows = json.load(open(tmp_path / "m" / "cells.json"))
     assert rows[0]["status"] == "no request energy in correlated output"
+
+
+def test_parse_telemetry():
+    import tempfile, pathlib
+    j = pathlib.Path(tempfile.mkdtemp()) / "j.txt"
+    j.write_text(JOURNAL)
+    u = bench_matrix.parse_telemetry(str(j))
+    assert u == {"completion_tokens": 64, "ttft_ms": 493.0,
+                 "tok_per_s": 40.0}
+    j.write_text("nothing here\n")
+    assert bench_matrix.parse_telemetry(str(j)) is None
