@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased (v0.6.0)
+
+- (planned) power/clock overlay per tasks/overlay/DESIGN-draft.md
+
+## v0.5.0 (2026-12-10)
+
+- spike gate 1(b/c) PASSED (benchmarks/sensor_spike.py, criteria
+  pre-stated): idle 273 mW -> decode 1980 mW (7.2x, outside noise),
+  return-to-idle +18.7%, RAPL directional check green. Power/clock
+  overlay greenlit; first-cut ~55 mJ/token at 36 tok/s (caveated:
+  single run, non-streaming)
+
+- doctor: new pre-flight subcommand — kernel/tracefs/tracepoints/
+  accel/trace-cmd/lock as blocking checks, sensors (ioctl probe) and
+  Lemonade reachability as warn-level; --json mirrors text; rc 2 only
+  on real failures. Privilege-aware: unprivileged runs report
+  needs-sudo checks as warns and verdict "partial", never fail a
+  healthy machine. First live run also SPIKE GATE 1(a): the amdxdna
+  GET_INFO sensor ioctl works from Python (power mW + NPU/H clocks) —
+  the power/clock overlay's existence gate is passed
+- doctor closes fresh-eyes W4 (the report's last unresolved item):
+  FINDINGS §5 asked for an injectable sysfs hook; doctor's
+  XDNA_TRACE_SYSFS_ROOT env roots deliver it, making the
+  unknown-tracepoints path fixture-testable for the first time
+- README: typical flow now starts at doctor (fresh-eyes F-08's
+  workflow finding); bug reports should include
+  `sudo xdna-trace doctor --json` output
+- doctor closes fresh-eyes W4: injectable roots
+  (XDNA_TRACE_SYSFS_ROOT/_ACCEL_ROOT/_LOCK_PATH, shared with
+  record/probe) make the unknown-tracepoints path fixture-testable
+
 ## v0.4.1 (2026-12-10)
 
 Fresh-eyes E2E findings triaged to ship-blockers (tasks/fresh-eyes/FINDINGS.md):
@@ -71,25 +102,4 @@ Security hardening release (pre-publication):
 ## v0.3.1 and earlier
 
 See git history.
-# Changelog
 
-## Unreleased (v0.5)
-
-- doctor: new pre-flight subcommand — kernel/tracefs/tracepoints/
-  accel/trace-cmd/lock as blocking checks, sensors (ioctl probe) and
-  Lemonade reachability as warn-level; --json mirrors text; rc 2 only
-  on real failures. Privilege-aware: unprivileged runs report
-  needs-sudo checks as warns and verdict "partial", never fail a
-  healthy machine. First live run also SPIKE GATE 1(a): the amdxdna
-  GET_INFO sensor ioctl works from Python (power mW + NPU/H clocks) —
-  the power/clock overlay's existence gate is passed
-- doctor closes fresh-eyes W4 (the report's last unresolved item):
-  FINDINGS §5 asked for an injectable sysfs hook; doctor's
-  XDNA_TRACE_SYSFS_ROOT env roots deliver it, making the
-  unknown-tracepoints path fixture-testable for the first time
-- README: typical flow now starts at doctor (fresh-eyes F-08's
-  workflow finding); bug reports should include
-  `sudo xdna-trace doctor --json` output
-- doctor closes fresh-eyes W4: injectable roots
-  (XDNA_TRACE_SYSFS_ROOT/_ACCEL_ROOT/_LOCK_PATH, shared with
-  record/probe) make the unknown-tracepoints path fixture-testable

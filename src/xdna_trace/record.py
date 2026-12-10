@@ -54,7 +54,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import parse, paths, tracepoints
+from . import parse, paths, power, tracepoints
 from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
 
@@ -229,11 +229,12 @@ def _safe_open_write(path):
     return os.fdopen(fd, "w", encoding="utf-8")
 
 
-def _refuse_existing_outputs(dat, json_path, state_path):
+def _refuse_existing_outputs(dat, json_path, state_path, power_path):
     """Refuse to overwrite any prior capture artifact, symlinked or
     not. Record has no business clobbering files, and symlinked output
     paths are the classic root-write attack."""
-    existing = [p for p in (dat, json_path, state_path) if os.path.lexists(p)]
+    existing = [p for p in (dat, json_path, state_path, power_path)
+                if os.path.lexists(p)]
     if existing:
         print(
             "error: refusing to overwrite existing output file(s):\n  "
@@ -414,7 +415,8 @@ def main(args):
     json_path = prefix + JSON_SUFFIX
     state_path = prefix + STATE_SUFFIX
 
-    if _refuse_existing_outputs(dat, json_path, state_path):
+    power_path = prefix + power.POWER_SUFFIX
+    if _refuse_existing_outputs(dat, json_path, state_path, power_path):
         return 2
 
     lock_fh, lock_err = _acquire_capture_lock()
@@ -506,12 +508,20 @@ def main(args):
     started = False
     workload_rc = None
     marker_fh = None
+    clock = None
+    sampler = power.PowerSampler()
+    sampler_started = False
     try:
         # SPEC M-A2: sample the clock pair BEFORE tracing starts so
         # the realtime<->monotonic offset covers the whole capture.
         clock = sample_clock()
         _run([TRACE_CMD, "start", "-e", SUBSYSTEM])
         started = True
+        # v0.6.0 overlay: sample power/clock alongside the trace; the
+        # sidecar is written in the finally with the FINAL clock dict
+        # (drift calibration happens after extraction).
+        sampler.start()
+        sampler_started = True
         # Calibrate: the ftrace clock ([local] sched_clock) can drift
         # from CLOCK_MONOTONIC (observed ~2.1 s on a 46 h boot), so
         # bracket the capture with trace_marker events whose wall/mono
@@ -615,6 +625,8 @@ def main(args):
         print(f"error: {exc}", file=sys.stderr)
         exit_code = 3
     finally:
+        if sampler_started:
+            sampler.stop()
         if started:
             try:
                 _run([TRACE_CMD, "stop"])
@@ -633,6 +645,26 @@ def main(args):
             if exit_code == 0:
                 exit_code = 3
         _chown_to_sudo_user([json_path, dat, state_path], out_dir)
+        # v0.6.0: power sidecar — written with the final clock dict;
+        # on early failure (before tracing started) there are no
+        # samples, so the file is only written when sampling began.
+        if sampler_started and clock is not None:
+            try:
+                n_ok, n_err = sampler.write_sidecar(power_path, clock)
+                if n_err:
+                    print(
+                        f"warning: {n_err} power sample(s) failed "
+                        "(recorded in the sidecar)",
+                        file=sys.stderr,
+                    )
+                if n_ok:
+                    _chown_to_sudo_user([power_path], out_dir)
+                else:
+                    os.unlink(power_path)
+            except OSError as exc:
+                print(f"warning: cannot write {power_path}: {exc} — "
+                      "energy figures will be unavailable",
+                      file=sys.stderr)
         if marker_fh is not None:
             marker_fh.close()
         lock_fh.close()
