@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime
 
 from .adapters import lemonade_journal, sse_workload
 from .report import _nearest_rank, _union_duration_us
@@ -174,16 +175,31 @@ def main(args):
             file=sys.stderr,
         )
         return 1
-    current_tz = time.localtime().tm_gmtoff
+    # DST-safe comparison: re-derive the offset the RUNNING timezone
+    # would have had AT THE RECORDED INSTANT, not at correlate time.
+    # Same zone, different season (recorded EST, correlate run in July)
+    # therefore passes; only a genuinely different zone refuses.
+    current_tz = int(
+        datetime.fromtimestamp(
+            clock["realtime_ns"] / 1e9
+        ).astimezone().utcoffset().total_seconds()
+    )
     if recorded_tz != current_tz:
+        recorded_zone = clock.get("journal_tz_name")
+        zone_hint = (
+            f" (recording host zone: {recorded_zone})"
+            if recorded_zone
+            else ""
+        )
         print(
             f"error: trace was recorded under UTC offset "
-            f"{recorded_tz:+d}s but correlate is running under "
-            f"{current_tz:+d}s; journal timestamps are naive local "
-            "time, so the join would silently mis-attribute. Re-run "
-            "under the recording host's timezone, e.g. "
-            "TZ=<zone> xdna-trace correlate ... (offsets adjacent to "
-            "DST transitions are ambiguous by one hour).",
+            f"{recorded_tz:+d}s{zone_hint} but correlate is running "
+            f"under an offset of {current_tz:+d}s at the recorded "
+            "instant; journal timestamps are naive local time, so "
+            "the join would silently mis-attribute. Re-run under the "
+            "recording host's timezone, e.g. TZ=<zone> xdna-trace "
+            "correlate ... (a journal spanning a DST transition is "
+            "still ambiguous by one hour).",
             file=sys.stderr,
         )
         return 1

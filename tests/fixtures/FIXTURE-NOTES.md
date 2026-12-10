@@ -55,3 +55,12 @@ Journal fixtures carry naive local timestamps recorded in UTC-5.
 tests/conftest.py pins TZ="XXX5" (POSIX, UTC-5, no DST) for the
 whole suite so journal-wall interpretation is deterministic on any
 runner; the suite is verified TZ-independent.
+
+## Timezone provenance (v0.4.1 note)
+
+The ma2-* journal fixtures carry naive local timestamps captured on
+the host running **America/Guayaquil** (fixed UTC-5, no DST). The
+suite pins POSIX `TZ=XXX5`, which is likewise UTC-5 (POSIX offsets
+run west-positive), so containment anchors are offset-exact. Zone
+identity matters for DST semantics even where offsets coincide; any
+fixture re-capture should restate this line for the new host.

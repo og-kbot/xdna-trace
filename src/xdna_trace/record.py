@@ -575,9 +575,14 @@ def main(args):
                     )
             trace["clock"] = clock
             # F-01: journal timestamps are naive local time; embed the
-            # capture host's UTC offset so correlate can REFUSE a
-            # process-TZ mismatch instead of silently mis-joining.
-            trace["clock"]["journal_tz_offset_s"] = time.localtime().tm_gmtoff
+            # capture host's UTC offset AND zone identity so correlate
+            # can REFUSE a mismatch instead of silently mis-joining.
+            # correlate compares the offset AT THE RECORDED INSTANT
+            # (realtime_ns re-derived under the running TZ), which is
+            # DST-safe: same zone, different season, offsets agree.
+            local = time.localtime()
+            trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
+            trace["clock"]["journal_tz_name"] = list(time.tzname)
             try:
                 with _safe_open_write(json_path) as fh:
                     parse.dump(trace, fh)

@@ -1,11 +1,13 @@
 """Pin the timezone for the whole suite.
 
 The lemond-journal fixtures carry naive local timestamps recorded on
-the capture host (UTC+5); the journal adapter interprets naive time
-via the process timezone. Without a pin, test anchors move with the
-runner's TZ (CI runs UTC -> containment assertions failed on the
-first pushed CI run). "XXX-5" is POSIX TZ syntax for a fixed UTC+5
-zone with no DST, matching fixture provenance exactly (POSIX "XXX5" = UTC-5).
+the capture host (UTC-5; zone provenance in
+tests/fixtures/FIXTURE-NOTES.md). The journal adapter interprets
+naive time via the process timezone. Without a pin, test anchors move
+with the runner's TZ (CI runs UTC -> containment assertions failed on
+the first pushed CI run). POSIX TZ "XXX5" is a fixed zone 5 hours
+WEST of UTC (UTC-5) with no DST, matching the capture host's offset
+exactly — POSIX TZ offsets run opposite to intuition.
 """
 import os
 import time

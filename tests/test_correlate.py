@@ -240,3 +240,100 @@ def test_empty_journal_warns_not_silent(tmp_path, capsys):
     rc = run_correlate(f"{FIX}/ma2-pair1.json", str(empty), out=out)
     assert rc == 0
     assert "0 request spans" in capsys.readouterr().err
+
+
+def _tz(tmp_trace, tz_offset, zone, instant_s):
+    """Rewrite a fixture's clock with a chosen TZ offset + instant."""
+    import json as _json
+
+    trace = _json.load(open(f"{FIX}/ma2-pair1.json"))
+    trace["clock"]["journal_tz_offset_s"] = tz_offset
+    trace["clock"]["journal_tz_name"] = zone
+    # keep the realtime<->monotonic pair consistent with the instant
+    old = trace["clock"]
+    old["realtime_ns"] = int(instant_s * 1e9) + (
+        old["realtime_ns"] - old["monotonic_ns"]
+    )
+    return trace
+
+
+DST_TZ = "EST5EDT,M3.2.0/2,M11.1.0/2"  # US Eastern with DST rules
+
+
+def _under_tz(tz, fn):
+    import os
+    import time
+
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = tz
+    time.tzset()
+    try:
+        fn()
+    finally:
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+
+
+def test_tz_passes_across_dst_boundary(tmp_path):
+    """F-01 DST-safety: recorded in July under EDT (-4h), correlated in
+    a DST-observing TZ in December (now EST) must PASS — offsets are
+    compared at the recorded instant, not at correlate time."""
+    import datetime
+
+    july = datetime.datetime(2026, 7, 15, 12, 0, 0, tzinfo=datetime.timezone.utc).timestamp()
+    trace = _tz(tmp_path / "t.json", -14400, ["EST", "EDT"], july)
+    import json as _json
+
+    path = tmp_path / "t.json"
+    _json.dump(trace, open(path, "w"), separators=(",", ":"))
+    out = tmp_path / "m.json"
+
+    import os
+    import time
+
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = DST_TZ
+    time.tzset()
+    try:
+        rc = run_correlate(str(path), f"{FIX}/ma2-lemond-journal.txt", out=out)
+    finally:
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+    assert rc == 0
+
+
+def test_tz_refuses_different_zone_same_season(tmp_path, capsys):
+    """Recorded offset at the instant differs from the running zone's
+    offset at that instant -> refuse, naming the recording zone."""
+    import datetime
+
+    july = datetime.datetime(2026, 7, 15, 12, 0, 0, tzinfo=datetime.timezone.utc).timestamp()
+    trace = _tz(tmp_path / "t.json", -18000, ["EST", "EDT"], july)
+    import json as _json
+
+    path = tmp_path / "t.json"
+    _json.dump(trace, open(path, "w"), separators=(",", ":"))
+    out = tmp_path / "m.json"
+
+    import os
+    import time
+
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = DST_TZ
+    time.tzset()
+    try:
+        rc = run_correlate(str(path), f"{FIX}/ma2-lemond-journal.txt", out=out)
+    finally:
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+    assert rc == 1
+    assert "recording host zone" in capsys.readouterr().err

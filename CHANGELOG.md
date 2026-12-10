@@ -5,11 +5,17 @@
 Fresh-eyes E2E findings triaged to ship-blockers (tasks/fresh-eyes/FINDINGS.md):
 
 - correlate: REFUSE (rc 1) when the trace lacks journal-TZ metadata
-  (journal_tz_offset_s, recorded < 0.4.1) or when the running process's
-  UTC offset differs from the recording host's. A mismatch previously
-  joined nothing and exited 0 — a plausible-looking, silently wrong
-  attribution (F-01)
-- record: embed journal_tz_offset_s in the trace clock metadata
+  (journal_tz_offset_s/journal_tz_name, recorded < 0.4.1) or when the
+  running timezone's offset AT THE RECORDED INSTANT differs from the
+  recording host's — a DST-safe comparison (same zone, different
+  season, passes). A mismatch previously joined nothing and exited 0
+  — a plausible-looking, silently wrong attribution (F-01)
+- BREAKING: traces recorded with xdna-trace < 0.4.1 are permanently
+  uncorrelatable (missing TZ metadata -> rc 1, no workaround).
+  Consistent with the refuse-don't-guess policy and the 0.3 clock-
+  metadata precedent; re-record any trace you still need to correlate
+- record: embed journal_tz_offset_s AND journal_tz_name in the trace
+  clock metadata
 - record/recover: trace-cmd missing on PATH exits 2 with a one-line
   error, checked before any state is touched — recover previously
   dumped a FileNotFoundError traceback (F-02)

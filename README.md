@@ -291,7 +291,8 @@ no `/sys/kernel/tracing`, no `/dev/accel*`, and no NPU. That is also
 what CI runs.
 
 See [docs/POSITIONING.md](docs/POSITIONING.md) for the full
-positioning statement.
+positioning statement, and [docs/ADAPTERS.md](docs/ADAPTERS.md) for
+the request-span contract a second runtime adapter must satisfy.
 
 ## License
 

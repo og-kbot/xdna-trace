@@ -103,7 +103,7 @@ def _run_record(env, monkeypatch=None, **kw):
 
 def test_invocation_sequence_start_stop_extract(env):
     """Never bare `record`; start/stop/extract/reset/report order."""
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     invs = _invocations(env)
     flat = [" ".join(i) for i in invs]
@@ -121,7 +121,7 @@ def test_invocation_sequence_start_stop_extract(env):
 
 
 def test_json_export_written(env):
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     data = json.loads((env.outdir / "cap.json").read_text())
     assert any(e["name"] == "xdna_job" for e in data["traceEvents"])
@@ -138,7 +138,7 @@ def test_state_file_saved_before_enabling(env, monkeypatch):
         return orig(path)
 
     monkeypatch.setattr(record, "_read_enable", logged_read)
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     lines = [l for l in env.log.read_text().splitlines() if l.strip()]
     # sysfs reads (state save) precede the first trace-cmd invocation
@@ -164,7 +164,7 @@ def test_state_restored_after_capture(env, monkeypatch):
         return real_run(argv, capture)
 
     monkeypatch.setattr(record, "_run", fake_run)
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     assert _enables(env.sysfs) == {"subsystem": "0", **{n: "0" for n in KNOWN_EVENTS}}
 
@@ -184,7 +184,7 @@ def test_preexisting_enabled_state_preserved(env, monkeypatch):
         return real_run(argv, capture)
 
     monkeypatch.setattr(record, "_run", fake_run)
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     vals = _enables(env.sysfs)
     assert vals["subsystem"] == "1"
@@ -267,14 +267,14 @@ def test_signal_handlers_flag_and_forward(env):
 
 def test_exit_3_on_trace_cmd_failure(env, monkeypatch):
     monkeypatch.setenv("TRACE_FAIL_CMD", "extract")
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 3
 
 
 def test_exit_4_on_zero_events(env, monkeypatch):
     (env.tmp / "empty.txt").write_text("cpus=16\n")
     monkeypatch.setenv("TRACE_REPORT", str(env.tmp / "empty.txt"))
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 4
 
 
@@ -312,7 +312,7 @@ def test_no_root_fails_fast_no_escalation(env, monkeypatch, capsys):
 def test_probe_drift_blocks_record(env, monkeypatch):
     # remove one event's format file -> drift
     (env.sysfs / "events" / SUBSYSTEM / "xdna_job" / "format").unlink()
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 2
     # nothing ran: no trace-cmd invocations (log may not even exist)
     if env.log.exists():
@@ -350,7 +350,7 @@ def test_sample_clock_shape():
 
 
 def test_record_embeds_clock_metadata(env):
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     json_path = env.prefix + ".json"
     with open(json_path) as fh:
@@ -372,7 +372,7 @@ def test_record_samples_clock_before_trace_cmd_start(env, monkeypatch):
         return real_sample_clock()
 
     monkeypatch.setattr(record, "sample_clock", logged_sample)
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     lines = env.log.read_text().splitlines()
     assert lines.index("SAMPLE_CLOCK") < next(
@@ -445,7 +445,7 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     chowned = []
     monkeypatch.setattr(
         record.os, "chown", lambda p, u, g: chowned.append((p, u, g)))
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     # all three artifacts are owned by the invoking user — the .dat
     # because record pre-creates it (TOCTOU hardening), so it exists
@@ -476,7 +476,7 @@ def test_trace_cmd_error_carries_stderr(env, monkeypatch):
         "#!/bin/sh\n[ \"$1\" = report ] && exit 0\necho oops-bad-argument >&2\nexit 9\n")
     (bin2 / "trace-cmd").chmod(0o755)
     monkeypatch.setenv("PATH", str(bin2) + os.pathsep + os.environ["PATH"])
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 3
 
 
@@ -533,7 +533,7 @@ def test_recover_requires_root(env, monkeypatch):
 def test_refuses_existing_output(env):
     """Never clobber prior captures (also the symlink-attack gate)."""
     (env.outdir / "cap.json").write_text("prior capture")
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 2
     assert _invocations(env) == []  # nothing touched before the check
 
@@ -543,7 +543,7 @@ def test_refuses_symlinked_output(env, monkeypatch):
     target = env.tmp / "victim"
     os.symlink(str(target), env.prefix + ".json")
     monkeypatch.setenv("TRACE_LOG", str(env.log))  # ensure untouched
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 2
     assert _invocations(env) == []
     assert not target.exists()
@@ -619,7 +619,7 @@ def test_concurrent_capture_refused(env):
     lockfh = open(env.tmp / "lock", "w")
     fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
-        rc = _run_record(env, duration=1)
+        rc = _run_record(env, duration=0.2)
         assert rc == 2
         assert _invocations(env) == []
     finally:
@@ -627,7 +627,7 @@ def test_concurrent_capture_refused(env):
 
 
 def test_lock_released_after_capture(env):
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     lockfh = open(env.tmp / "lock", "w")
     try:
@@ -643,7 +643,7 @@ def test_unknown_tracepoints_warn_and_continue(env, capsys):
     extra.mkdir()
     (extra / "format").write_text("format:fake\n")
     (extra / "enable").write_text("0\n")
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     err = capsys.readouterr().err
     assert "does not know" in err and "xdna_future_thing" in err
@@ -653,7 +653,7 @@ def test_missing_tracepoint_refuses(env):
     """A parser-required event absent -> hard fail, nothing touched."""
     import shutil
     shutil.rmtree(env.sysfs / "events" / SUBSYSTEM / "xdna_job")
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 2
     assert _invocations(env) == []
 
@@ -661,7 +661,7 @@ def test_missing_tracepoint_refuses(env):
 def test_calibration_markers_written_to_injectable_trace_marker(env):
     """Both capture brackets hit <SYSFS_ROOT>/trace_marker — the path
     is injectable like every other sysfs path (v0.4.0 hardening)."""
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     writes = env.marker.read_text().splitlines()
     assert len(writes) == 2
@@ -675,7 +675,7 @@ def test_dat_replaced_during_capture_refused(env, monkeypatch, capsys):
     refused with rc=3 and state restore still runs (TOCTOU hardening)."""
     prefix2 = str(env.outdir / "cap2")
     from xdna_trace.cli import build_parser
-    args = build_parser().parse_args(["record", "-o", prefix2, "--duration", "1"])
+    args = build_parser().parse_args(["record", "-o", prefix2, "--duration", "0.2"])
     orig_stat = record.os.stat
     dat_stat_calls = {"n": 0}
 
@@ -704,7 +704,7 @@ def test_symlinked_output_dir_refused(env, monkeypatch, capsys):
     os.symlink(str(realdir), str(linkdir))
     from xdna_trace.cli import build_parser
     args = build_parser().parse_args(
-        ["record", "-o", str(linkdir / "cap"), "--duration", "1"])
+        ["record", "-o", str(linkdir / "cap"), "--duration", "0.2"])
     rc = record.main(args)
     assert rc == 2
     assert "symlink" in capsys.readouterr().err
@@ -725,7 +725,7 @@ def test_json_path_replaced_midcapture_handled(env, monkeypatch, capsys):
         return real_open(path, *a, **kw)
 
     monkeypatch.setattr(record, "_safe_open_write", open_spy)
-    args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "1"])
+    args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "0.2"])
     rc = record.main(args)
     assert rc == 3
     assert "cannot write" in capsys.readouterr().err
@@ -738,7 +738,7 @@ def test_lock_unavailable_reported_distinctly(env, monkeypatch, capsys):
     monkeypatch.setattr(r, "LOCK_PATH", str(env.tmp / "ro" / "lock"))
     (env.tmp / "ro").mkdir()
     (env.tmp / "ro").chmod(0o500)  # real uid cannot create files there
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 2
     err = capsys.readouterr().err
     assert "capture lock" in err
@@ -770,7 +770,7 @@ def test_lock_released_on_dat_precreate_failure(env, monkeypatch, capsys):
         return real_open(path, *a, **kw)
 
     monkeypatch.setattr(record, "_safe_open_write", open_spy)
-    args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "1"])
+    args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "0.2"])
     assert record.main(args) == 2
     # lock must be free again: we can take it right now
     lockfh = open(env.tmp / "lock", "w")
@@ -837,7 +837,7 @@ def test_recover_refuses_while_capture_lock_held(env):
 
 def test_record_discloses_global_ftrace_effects(env, capsys):
     """F-08: the system-wide ftrace warning reaches stderr at run time."""
-    assert _run_record(env, duration=1) == 0
+    assert _run_record(env, duration=0.2) == 0
     err = capsys.readouterr().err
     assert "system-wide ftrace state" in err
     assert "trace-cmd reset" in err
@@ -847,7 +847,7 @@ def test_record_embeds_journal_tz_offset(env):
     """F-01: every capture records the host's UTC offset for correlate."""
     import time as _time
 
-    rc = _run_record(env, duration=1)
+    rc = _run_record(env, duration=0.2)
     assert rc == 0
     trace = json.load(open(env.prefix + ".json"))
     assert trace["clock"]["journal_tz_offset_s"] == _time.localtime().tm_gmtoff
