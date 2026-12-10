@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.4.1 (2026-12-10)
+
+Fresh-eyes E2E findings triaged to ship-blockers (tasks/fresh-eyes/FINDINGS.md):
+
+- correlate: REFUSE (rc 1) when the trace lacks journal-TZ metadata
+  (journal_tz_offset_s, recorded < 0.4.1) or when the running process's
+  UTC offset differs from the recording host's. A mismatch previously
+  joined nothing and exited 0 — a plausible-looking, silently wrong
+  attribution (F-01)
+- record: embed journal_tz_offset_s in the trace clock metadata
+- record/recover: trace-cmd missing on PATH exits 2 with a one-line
+  error, checked before any state is touched — recover previously
+  dumped a FileNotFoundError traceback (F-02)
+- record: --duration 0 or negative refused (rc 2) before any ftrace
+  state is touched (F-04)
+- correlate: empty journal now warns loudly instead of a silent
+  "successful" correlation with zero requests (F-05)
+- recover/report: default "newest artifact" selection unified on
+  newest-mtime with name tie-break (paths.newest) — recover previously
+  used lexicographic order and could restore the wrong capture's state
+  (F-06)
+- recover: refuses while a capture lock is held unless --force (F-07)
+- record: pre-run stderr disclosure of the global ftrace side effects
+  (tracepoint subsystem enable + trace-cmd reset) (F-08)
+
 ## v0.4.0 (2026-12-08)
 
 Security hardening release (pre-publication):

@@ -47,13 +47,14 @@ import json
 import os
 import pwd
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from datetime import datetime
 
-from . import parse, tracepoints
+from . import parse, paths, tracepoints
 from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
 
@@ -88,6 +89,24 @@ def _acquire_capture_lock(path=None):
     return fh, None
 
 TRACE_CMD = "trace-cmd"
+
+
+def _require_trace_cmd():
+    """Fail with a one-line error when trace-cmd is absent (F-02).
+
+    Checked BEFORE any state is touched: recover in particular must
+    never die with a raw traceback mid-run — it is the rescue tool.
+    """
+    if shutil.which(TRACE_CMD) is None:
+        print(
+            f"error: {TRACE_CMD} not found on PATH — install "
+            "trace-cmd >= 3.4",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
 STATE_SUFFIX = ".tracepoint-state.txt"
 DAT_SUFFIX = ".dat"
 JSON_SUFFIX = ".json"
@@ -368,6 +387,11 @@ def main(args):
     if not cmd and args.duration is None:
         print("error: specify --duration S or a workload after '--'", file=sys.stderr)
         return 2
+    if args.duration is not None and args.duration <= 0:
+        # F-04: a no-op capture would still cycle global ftrace state
+        # as root; refuse before anything is touched.
+        print("error: --duration must be > 0", file=sys.stderr)
+        return 2
 
     if os.geteuid() != 0:
         # v0.3.1: no silent privilege escalation. Fail fast with the
@@ -379,6 +403,8 @@ def main(args):
             "your user; see README)",
             file=sys.stderr,
         )
+        return 2
+    if not _require_trace_cmd():
         return 2
 
     prefix = args.prefix or f"./xdna-trace-{datetime.now():%Y%m%d-%H%M%S}"
@@ -433,6 +459,15 @@ def main(args):
             + ", ".join(unknown_events),
             file=sys.stderr,
         )
+
+    # F-08: disclose global side effects at run time, not just in the
+    # README — a user running perf/bpftrace finds out here, not after.
+    print(
+        "note: this capture enables the amdxdna tracepoint subsystem "
+        "and runs 'trace-cmd reset' — system-wide ftrace state; any "
+        "other active tracer on this machine will be disturbed.",
+        file=sys.stderr,
+    )
 
     # Save state BEFORE enabling anything.
     try:
@@ -539,6 +574,10 @@ def main(args):
                         file=sys.stderr,
                     )
             trace["clock"] = clock
+            # F-01: journal timestamps are naive local time; embed the
+            # capture host's UTC offset so correlate can REFUSE a
+            # process-TZ mismatch instead of silently mis-joining.
+            trace["clock"]["journal_tz_offset_s"] = time.localtime().tm_gmtoff
             try:
                 with _safe_open_write(json_path) as fh:
                     parse.dump(trace, fh)
@@ -621,6 +660,27 @@ def recover(args):
             file=sys.stderr,
         )
         return 2
+    if not _require_trace_cmd():
+        return 2
+
+    # F-07: a live capture holds the lock; recover must not silently
+    # disable the running capture's tracepoints. SECURITY.md documents
+    # the limitation; here the operator is warned at the moment of
+    # misuse. --force preserves the deliberate wedged-capture escape.
+    lock_fh, lock_err = _acquire_capture_lock()
+    if lock_err is not None:
+        print(f"error: {lock_err}", file=sys.stderr)
+        return 2
+    if lock_fh is None and not getattr(args, "force", False):
+        print(
+            f"error: a capture appears to be in progress (lock: "
+            f"{LOCK_PATH}); recover would disturb its tracepoint "
+            "state. Re-run with --force if that capture is dead.",
+            file=sys.stderr,
+        )
+        return 2
+    if lock_fh is not None:
+        lock_fh.close()
 
     if args.reset:
         base = os.path.join(SYSFS_ROOT, "events", SUBSYSTEM)
@@ -649,7 +709,7 @@ def recover(args):
     if state_path is None:
         import glob
 
-        candidates = sorted(glob.glob("./xdna-trace-*.tracepoint-state.txt"))
+        candidates = glob.glob("./xdna-trace-*.tracepoint-state.txt")
         if not candidates:
             print(
                 "error: no state file given and none found "
@@ -658,7 +718,9 @@ def recover(args):
                 file=sys.stderr,
             )
             return 2
-        state_path = candidates[-1]
+        # F-06: newest-mtime with name tie-break — the same rule as
+        # report.find_trace, so both commands agree on "newest".
+        state_path = paths.newest(candidates)
         print(f"using newest state file: {state_path}")
 
     try:

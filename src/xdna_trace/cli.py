@@ -109,10 +109,11 @@ def build_parser():
         "example:\n"
         "  xdna-trace correlate demo.json --journal journal.txt "
         "--sse gen.jsonl\n"
-        "trace must have been recorded with xdna-trace >= 0.3 (clock "
-        "metadata); older traces are refused, never guessed at",
+        "trace must have been recorded with xdna-trace >= 0.4.1 (clock "
+        "metadata + journal TZ offset); older traces are refused, "
+        "never guessed at",
     )
-    cor.add_argument("trace", help="trace JSON (must carry clock metadata)")
+    cor.add_argument("trace", help="trace JSON (must carry clock + TZ metadata)")
     cor.add_argument(
         "--journal", required=True, help="lemond journal text file"
     )
@@ -168,6 +169,12 @@ def build_parser():
         action="store_true",
         help="disable all amdxdna tracepoints and reset tracing "
         "(when no state file survives, e.g. after SIGKILL)",
+    )
+    recov.add_argument(
+        "--force",
+        action="store_true",
+        help="proceed even when a capture lock is held (the running "
+        "capture is believed dead)",
     )
 
     return p

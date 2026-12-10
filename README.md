@@ -281,7 +281,7 @@ attaching raw traces when possible.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e .[dev]
-.venv/bin/pytest          # 99 tests, fully offline
+.venv/bin/pytest          # 112 tests, fully offline
 ```
 
 The test suite runs against a fixture corpus (`tests/fixtures/`) —

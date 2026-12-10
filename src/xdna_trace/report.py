@@ -34,6 +34,8 @@ import math
 import os
 import sys
 
+from . import paths
+
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
 
 
@@ -191,7 +193,9 @@ def find_trace(path_arg):
     candidates = glob.glob("xdna-trace-*.json")
     if not candidates:
         return None
-    return max(candidates, key=os.path.getmtime)
+    # F-06: newest-mtime + name tie-break, the shared rule (paths.newest)
+    # that recover also uses — one definition of "newest" everywhere.
+    return paths.newest(candidates)
 
 
 def fmt_request_sections(correlation):

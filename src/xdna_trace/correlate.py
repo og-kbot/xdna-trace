@@ -3,8 +3,8 @@
     xdna-trace correlate TRACE.json --journal F [--sse F ...] [-o OUT]
 
 Post-processing only (SPEC A.2): the trace must carry clock metadata
-(recorded with xdna-trace >= 0.3); without it the join is refused —
-never guessed.
+AND the recording host's journal-TZ offset (xdna-trace >= 0.4.1);
+without either the join is refused — never guessed.
 
 Output:
 - a merged Perfetto JSON (default TRACE-stem + .correlated.json):
@@ -23,6 +23,7 @@ Output:
 import json
 import os
 import sys
+import time
 
 from .adapters import lemonade_journal, sse_workload
 from .report import _nearest_rank, _union_duration_us
@@ -159,6 +160,33 @@ def main(args):
     except MissingClockMetadata as exc:
         print(f"error: {args.trace}: {exc}", file=sys.stderr)
         return 1
+    # F-01: journal timestamps are naive local time; a process-TZ
+    # mismatch used to join nothing and exit 0 — plausible-looking,
+    # silently wrong. Refuse, don't guess (the subcommand's existing
+    # policy for missing clock metadata and interleaved requests).
+    recorded_tz = clock.get("journal_tz_offset_s")
+    if recorded_tz is None:
+        print(
+            f"error: {args.trace} carries no journal-TZ metadata "
+            "(journal_tz_offset_s); it was recorded with xdna-trace "
+            "< 0.4.1 — re-record the trace. Journal timestamps are "
+            "naive local time and the join must not guess.",
+            file=sys.stderr,
+        )
+        return 1
+    current_tz = time.localtime().tm_gmtoff
+    if recorded_tz != current_tz:
+        print(
+            f"error: trace was recorded under UTC offset "
+            f"{recorded_tz:+d}s but correlate is running under "
+            f"{current_tz:+d}s; journal timestamps are naive local "
+            "time, so the join would silently mis-attribute. Re-run "
+            "under the recording host's timezone, e.g. "
+            "TZ=<zone> xdna-trace correlate ... (offsets adjacent to "
+            "DST transitions are ambiguous by one hour).",
+            file=sys.stderr,
+        )
+        return 1
     try:
         with open(args.journal) as fh:
             spans = lemonade_journal.journal_spans_monotonic(trace, fh.read())
@@ -168,6 +196,14 @@ def main(args):
     except ValueError as exc:
         print(f"error: {args.journal}: {exc}", file=sys.stderr)
         return 1
+    if not spans:
+        # F-05: a mis-sliced journalctl window (or a grep mismatch) must
+        # not look like a successful empty correlation.
+        print(
+            "warning: journal produced 0 request spans — check the "
+            "journalctl --since window and the grep filter",
+            file=sys.stderr,
+        )
 
     joined = join_spans(spans, _events_ns(trace))
 

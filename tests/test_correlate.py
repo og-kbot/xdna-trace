@@ -193,3 +193,50 @@ def test_malformed_trace_graceful_exit(tmp_path, monkeypatch, capsys):
     rc = correlate.main(args)
     assert rc == 1
     assert "not an xdna-trace JSON trace" in capsys.readouterr().err
+
+
+# --- v0.4.1 fresh-eyes regression contract ---------------------------------
+
+
+def test_refuses_tz_mismatch(tmp_path, monkeypatch, capsys):
+    """F-01: process TZ offset != recording host offset -> rc 1, refuse."""
+    import time
+
+    out = tmp_path / "m.json"
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        rc = run_correlate(
+            f"{FIX}/ma2-pair1.json",
+            f"{FIX}/ma2-lemond-journal.txt",
+            out=out,
+        )
+    finally:
+        time.tzset()  # conftest restores TZ env; re-apply its offset
+    assert rc == 1
+    assert not out.exists()
+    assert "UTC offset" in capsys.readouterr().err
+
+
+def test_refuses_missing_tz_metadata(tmp_path, capsys):
+    """F-01: trace recorded pre-0.4.1 (no journal_tz_offset_s) -> rc 1."""
+    import json as _json
+
+    trace = _json.load(open(f"{FIX}/ma2-pair1.json"))
+    del trace["clock"]["journal_tz_offset_s"]
+    stripped = tmp_path / "old.json"
+    _json.dump(trace, open(stripped, "w"), separators=(",", ":"))
+    out = tmp_path / "m.json"
+    rc = run_correlate(str(stripped), f"{FIX}/ma2-lemond-journal.txt", out=out)
+    assert rc == 1
+    assert "journal_tz_offset_s" in capsys.readouterr().err
+
+
+def test_empty_journal_warns_not_silent(tmp_path, capsys):
+    """F-05: zero request spans -> loud warning, not a silent rc 0."""
+    empty = tmp_path / "empty.txt"
+    empty.write_text("")
+    out = tmp_path / "m.json"
+    rc = run_correlate(f"{FIX}/ma2-pair1.json", str(empty), out=out)
+    assert rc == 0
+    assert "0 request spans" in capsys.readouterr().err
