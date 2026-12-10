@@ -53,3 +53,35 @@ interface. (Held as internal evidence; not filed upstream — no
 actionable surface in the wrapping repo.)
 
 Repro: npu-campaign experiments/tier1/runs/20261209-f2-repro/.
+
+## Sensor spike — gate 1(b/c): QUERY_SENSORS validates (2026-12-10)
+
+Pre-stated criteria (npu-campaign/tasks/doctor/SPEC-draft.md); script:
+benchmarks/sensor_spike.py. Idle 30 s → gemma3-1b-FLM decode
+(256 tok, 36.2 tok/s) → idle 30 s, 2 Hz sampling via the doctor ioctl
+probe; RAPL core-domain delta as the fabrication check (package-0
+exposes no energy_uj on this machine).
+
+| Phase | Median power | IQR |
+|---|---|---|
+| idle-1 | 273 mW | 273–274 mW |
+| decode | **1980 mW** | sampled during active generation |
+| idle-2 | 324 mW | 313–339 mW (warm decay tail) |
+
+- P1 decode > idle, outside noise: **PASS** (7.2×; idle IQR ±1 mW)
+- P2 return-to-idle within 20% of baseline: **PASS** (+18.7%, decay visible)
+- P3 RAPL directional agreement: **PASS** (+1270 J core over the window)
+
+Verdict: **PASS — power/clock overlay greenlit.** Clocks ride the same
+ioctl (MP-NPU 1267 MHz / H 1810 MHz, constant across phases).
+Derived first-cut energy figure: ~55 mJ/token at 36 tok/s (1.98 W ×
+7.1 s / 256 tok) — single run, non-streaming, caveated; the benchmark
+matrix (harness v2) is where this becomes a proper column.
+
+Honest caveats: decode-phase sampling was incidental (client timeout
+while server kept generating — the number is real mid-decode power but
+the harness was accidental; the overlay's sampler replaces it).
+Return-to-idle residual +19% suggests a thermal/utilization decay
+worth measuring in harness v2. Column utilization stayed 0% peak —
+plausible for a 1B model on this array, but the busy% overlay should
+validate against a batched workload before being trusted.
