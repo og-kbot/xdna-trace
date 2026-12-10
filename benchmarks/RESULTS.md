@@ -85,3 +85,19 @@ Return-to-idle residual +19% suggests a thermal/utilization decay
 worth measuring in harness v2. Column utilization stayed 0% peak —
 plausible for a 1B model on this array, but the busy% overlay should
 validate against a batched workload before being trusted.
+
+## Overlay first live run (2026-12-10, v0.6.0 work @ 7577fec)
+
+`record -o demo -- curl …gemma3-1b-FLM… 128 tok`: sidecar written with
+18/18 samples over the 3.6 s window, zero errors; header carries the
+final clock dict verbatim (drift 288.5 ms included). Power during
+capture: 308 mW idle → median 1656 → max 1943 mW during decode —
+consistent with the spike's 1980 mW.
+
+Finding (expected behavior, now confirmed live): **per-job energy is
+omitted at 250 ms sampling** — median job window is 7.25 ms, so
+windows contain <2 samples and the integrator refuses (by design).
+Request-level integration works (~10 samples/2.5 s span). Implication
+for harness v2: job-level energy needs adaptive/denser sampling (or
+request-level integration only, which is the figure that matters for
+energy-per-token anyway). Recorded as a design constraint, not a bug.
