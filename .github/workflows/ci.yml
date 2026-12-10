@@ -5,8 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# NOTE: the job id MUST stay `ci` — the branch ruleset requires a
+# status check named exactly this (with matrix suffixes, e.g.
+# "ci (3.12)"). Renaming this job silently breaks branch protection.
 jobs:
-  test:
+  ci:
     runs-on: ubuntu-latest
     strategy:
       matrix:

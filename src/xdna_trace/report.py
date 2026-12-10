@@ -34,7 +34,7 @@ import math
 import os
 import sys
 
-from . import paths
+from . import paths, power as power_mod
 
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
 
@@ -62,7 +62,7 @@ def _union_duration_us(intervals):
     return total + cur_e - cur_s
 
 
-def summarize(trace):
+def summarize(trace, samples=None):
     """Compute the summary dict from a Chrome Trace export dict."""
     if not isinstance(trace, dict) or "traceEvents" not in trace:
         raise ValueError("not a Chrome Trace export (missing traceEvents)")
@@ -128,7 +128,7 @@ def summarize(trace):
         proc["hwctx"][d.get("hwctx")] = proc["hwctx"].get(d.get("hwctx"), 0) + 1
 
     n = len(pairs)
-    return {
+    summary = {
         "busy_pct": 100.0 * busy_us / window_us if window_us else 0.0,
         "busy_pct_by_lane": busy_by_lane,
         "jobs": n,
@@ -145,6 +145,20 @@ def summarize(trace):
             per_process.values(), key=lambda p: -p["jobs"]
         ),
     }
+    # v0.6.0: derived energy per job (D3) — omitted entirely when the
+    # sidecar is absent or a job window has <2 samples (never invented)
+    if samples:
+        energies = []
+        for d in pairs:
+            e = power_mod.energy_mj(samples, d["run"], d["end"])
+            if e is not None:
+                energies.append(e)
+        if energies:
+            energies.sort()
+            summary["energy_per_job_mj_median"] = energies[len(energies)//2]
+            summary["energy_total_mj"] = sum(energies)
+            summary["energy_jobs_integrated"] = len(energies)
+    return summary
 
 
 def _fmt(summary):
@@ -183,6 +197,12 @@ def _fmt(summary):
         )
         parts.append(f"{proc['comm']}-{proc['pid']}: {proc['jobs']} jobs, {hw}")
     lines.append("Per-process:        " + ("; ".join(parts) if parts else "n/a"))
+    if summary.get("energy_per_job_mj_median") is not None:
+        lines.append(
+            f"Energy/job (derived): {summary['energy_per_job_mj_median']:.3f} mJ "
+            f"median ({summary['energy_jobs_integrated']} jobs integrated, "
+            f"{summary['energy_total_mj']:.1f} mJ total)"
+        )
     return "\n".join(lines)
 
 
@@ -224,7 +244,20 @@ def main(args):
     try:
         with open(path) as fh:
             trace = json.load(fh)
-        summary = summarize(trace)
+        # v0.6.0: power sidecar is enrichment — absent => warn, never fail
+        samples = None
+        sc = power_mod.find_sidecar(path)
+        if sc:
+            try:
+                _, samples = power_mod.load_sidecar(sc)
+            except (ValueError, json.JSONDecodeError) as exc:
+                print(f"warning: ignoring power sidecar {sc}: {exc}",
+                      file=sys.stderr)
+        else:
+            print("note: no power sidecar next to this trace — "
+                  "energy figures omitted (record with xdna-trace >= 0.6 "
+                  "to get them)", file=sys.stderr)
+        summary = summarize(trace, samples)
     except (ValueError, json.JSONDecodeError) as exc:
         print(f"error: {path}: {exc}", file=sys.stderr)
         return 1

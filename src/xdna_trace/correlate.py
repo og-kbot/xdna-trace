@@ -26,6 +26,7 @@ import sys
 import time
 from datetime import datetime
 
+from . import power as power_mod
 from .adapters import lemonade_journal, sse_workload
 from .report import _nearest_rank, _union_duration_us
 from .spans import MissingClockMetadata, clock_from_trace, join_spans
@@ -50,7 +51,7 @@ def _job_bars(events):
     ]
 
 
-def per_request_stats(span, events):
+def per_request_stats(span, events, samples=None):
     """Containment stats for one request over its joined events."""
     bars = _job_bars(events)
     durs_ms = sorted(b["dur"] / 1000.0 for b in bars)
@@ -67,7 +68,7 @@ def per_request_stats(span, events):
         if lanes and span_us
         else 0.0
     )
-    return {
+    stats = {
         "request_id": span.request_id,
         "pid": span.pid,
         "label": span.label,
@@ -78,20 +79,32 @@ def per_request_stats(span, events):
         "lane_max_pct": 100.0 * lane_max,
         "p50_ms": p50,
     }
+    # v0.6.0: derived request energy (D3) — omitted when the sidecar is
+    # absent or the window has <2 samples (never invented)
+    if samples:
+        e = power_mod.energy_mj(samples, span.start_ns / 1000.0,
+                                span.end_ns / 1000.0)
+        if e is not None:
+            stats["energy_mj"] = e
+    return stats
 
 
-def build_merged(trace, joined, sse_records):
+def build_merged(trace, joined, sse_records, samples=None):
     """trace + request bars + correlation section -> merged trace dict."""
     merged = json.loads(json.dumps(trace))  # job bars / debug_points kept
     events = merged["traceEvents"]
     requests = []
     for i, entry in enumerate(joined):
         span = entry["span"]
-        stats = per_request_stats(span, entry["events"])
+        stats = per_request_stats(span, entry["events"], samples)
         rec = sse_records.get(span.request_id) if sse_records else None
         if rec is not None:
             stats["completion_tokens"] = rec["completion_tokens"]
             stats["tok_per_s"] = sse_workload.tok_per_s(rec, span)
+            # derived energy-per-token; omitted when either input is missing
+            if "energy_mj" in stats and stats["completion_tokens"]:
+                stats["energy_per_token_mj"] = (
+                    stats["energy_mj"] / stats["completion_tokens"])
         requests.append(stats)
         events.append(
             {
@@ -131,6 +144,9 @@ def fmt_summary(requests):
     lines = []
     for r in requests:
         tok = f"  {r['tok_per_s']:.1f} tok/s" if "tok_per_s" in r else ""
+        e_tok = (f"  {r['energy_per_token_mj']:.1f} mJ/tok"
+                 if "energy_per_token_mj" in r else "")
+        tok = tok + e_tok if tok else e_tok
         p50 = f"  p50 {r['p50_ms']:.1f} ms" if r["p50_ms"] is not None else ""
         lines.append(
             f"{r['request_id']}  {r['duration_s']:.2f} s"
@@ -223,6 +239,20 @@ def main(args):
 
     joined = join_spans(spans, _events_ns(trace))
 
+    # v0.6.0: power sidecar is enrichment — absent => note, never fail
+    samples = None
+    sc = power_mod.find_sidecar(args.trace)
+    if sc:
+        try:
+            _, samples = power_mod.load_sidecar(sc)
+        except (ValueError, json.JSONDecodeError) as exc:
+            print(f"warning: ignoring power sidecar {sc}: {exc}",
+                  file=sys.stderr)
+    else:
+        print("note: no power sidecar next to this trace — "
+              "energy-per-token omitted (record with xdna-trace >= 0.6)",
+              file=sys.stderr)
+
     sse_records = {}
     if args.sse:
         for i, path in enumerate(args.sse):
@@ -240,7 +270,7 @@ def main(args):
                 continue
             sse_records[spans[i].request_id] = rec
 
-    merged = build_merged(trace, joined, sse_records)
+    merged = build_merged(trace, joined, sse_records, samples)
 
     out = args.output
     if out is None:
