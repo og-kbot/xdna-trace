@@ -23,8 +23,11 @@ Semantics (per DESIGN-draft.md):
 """
 import argparse
 import json
+import os
+import re
 import signal
 import statistics
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -62,22 +65,85 @@ def idle_baseline(seconds=30):
     return statistics.median(mws) if len(mws) >= 2 else None
 
 
-def workload_script(cls, payload_path, resp_path):
-    """sh -c script: sleep warmup; request (non-stream, server usage
-    fields); sleep decay tail. The boundary windows live inside the
-    capture because record's workload mode ends when the command ends."""
+def workload_script(cls, payload_path, sse_path):
+    """sh -c script: sleep warmup; STREAMING request (curl -N — the
+    only journal pattern lemonade_journal parses, and the only one
+    with start+end timestamps); sleep decay tail. The boundary windows
+    live inside the capture because record's workload mode ends when
+    the command ends."""
     c = CLASSES[cls]
     return (
         f"sleep {c['warmup_s']}; "
-        f"curl -s -m 180 {FLM_URL} -H 'Content-Type: application/json' "
-        f"-d @{payload_path} -o {resp_path}; "
+        f"curl -s -N -m 180 {FLM_URL} -H 'Content-Type: application/json' "
+        f"-d @{payload_path} -o {sse_path}; "
         f"sleep {c['post_s']}"
     )
 
 
-def extract_five(correlated_path, resp_path, prefix):
+TELEMETRY_RE = re.compile(
+    r"out=(\d+)\), ttft=([\d.]+)s, tps=([\d.]+)")
+
+
+def parse_telemetry(journal_path):
+    """Last 'Inference completed' line in the snapshot = this run
+    (snapshot is taken immediately after the capture). Sources ttft,
+    server tok/s, completion tokens — the protocol's server fields."""
+    last = None
+    with open(journal_path, errors="replace") as fh:
+        for line in fh:
+            m = TELEMETRY_RE.search(line)
+            if m:
+                last = m
+    if last is None:
+        return None
+    return {"completion_tokens": int(last.group(1)),
+            "ttft_ms": float(last.group(2)) * 1000,
+            "tok_per_s": float(last.group(3))}
+
+
+def snapshot_journal(outdir):
+    """journalctl --user -u lemond -> text file (the fixture format)."""
+    path = outdir / f"lemond-journal-{time.strftime('%H%M%S')}.txt"
+    with open(path, "w") as fh:
+        # -t lemond (syslog tag), NOT --user: the harness runs under
+        # sudo, and root's user journal doesn't carry the user unit.
+        # lemond's output lands in the system journal under its tag.
+        subprocess.run(["journalctl", "-t", "lemond",
+                        "--no-pager", "-o", "short"],
+                       stdout=fh, check=True, timeout=60)
+    return _trim_to_last_request(str(path))
+
+
+def _trim_to_last_request(path):
+    """Reduce the snapshot to the LAST balanced request block.
+
+    The snapshot is taken immediately after the capture, so the last
+    POST..completed block is this run's request. Live journals also
+    carry broken sessions (client disconnects leave starts without
+    completions) and correlate's parser correctly REFUSES them —
+    so the harness hands it a clean, single-request journal instead.
+    Trimming is data prep, not guessing: it selects, never edits."""
+    with open(path, errors="replace") as fh:
+        lines = fh.readlines()
+    starts = [i for i, l in enumerate(lines)
+              if l.rstrip().endswith(" - Streaming")]
+    if not starts:
+        return path
+    i = starts[-1]
+    j = next((k for k in range(i + 1, len(lines))
+              if "Streaming completed" in lines[k]), None)
+    if j is None:
+        return path  # incomplete tail: leave it, correlate will refuse
+    with open(path, "w") as fh:
+        fh.writelines(lines[i:j + 5])  # telemetry follows completion
+    return path
+
+
+def extract_five(correlated_path, journal_path, prefix):
     """The five numbers for one run (PROTOCOL.md). Omitted stays
-    omitted — this function never interpolates or invents."""
+    omitted — this function never interpolates or invents. ttft/tok-s
+    come from the journal Telemetry line, p50/energy from correlate,
+    decode power from the sidecar."""
     req = None
     with open(correlated_path) as fh:
         merged = json.load(fh)
@@ -87,21 +153,24 @@ def extract_five(correlated_path, resp_path, prefix):
             break
     if req is None:
         return None
-    usage = json.load(open(resp_path)).get("usage", {})
+    usage = parse_telemetry(journal_path) or {}
     _, samples = power.load_sidecar(prefix + power.POWER_SUFFIX)
     in_win = [p for t, p in samples
               if req["start_ns"] / 1000 <= t <= req["end_ns"] / 1000]
+    # derived here (not correlate): the token count comes from the
+    # journal telemetry, not SSE records — same arithmetic, labeled
+    # derived (D3)
+    e_tok = (req["energy_mj"] / usage["completion_tokens"]
+             if req.get("energy_mj") and usage.get("completion_tokens")
+             else None)
     return {
-        "ttft_ms": usage.get("prefill_duration_ttft", 0) * 1000 or None,
-        "tok_per_s": (usage.get("completion_tokens")
-                      / usage["decoding_duration"]
-                      if usage.get("decoding_duration") else None),
-        "server_tps": usage.get("decoding_speed_tps"),
+        "ttft_ms": usage.get("ttft_ms"),
+        "tok_per_s": usage.get("tok_per_s"),
         "p50_ms": req.get("p50_ms"),
-        "energy_per_token_mj": req.get("energy_per_token_mj"),
+        "energy_per_token_mj": e_tok,
         "decode_power_mw": (statistics.median(in_win) if len(in_win) >= 2
                             else None),
-        "completion_tokens": req.get("completion_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
         "request_s": req.get("duration_s"),
     }
 
@@ -111,15 +180,19 @@ def run_cell(model, cls, run_idx, outdir, journal):
     tag = f"{model}-{cls}-r{run_idx}"
     prefix = str(outdir / f"bench-{tag}")
     payload = outdir / f"payload-{tag}.json"
-    resp = outdir / f"resp-{tag}.json"
+    sse = outdir / f"sse-{tag}.jsonl"
     payload.write_text(json.dumps({
-        "model": model, "stream": False,
+        "model": model, "stream": True,
+        # include_usage drives Lemonade's "(Telemetry) Inference
+        # completed" line — the ttft/tps/tokens source for the five
+        # numbers; without it that line is not emitted
+        "stream_options": {"include_usage": True},
         "messages": [{"role": "user",
                       "content": CLASSES[cls]["prompt"]}],
         "max_tokens": CLASSES[cls]["max_tokens"],
     }))
     argv = ["record", "-o", prefix, "--",
-            "sh", "-c", workload_script(cls, payload, resp)]
+            "sh", "-c", workload_script(cls, payload, sse)]
     rc = record.main(_ns(argv))
     row = {"cell": f"{model}/{cls}", "run": run_idx, "record_rc": rc,
            "prefix": prefix}
@@ -127,6 +200,7 @@ def run_cell(model, cls, run_idx, outdir, journal):
         row["status"] = f"record failed rc={rc}"
         return row
     merged = prefix + ".correlated.json"
+    journal = snapshot_journal(outdir) if journal == "journald" else journal
     cor = ["correlate", prefix + ".json", "--journal", journal,
            "-o", merged]
     crc = correlate.main(_ns(cor))
@@ -134,7 +208,7 @@ def run_cell(model, cls, run_idx, outdir, journal):
         row["status"] = f"correlate failed rc={crc}"
         return row
     try:
-        nums = extract_five(merged, resp, prefix)
+        nums = extract_five(merged, journal, prefix)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         row["status"] = f"extract failed: {exc}"
         return row
@@ -161,11 +235,13 @@ def summarize(rows):
     for cell, rs in sorted(by_cell.items()):
         def med(key):
             vals = sorted(r[key] for r in rs if r.get(key) is not None)
-            if len(vals) < 2:
+            if not vals:
                 return None
-            m = statistics.median(vals)
-            iqr = vals[3 * len(vals) // 4] - vals[len(vals) // 4]
-            return {"median": m, "iqr": iqr, "n": len(vals)}
+            # median of 1 run is valid; only the IQR needs 2+
+            iqr = (vals[3 * len(vals) // 4] - vals[len(vals) // 4]
+                   if len(vals) >= 2 else None)
+            return {"median": statistics.median(vals), "iqr": iqr,
+                    "n": len(vals)}
         out.append({"cell": cell, "runs_ok": f"{len(rs)}/{len(rows)}",
                     "ttft_ms": med("ttft_ms"),
                     "tok_per_s": med("tok_per_s"),
@@ -182,14 +258,22 @@ def main(argv=None):
     p.add_argument("--classes", nargs="*", default=list(CLASSES))
     p.add_argument("--runs", type=int, default=RUNS_PER_CELL)
     p.add_argument("--baseline-s", type=int, default=30)
-    p.add_argument("--journal", required=True,
-                   help="FLM/lemonade journal file for correlate")
+    p.add_argument("--journal", default="journald",
+                   help="lemond journal file for correlate, or "
+                        "'journald' to snapshot journalctl --user "
+                        "-u lemond (default)")
     args = p.parse_args(argv)
 
     outdir = (Path(args.outdir) if args.outdir else
               Path(__file__).parent / "runs" /
               time.strftime("pass1-%Y%m%d-%H%M%S"))
     outdir.mkdir(parents=True, exist_ok=False)
+    # walkthrough finding #4, harness edition: this script runs under
+    # sudo, record's workload runs privilege-dropped — the workload's
+    # curl must be able to write its SSE file here
+    uid = int(os.environ.get("SUDO_UID", os.geteuid()))
+    gid = int(os.environ.get("SUDO_GID", os.getegid()))
+    os.chown(outdir, uid, gid)
 
     stop = {"flag": False}
 
@@ -230,8 +314,11 @@ def main(argv=None):
     for c in summary:
         def fmt(k):
             v = c[k]
+            if not v:
+                return "omitted"
             return (f"{v['median']:.2f} ±{v['iqr']:.2f}"
-                    if v else "omitted")
+                    if v["iqr"] is not None
+                    else f"{v['median']:.2f} (n=1, no IQR)")
         draft.append(f"| {c['cell']} | {c['runs_ok']} | "
                      f"{fmt('ttft_ms')} | {fmt('tok_per_s')} | "
                      f"{fmt('p50_ms')} | {fmt('energy_per_token_mj')} | "
