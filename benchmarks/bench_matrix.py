@@ -231,6 +231,9 @@ def summarize(rows):
     for r in rows:
         if r.get("status") == "ok":
             by_cell.setdefault(r["cell"], []).append(r)
+    attempted = {}
+    for r in rows:
+        attempted[r["cell"]] = attempted.get(r["cell"], 0) + 1
     out = []
     for cell, rs in sorted(by_cell.items()):
         def med(key):
@@ -242,7 +245,8 @@ def summarize(rows):
                    if len(vals) >= 2 else None)
             return {"median": statistics.median(vals), "iqr": iqr,
                     "n": len(vals)}
-        out.append({"cell": cell, "runs_ok": f"{len(rs)}/{len(rows)}",
+        out.append({"cell": cell,
+                    "runs_ok": f"{len(rs)}/{attempted[cell]}",
                     "ttft_ms": med("ttft_ms"),
                     "tok_per_s": med("tok_per_s"),
                     "p50_ms": med("p50_ms"),

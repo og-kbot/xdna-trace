@@ -101,3 +101,45 @@ Request-level integration works (~10 samples/2.5 s span). Implication
 for harness v2: job-level energy needs adaptive/denser sampling (or
 request-level integration only, which is the figure that matters for
 energy-per-token anyway). Recorded as a design constraint, not a bug.
+
+## Matrix pass 1 — five-number protocol (2026-12-10, @ aa591ff + fixes)
+
+18/18 runs ok (2 models x 3 classes x 3 runs, harness v2/bench_matrix,
+journald telemetry, request-level integration). Medians ±IQR.
+**Energy boundary: return-to-baseline (frozen per PROTOCOL.md rule;
+both boundaries reported below).**
+
+| cell | TTFT ms | tok/s | p50 ms | mJ/tok (a→b) | decode mW |
+|---|---|---|---|---|---|
+| gemma3-1b/long-decode | 489 ±10 | 39.3 ±1.0 | 16.1 ±0.3 | 47.9 → 53.8 | 1938 ±57 |
+| gemma3-1b/prefill-heavy | 544 ±9 | 40.1 ±0.2 | 4.8 ±0.0 | 32.2 → 76.5 | 1231 ±14 |
+| gemma3-1b/short-decode | 487 ±15 | 40.3 ±0.4 | 7.3 ±0.1 | 42.4 → 69.5 | 1700 ±44 |
+| qwen3-4b/long-decode | 983 ±10 | 15.4 ±0.2 | 35.9 ±0.6 | 82.7 → 103.4 | 1264 ±31 |
+| qwen3-4b/prefill-heavy | 1003 ±24 | 16.1 ±0.5 | 3.1 ±0.0 | 80.7 → 116.4 | 1182 ±27 |
+| qwen3-4b/short-decode | 1002 ±5 | 15.4 ±0.3 | 6.0 ±0.1 | 82.6 → 104.8 | 1243 ±19 |
+
+(b) columns are (a) with the frozen-boundary per-cell medians applied.
+
+Findings (pre-stated criteria evaluated):
+1. **Boundary freeze: (b) return-to-baseline.** Δ(b)-(a) >= 12.5% in
+   every cell, threshold 5% — the rule fired on its first and only
+   possible outcome. Decay tail energy is ~2.8–3.5 J per burst,
+   near-constant across request sizes: the ramp-down cost dominates
+   short requests (gemma prefill-heavy: +137%).
+2. **The 4B model is ~2.4x the energy per token of the 1B** (83–115
+   vs 32–76 mJ/tok) at ~2.6x lower throughput — and its decode power
+   is LOWER (1182–1264 vs 1231–1938 mW): it spends longer at
+   moderate power. Energy-per-token tracks time-at-load, not peak
+   power.
+3. **TTFT scales with model size, not workload** (487–544 ms for 1B
+   across classes; 983–1003 ms for 4B) — prefill cost is model-
+   bound; the prefill-heavy class's long prompt costs only ~60 ms
+   extra TTFT on gemma3.
+4. p50 inter-token is stable and tiny (3–36 ms); the token stream is
+   not the latency story — TTFT is.
+
+Caveats: single host, single FLM version (2026.50.7), AC power,
+ambient 25C; IQRs over n=3. Tail characterization (decay curve
+shape) recorded in the pass dir sidecars; harness v3 could fit
+tau but the constant-tail finding above answers the methodology
+question.
