@@ -60,6 +60,18 @@ dimension is NOT in this matrix — it belongs to the busy% gate (D8).
   full matrix pass, the headline boundary is frozen here by amendment,
   with the data attached. Until then no headline energy number is
   quoted without naming its boundary.
+
+  **Freeze rule (pre-stated, before pass 1 runs):** compare the
+  per-cell MEDIANS of (b)−(a) against (a). If (b)−(a) is <5% of (a)
+  in every cell, freeze on (a) last-token — the decay tail is noise
+  and the simpler boundary wins. If (b)−(a) is ≥5% of (a) in ANY
+  cell, freeze on (b) return-to-baseline — the tail is real energy
+  the workload caused, and omitting it understates cost. Using
+  medians keeps a single noisy run from tipping the freeze; the 5%
+  threshold is safely above this instrument's noise floor (idle IQR
+  ~0.4%, spike data). Either way, both numbers stay in RESULTS.md
+  permanently, and this rule is written before the data exists —
+  the amendment applies the rule, it does not relitigate it.
 - Sidecar absent / window <2 samples → figure omitted (existing
   behavior; never interpolated).
 
