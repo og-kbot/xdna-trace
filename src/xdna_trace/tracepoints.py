@@ -8,7 +8,11 @@ probe is drift detection, not a dynamic parser.
 """
 import os
 
-SYSFS_ROOT = "/sys/kernel/tracing"
+# Injectable root (SPEC doctor v0.5): tests and doctor's fixture checks
+# override via XDNA_TRACE_SYSFS_ROOT; default is the live tracefs.
+SYSFS_ROOT = os.environ.get(
+    "XDNA_TRACE_SYSFS_ROOT", "/sys/kernel/tracing"
+)
 
 SUBSYSTEM = "amdxdna"
 KNOWN_EVENTS = (

@@ -134,6 +134,22 @@ def build_parser():
         help="merged JSON path (default TRACE-stem.correlated.json)",
     )
 
+    doc = sub.add_parser(
+        "doctor",
+        help="pre-flight check: can the xdna-trace stack run here?",
+    )
+    _epilog(
+        doc,
+        "checks kernel/tracefs/tracepoints/accel/trace-cmd/lock "
+        "(blocking) and sensors (warn-level). Verifies only this "
+        "tool's prerequisites — not general NPU health. Some checks "
+        "need root: re-run with sudo for the full picture.\n"
+        "  xdna-trace doctor [--json]\n",
+    )
+    doc.add_argument(
+        "--json", action="store_true", help="emit the report as JSON"
+    )
+
     prb = sub.add_parser("probe", help="check tracepoint availability and drift")
     _epilog(
         prb,
@@ -186,6 +202,10 @@ def main(argv=None):
     if args.command is None:
         parser.print_help()
         return 2
+    if args.command == "doctor":
+        from . import doctor
+
+        return doctor.main(args)
     if args.command == "report":
         return report_mod.main(args)
     if args.command == "correlate":

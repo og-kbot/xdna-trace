@@ -58,13 +58,15 @@ from . import parse, paths, tracepoints
 from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
 
-# Module-level so tests can inject a fake /sys root.
-SYSFS_ROOT = tracepoints.SYSFS_ROOT
+# Module-level so tests can inject a fake /sys root. The env override
+# (SPEC doctor v0.5) keeps doctor and the commands reading the same
+# roots — they cannot disagree about what "present" means.
+SYSFS_ROOT = os.environ.get("XDNA_TRACE_SYSFS_ROOT", tracepoints.SYSFS_ROOT)
 
 # Single-writer lock for global, destructive ftrace state. Two
 # concurrent records (or record vs perf/bpftrace fiddling with
 # tracefs) interleave save/enable/restore and trace-cmd reset.
-LOCK_PATH = "/run/xdna-trace.lock"
+LOCK_PATH = os.environ.get("XDNA_TRACE_LOCK_PATH", "/run/xdna-trace.lock")
 
 
 def _acquire_capture_lock(path=None):
