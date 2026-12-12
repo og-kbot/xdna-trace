@@ -94,6 +94,12 @@ def main():
     assert len(payloads) == N_REQ, f"expected {N_REQ} payloads"
 
     results = []
+    # warmup trial 0: run + discarded BEFORE measurement, always
+    # (PROTOCOL-COMPARISON.md §5; cold-start is physics, not a datapoint)
+    for k, pl in enumerate(payloads, 1):
+        fire(str(pl), str(sdir / f"t0-{k:02d}.jsonl"))
+        time.sleep(GAP_S)
+    print("warmup trial 0 complete (discarded)")
     for trial in range(1, args.trials + 1):
         samples, stop = [], threading.Event()
 

@@ -17,9 +17,11 @@
 - first measured comparison: CPU 73.3 J/task (llama.cpp 1.1.1-1
   CPU-only, gemma-3-1b-it Q4_K_M) vs NPU 5.0/7.6 J/task (boundaries
   a/b) — **NPU 9.6x less energy per task at the frozen boundary,
-  14.7x at the request boundary, ~1.8x faster**; equivalence gate
-  passed (2.8-4.3% token-sum delta). Three invalid bring-up attempts
-  documented, never recorded as results
+  14.7x at the request boundary, ~1.8x faster** (planes asymmetric:
+  CPU = RAPL package-0 incl. SoC/RAM, NPU = amdxdna driver excl.
+  CPU orchestration); equivalence gate passed (2.8-4.3% token-sum
+  delta). Four invalid bring-up attempts documented in RESULTS.md,
+  never recorded as results
 - busy% gate: FAIL, honest negative — column utilization unpopulated
   on 17f0 (0.0% peak at batch 1/4/8 while power tracks load in the
   same reads); busy% stays out of the overlay. Incidental finding:
