@@ -180,7 +180,7 @@ def main():
     (sdir / "cpu_baseline.json").write_text(json.dumps(out, indent=1))
     if ok:
         per_task = [r["pkg_mJ"] / N_REQ / 1e3 for r in ok]      # J
-        per_tok = [r["pkg_mJ"] / 1e6 / sum(r["tokens"]) for r in ok]  # J
+        per_tok = [r["pkg_mJ"] / 1e3 / sum(r["tokens"]) for r in ok]  # J/tok
         wall = [r["t_req_end_s"] / N_REQ for r in ok]
         print(f"energy/task: median {statistics.median(per_task):.1f} J "
               f"(min-max {min(per_task):.1f}-{max(per_task):.1f}); "

@@ -2,8 +2,16 @@
 
 ## Unreleased (v0.8.1)
 
-- (planned) outcome of the v0.8.0 scope-and-grade audit (trigger: new
-  measurement plane landed)
+- protocol-compliant CPU comparison rerun (warmup trial 0
+  implemented and exercised): CPU median 61.1 J/task -> NPU
+  advantage 8.0x per task at the frozen boundary (12.2x request
+  boundary). SUPERSEDES the 9.6x/14.7x figures as the citable
+  headline; both runs remain recorded in RESULTS.md
+- v0.8.0 scope-and-grade audit (deepseek-v4-pro, cross-model):
+  A PASS, B PASS-WITH-FINDINGS, C PASS-WITH-FINDINGS — warmup gap
+  closed in code, plane framing added to CHANGELOG, bring-up
+  attempts enumerated, headline stress-tested (survives without
+  the outlier: 66.9 -> 61.1 J/task across both fixes)
 
 ## v0.8.0 (2026-12-12)
 
