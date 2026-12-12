@@ -1,8 +1,36 @@
 # Changelog
 
-## Unreleased (v0.8.0)
+## Unreleased (v0.8.1)
 
-- (planned) CPU-baseline comparison methodology spec
+- (planned) outcome of the v0.8.0 scope-and-grade audit (trigger: new
+  measurement plane landed)
+
+## v0.8.0 (2026-12-12)
+
+- PROTOCOL-COMPARISON.md: pre-registered CPU-vs-NPU comparison
+  protocol (feasibility spike first: intel_rapl binds on AMD Zen —
+  package-0 energy_uj exists; battery discharge rejected; ±10%
+  precision target; asymmetric measurement planes stated on every
+  figure). Amendments from review: pinned quant (Q4_K_M + hash +
+  llama.cpp version + flags), 10% output-token equivalence gate as
+  pass criteria, named background-load control
+- first measured comparison: CPU 73.3 J/task (llama.cpp 1.1.1-1
+  CPU-only, gemma-3-1b-it Q4_K_M) vs NPU 5.0/7.6 J/task (boundaries
+  a/b) — **NPU 9.6x less energy per task at the frozen boundary,
+  14.7x at the request boundary, ~1.8x faster**; equivalence gate
+  passed (2.8-4.3% token-sum delta). Three invalid bring-up attempts
+  documented, never recorded as results
+- busy% gate: FAIL, honest negative — column utilization unpopulated
+  on 17f0 (0.0% peak at batch 1/4/8 while power tracks load in the
+  same reads); busy% stays out of the overlay. Incidental finding:
+  flm-server serializes concurrent requests (wall scales linearly)
+  — fleet formula needs no batch correction
+- cpu_baseline.py: RAPL sampler with wrap-aware deltas, single
+  continuous sampler per trial; 6 unit tests on the wrap logic
+  (CI caught the import-time sysfs read)
+- protocol amendments from review: 1 warmup trial pre-registered
+  (discarded before measurement, always); no post-hoc trial
+  rejection; frozen-boundary figure leads all headline claims
 
 ## v0.7.0 (2026-12-12)
 
