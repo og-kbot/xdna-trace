@@ -15,6 +15,8 @@ import json
 
 import pytest
 
+import sys
+
 from xdna_trace import correlate, report
 from xdna_trace.cli import build_parser
 
@@ -337,3 +339,44 @@ def test_tz_refuses_different_zone_same_season(tmp_path, capsys):
         time.tzset()
     assert rc == 1
     assert "recording host zone" in capsys.readouterr().err
+
+
+def test_unbalanced_journal_error_names_the_cause(tmp_path, capsys):
+    """fresh-eyes F2: the error must point at the cause, not just
+    refuse — a broken session means the slice starts too early."""
+    j = tmp_path / "j.txt"
+    j.write_text(
+        "Dec 05 18:36:40 host lemond[1]: 2026-12-05 18:36:40.000 [Info] "
+        "(Server) POST /api/v1/chat/completions - Streaming\n"
+        "Dec 05 18:36:42 host lemond[1]: 2026-12-05 18:36:42.000 [Info] "
+        "(Server) POST /api/v1/chat/completions - Streaming\n")
+    out = tmp_path / "m.json"
+    argv = ["correlate", f"{FIX}/ma2-pair1.json", "--journal", str(j),
+            "-o", str(out)]
+    rc = correlate.main(build_parser().parse_args(argv))
+    assert rc == 1
+    assert "Narrow the --journal slice" in capsys.readouterr().err
+
+
+def test_zero_jobs_with_tps_warns(tmp_path, capsys):
+    """fresh-eyes F3: tok/s with 0 jobs is physically incoherent for a
+    wrapped workload — warn so positional misalignment isn't silent.
+    Fixture req-2 has 0 jobs in its span, so attributing SSE tokens
+    to it exercises the warning path for real."""
+    # two sidecars: req-1 (has jobs), req-2 (0 jobs in its span)
+    s1 = tmp_path / "a.jsonl"
+    s1.write_text('data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
+                  "data: [DONE]\n")
+    s2 = tmp_path / "b.jsonl"
+    s2.write_text(s1.read_text())
+    out = tmp_path / "m.json"
+    argv = ["correlate", f"{FIX}/ma2-pair1.json", "--journal",
+            f"{FIX}/ma2-lemond-journal.txt", "--sse", str(s1),
+            "--sse", str(s2), "-o", str(out)]
+    rc = correlate.main(build_parser().parse_args(argv))
+    assert rc == 0
+    merged = json.load(open(out))
+    r2 = next(r for r in merged["correlation"]["requests"]
+              if r["request_id"] == "req-2")
+    assert r2["jobs"] == 0 and "tok_per_s" in r2
+    assert "0 NPU jobs" in capsys.readouterr().err

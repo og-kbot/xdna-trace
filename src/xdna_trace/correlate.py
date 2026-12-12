@@ -101,6 +101,18 @@ def build_merged(trace, joined, sse_records, samples=None):
         if rec is not None:
             stats["completion_tokens"] = rec["completion_tokens"]
             stats["tok_per_s"] = sse_workload.tok_per_s(rec, span)
+            # incoherent combination (fresh-eyes F3): tokens attributed
+            # but zero NPU jobs in the span means the SSE/journal order
+            # no longer matches the capture — warn, don't silently
+            # misalign sidecars
+            if stats["tok_per_s"] and stats["jobs"] == 0:
+                print(
+                    f"warning: {span.request_id} has tok/s but 0 NPU "
+                    "jobs in its span — the journal/SSE order likely "
+                    "does not match this capture (stale requests in "
+                    "the journal window?)",
+                    file=sys.stderr,
+                )
             # derived energy-per-token; omitted when either input is missing
             if "energy_mj" in stats and stats["completion_tokens"]:
                 stats["energy_per_token_mj"] = (
