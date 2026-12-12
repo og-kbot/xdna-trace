@@ -165,3 +165,18 @@ buys NOTHING on this stack — wall time scales linearly with batch
 (3.8 s -> 16.0 s -> 32.3 s for 1x/4x/8x). flm-server serializes
 requests; fleet math must not claim batch-throughput gains, and the
 fleet formula's per-task energy needs no batch correction.
+
+## CPU-counter feasibility spike (2026-12-12, pre-spec per review)
+
+- intel_rapl binds on this AMD Zen host: package-0 domain WITH
+  energy_uj at /sys/class/powercap/intel-rapl:0 (the gate-1(c) spike
+  used only the core sub-domain; package coverage discovered here).
+  Granularity 0.134 J/update at ~20 Hz; floor ~2.7 W avg over 5 s
+  windows — adequate for kJ tasks at ±10%.
+- Idle 3.8 W package; 2/4/8-core bursts 31.8/24.7/24.0 W at 5 s
+  windows — non-monotonic (boost vs ~25 W sustained PPT cap);
+  protocol requires >=3 trials and windows >= task duration.
+- Battery power_now = 0 on AC: discharge method rejected as primary,
+  optional cross-check on battery only.
+- Core sub-domain reads 0 W idle (below counter resolution) — report
+  package as primary, core as reference.
