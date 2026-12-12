@@ -199,8 +199,9 @@ output-token sums 1066/1051/1051 vs NPU 1022 → 2.8–4.3% (<10% gate)
 
 **CPU median: 73.3 J/task, 697 mJ/tok (IQR across 3 trials).**
 NPU (frozen boundary, demo rerun): 4.99 J/task (a) / 7.61 J/task (b),
-48.9/74.5 mJ/tok. **NPU advantage: 14.7x per task at boundary (a),
-9.6x at boundary (b)** — and ~1.8x faster per task (2.9 s vs 5.2 s).
+48.9/74.5 mJ/tok. **NPU advantage: 9.6x per task at the frozen
+boundary (b) — the primary claim, per the freeze decision — 14.7x
+at the request boundary (a)** — and ~1.8x faster per task (2.9 s vs 5.2 s).
 
 Honest notes: (1) trial 1 is a cold-start outlier (2x wall time) —
 the median is robust to it but a future run should discard trial 1

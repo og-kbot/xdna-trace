@@ -17,8 +17,17 @@ import urllib.request
 
 RAPL_P = pathlib.Path("/sys/class/powercap/intel-rapl:0/energy_uj")
 RAPL_C = pathlib.Path("/sys/class/powercap/intel-rapl:0:0/energy_uj")
-RAPL_RANGE = int(pathlib.Path(
-    "/sys/class/powercap/intel-rapl:0/max_energy_range_uj").read_text())
+# lazy: read at first use, not at import — keeps the module importable
+# (and testable) on hosts without intel-rapl, e.g. CI runners
+_rapl_range_cache = None
+
+
+def rapl_range():
+    global _rapl_range_cache
+    if _rapl_range_cache is None:
+        _rapl_range_cache = int(pathlib.Path(
+            "/sys/class/powercap/intel-rapl:0/max_energy_range_uj").read_text())
+    return _rapl_range_cache
 URL = "http://127.0.0.1:13306/v1/chat/completions"
 N_REQ = 10
 TAIL_S = 120
@@ -33,8 +42,9 @@ def read_counters():
 def delta(a, b):
     """Wrap-aware counter delta."""
     d = b - a
-    if d < 0 or d > RAPL_RANGE // 2:
-        d = (d + RAPL_RANGE) % RAPL_RANGE
+    rng = rapl_range()
+    if d < 0 or d > rng // 2:
+        d = (d + rng) % rng
     return d
 
 
