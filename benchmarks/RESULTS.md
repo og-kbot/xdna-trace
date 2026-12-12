@@ -212,9 +212,20 @@ appearance of these numbers. (3) Greedy decoding is deterministic:
 trials 2/3 produced IDENTICAL token streams; trial 1 differs
 (warmup), consistent with the quant+lazily-initialized graph.
 
-Measurement bugs found and fixed during bring-up (kept in the
-record): RAPL counter wrap on the first bracket after idle (delta >
-max_energy_range_uj/2 must wrap-adjust); sampler restart between
-phases silently dropped request-phase samples (energy appeared
-~0.1 W); first-trial numbers in every earlier attempt are invalid —
-this table is the first valid run.
+Bring-up: FOUR invalid attempts preceded the valid run above
+(enumerated; none recorded as results):
+1. crash — multiprocessing worker + stdin heredoc incompatible;
+2. fixed 120 s idle tail baked into the batch total (~460 J of idle
+   counted as work) and no sample persistence for post-hoc trimming;
+3. RAPL counter wrap unhandled on the first bracket after idle
+   (one trial read 4.65 MJ for a ~3 kJ batch);
+4. sampler restart between phases dropped request-phase samples —
+   reported 0.1 W average during active decode (physically
+   impossible reading = finding, not noise), plus trimming fired
+   mid-batch.
+Valid run = the first with a single continuous per-trial sampler,
+wrap-aware deltas, and trim only after the request phase. A future
+run uses the now-implemented warmup trial 0 (PROTOCOL-COMPARISON.md
+§5); the table above predates that rule and stands as recorded
+(median of 3, cold-start outlier honestly labeled; recompute without
+trial 1 gives 66.9 J/task — the 9.6x headline survives the gap).
