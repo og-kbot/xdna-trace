@@ -1,8 +1,30 @@
 # Changelog
 
-## Unreleased (v0.7.0)
+## Unreleased (v0.8.0)
 
-- (planned) benchmark harness v2 per benchmarks/PROTOCOL.md
+- (planned) CPU-baseline comparison methodology spec
+
+## v0.7.0 (2026-12-12)
+
+- benchmark harness v2: benchmarks/bench_matrix.py (library client —
+  record.main/correlate.main, public helpers only), five-number
+  matrix per PROTOCOL.md with mandatory median ± IQR
+- PROTOCOL.md: five-number spec; energy boundary FROZEN on
+  return-to-baseline by the pre-stated rule (pass-1 data: >= 12.5%
+  in every cell, threshold 5%); batch semantics for the boundary;
+  threshold floor for gated-idle devices; TTFT source = journal
+  telemetry (include_usage)
+- first matrix pass: 18/18 ok — 4B model costs 2.4x the energy/token
+  of the 1B at LOWER decode power (time-at-load, not peak power);
+  TTFT is model-bound, not workload-bound
+- fresh-eyes demo validation (docs-only agent, scenario A "summarize
+  transcripts"): 0xP0, 5xP1 fixed — energy pipeline documented,
+  journal error names the cause, 0-jobs-with-tok/s warning,
+  batch-boundary amendment, threshold floor. Evidence pack produced
+  and re-run against the fixed tool (npu-campaign
+  tasks/demo-fresh-eyes/EVIDENCE-PACK.md): ~5.0 kJ/transcript
+  (request-level) / 7.6 kJ (frozen boundary), CPU term a labeled
+  placeholder
 
 ## v0.6.0 (2026-12-10)
 
