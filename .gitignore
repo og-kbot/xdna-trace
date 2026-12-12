@@ -6,3 +6,4 @@ dist/
 xdna-trace-*.json
 xdna-trace-*.txt
 .pi-sessions/
+benchmarks/runs/

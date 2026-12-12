@@ -1,0 +1,3 @@
+
+[notice] A new release of pip is available: 26.2.2 -> 26.3
+[notice] To update, run: /home/og-kbot/labs/projects/xdna-trace/.venv/bin/python3 -m pip install --upgrade pip

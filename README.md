@@ -18,20 +18,13 @@ layer between the driver's tracepoints and the dev: request↔job
 causality, per-job cost, for evidence that can be used to file upstream. Full
 reasoning in [docs/POSITIONING.md](docs/POSITIONING.md).
 
-| Layer | Question answered | Tool |
-|-------|-------------------|------|
-| Ambient awareness | "Is the NPU busy right now? Who's on it? Hot?" | **nvtop** (counter-based live TUI — supports amdxdna) |
-| Investigation & evidence | "Which request caused this? What did each job cost? Where did the time go?" | **xdna-trace** (this tool) |
-| Continuous telemetry / regression gates | "Did tok/s regress between commits?" | benchmarks + fixtures in this repo (CI-able, headless) |
-
-- **Not a monitor.** No live screen, no temperature/power tiles. Use
-  nvtop for the glance; use xdna-trace for the autopsy.
-- **Not a kernel change.** Userspace-only: reads the amdxdna
-  tracepoints mainline already exposes. Works with the in-tree
-  driver; nothing here requires out-of-tree modules.
-- **Not engine-locked.** The correlation join layer consumes generic
-  request spans; Lemonade is the first adapter. A second runtime
-  adapter is welcome once a second consumer exists.
+Three layers: nvtop for ambient awareness ("is it busy?"), xdna-trace
+for investigation and evidence ("which request caused this, at what
+cost?"), benchmarks + fixtures for regression gates. Not a monitor
+(no live screen, no temperature/fan tiles — power is per-capture
+evidence, not a live view), not a kernel change (userspace-only),
+not engine-locked (generic request spans; Lemonade first adapter).
+Full layer map and non-goals: [docs/POSITIONING.md](docs/POSITIONING.md).
 
 Measured tracing overhead: indistinguishable from zero on real
 workloads — interleaved traced/untraced paired runs (3 rounds, p8k
@@ -294,7 +287,7 @@ attaching raw traces when possible.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e .[dev]
-.venv/bin/pytest          # 112 tests, fully offline
+.venv/bin/pytest          # 144 tests, fully offline
 ```
 
 The test suite runs against a fixture corpus (`tests/fixtures/`) —
@@ -303,9 +296,21 @@ counts — so parser and report behavior are verifiable with no root,
 no `/sys/kernel/tracing`, no `/dev/accel*`, and no NPU. That is also
 what CI runs.
 
-See [docs/POSITIONING.md](docs/POSITIONING.md) for the full
-positioning statement, and [docs/ADAPTERS.md](docs/ADAPTERS.md) for
-the request-span contract a second runtime adapter must satisfy.
+## Further reading
+
+- [docs/POSITIONING.md](docs/POSITIONING.md) — why this tool exists,
+  the layer map, and the non-goals (read this before filing a
+  "why no dashboard?" issue).
+- [docs/ADAPTERS.md](docs/ADAPTERS.md) — the request-span contract a
+  second runtime adapter must satisfy.
+- [benchmarks/PROTOCOL.md](benchmarks/PROTOCOL.md) — the five-number
+  benchmark protocol (TTFT, tok/s, inter-token p50, energy/token,
+  decode power) and its frozen boundary rule.
+- [benchmarks/RESULTS.md](benchmarks/RESULTS.md) — measured results
+  (overhead, sensor spike, pass-1 matrix) with methodology and
+  caveats.
+- [SECURITY.md](SECURITY.md) — trust model, privilege drop, and
+  known limitations. [CHANGELOG.md](CHANGELOG.md) — release history.
 
 ## License
 
