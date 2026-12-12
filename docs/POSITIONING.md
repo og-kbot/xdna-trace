@@ -40,10 +40,12 @@ wanting a live dashboard.
 | Investigation & evidence | "Which request caused this? What did each job cost? Where did the time go?" | **xdna-trace** (this tool) |
 | Continuous telemetry / regression gates | "Did tok/s regress between commits?" | benchmarks + fixtures in this repo (CI-able, headless) |
 
-This tool does not compete in nvtop's lane; v1 explicitly excludes live
-TUI views and power/temperature tiles (telemetry unreliable on 17f0;
-that problem belongs to battery-discharge methodology, not to this
-tracing tool).
+This tool does not compete in nvtop's lane; it explicitly excludes live
+TUI views and temperature/fan tiles. Power and clocks are captured
+only as *evidence* (a sidecar sampled during `record`, integrated
+per request by `correlate`) — never as a live tile. Absolute power
+values on 17f0 are driver-reported and can read 0 mW when gated;
+deltas within a capture are trustworthy, absolutes are not.
 
 ## Why a developer installs this tool
 
@@ -62,8 +64,9 @@ tracing tool).
 ## Explicitly non-goals
 
 - **Not a monitor.** No continuous screen, no temperature/fan/clock
-  tiles. I use nvtop for an overall glance; I use xdna-trace when I need to
-  autopsy.
+  tiles. Power is per-capture evidence (sidecar + per-request
+  integration), not a live view. I use nvtop for an overall glance;
+  I use xdna-trace when I need to autopsy.
 - **Not a kernel change.** It is run in userspace-only: reads amdxdna tracepoints
   that mainline already exposes. Works on the in-tree driver; nothing
   in this tool requires out-of-tree modules.

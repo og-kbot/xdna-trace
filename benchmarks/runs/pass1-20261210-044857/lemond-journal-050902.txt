@@ -1,3 +1,0 @@
-Dec 10 05:07:52 arch lemond[2775]: 2026-12-10 05:07:52.688 [Info] (Server) POST /api/v1/chat/completions - Streaming
-Dec 10 05:08:02 arch lemond[2775]: 2026-12-10 05:08:02.077 [Info] (Server) Streaming completed - 200 OK
-Dec 10 05:08:02 arch lemond[2775]: 2026-12-10 05:08:02.077 [Info] (Telemetry) Inference completed: model=qwen3-it:4b, tokens=147 (in=19, out=128), ttft=1.002s, tps=15.38
