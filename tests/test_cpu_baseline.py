@@ -15,6 +15,9 @@ _spec = importlib.util.spec_from_file_location(
 cb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cb)
 
+# pin the wrap range so tests are deterministic and host-independent
+cb._rapl_range_cache = 65532610987
+
 
 class TestDelta:
     def test_monotonic(self):
