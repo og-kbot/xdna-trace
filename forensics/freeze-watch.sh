@@ -69,6 +69,13 @@ snapshot_system() {
     free -h > "$dst/free.txt" 2>/dev/null
     swapon --show > "$dst/swapon.txt" 2>/dev/null
     zramctl > "$dst/zramctl.txt" 2>/dev/null
+    # Input-path forensics: i8042 IRQ counters (irq 1 = kbd, 12 = aux/trackpad).
+    # If these stop incrementing across successive snapshots, the PS/2
+    # controller is provably wedged while USB input stays alive.
+    grep -E 'i8042|serio' /proc/interrupts > "$dst/interrupts-i8042.txt" 2>/dev/null
+    cp /proc/interrupts "$dst/interrupts-full.txt" 2>/dev/null
+    ls -la /dev/input/by-path/ > "$dst/dev-input.txt" 2>/dev/null
+    command -v libinput >/dev/null && libinput list-devices > "$dst/libinput-devices.txt" 2>&1
     # NPU device state at freeze time
     for f in fw_version power/runtime_status; do
         printf '%s: ' "$f" >> "$dst/amdxdna-sysfs.txt"
