@@ -49,26 +49,38 @@ not be pursued.
    after). Both boundaries reported; the freeze rule structure
    (>=5% difference decides) applies symmetrically.
 3. **Runtime**: llama.cpp (CPU, -ngl 0) serving the same model
-   family as FLM (gemma3:1b). Quantization: the GGUF quant FLM's
-   checkpoint is closest to (recorded, labeled); exact-quant parity
-   is NOT claimed — this is stated as an assumption with a
-   qualitative fidelity note, not hidden.
+   family as FLM (gemma3:1b). Quantization PINNED: **Q4_K_M**; every
+   run records the GGUF filename + hash, llama.cpp version, and the
+   exact flags (`-t` thread count, `--parallel`). Pinning does not
+   claim parity — it makes the non-parity REPRODUCIBLE. (Unpinned
+   thread count alone swings package energy 2-3x; PR12 review.)
 4. **Equivalence check (pass criteria, not footnote)**: same input
    corpus (benchmarks/demo-data/), same max_tokens, and BOTH sides'
-   output token counts reported. If outputs differ by >20% in token
-   count, energy-per-task is not comparable — the run is reported as
-   non-comparable rather than averaged. (Templates/greedy sampling
-   to minimize divergence; divergence still expected from quant
-   differences — that is why the check exists.)
+   output token counts reported. If outputs differ by **>10%** in
+   token count, energy-per-task is NOT comparable — the run is
+   reported as non-comparable rather than averaged. (The 20%
+   tolerance spent the entire ±10% precision budget before
+   measurement noise; PR12 review.) BOTH figures are reported:
+   energy-per-task (fleet-formula input) and energy-per-token
+   (survives small output divergence). Greedy sampling to minimize
+   divergence; divergence from quant differences is expected — that
+   is why the check exists.
 5. **Trials**: >=3 per side, median ± IQR, same hygiene rules as the
    matrix (no cherry-picking, failures recorded).
-6. **Honest-negative outcome is valid**: if the CPU counter proves
+6. **Background-load control (named, PR12 review)**: RAPL
+   package-0 measures EVERYTHING on the package; the NPU side is one
+   driver plane. Every trial therefore requires: no other user load
+   during the run, AC power, same boot session, and a baseline
+   window taken IMMEDIATELY before each trial — so the "your CPU
+   number included a browser update" objection is pre-answered.
+   (Renumbering: honest-negative becomes 7, framing 8.)
+7. **Honest-negative outcome is valid**: if the CPU counter proves
    untrustworthy for task-scale integration (counter wraps, noise
    beyond ±10% after the protocol's averaging), the deliverable is
    "E_cpu_per_task: not measurable on this host at ±10%; reason:"
    and the evidence pack keeps its labeled placeholder. This is a
    first-class outcome of this protocol, not a failure of it.
-7. **Framing in the pack**: every comparison figure carries
+8. **Framing in the pack**: every comparison figure carries
    "NPU plane = amdxdna driver (excludes CPU/SoC orchestration);
    CPU plane = RAPL package-0 (includes it)" — asymmetric planes,
    asymmetric framing, stated on every appearance.
