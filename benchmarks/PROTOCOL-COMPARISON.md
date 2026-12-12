@@ -65,8 +65,16 @@ not be pursued.
    (survives small output divergence). Greedy sampling to minimize
    divergence; divergence from quant differences is expected — that
    is why the check exists.
-5. **Trials**: >=3 per side, median ± IQR, same hygiene rules as the
-   matrix (no cherry-picking, failures recorded).
+5. **Trials**: 1 warmup trial + >=3 measured trials, median ± IQR,
+   same hygiene rules as the matrix (no cherry-picking, failures
+   recorded). The warmup trial (trial 0) is run and discarded BEFORE
+   measurement begins, always — cold-start effects (first-touch page
+  -ins, lazy graph init) are a known physical phenomenon, not a data
+   point (PR14 review). NO measured trial may be discarded after
+   seeing its data, for any reason — outlier rejection is post-hoc
+   and prohibited. (The 2026-12-12 first run predates this rule and
+   stands as recorded: median of 3, cold-start outlier honestly
+   labeled.)
 6. **Background-load control (named, PR12 review)**: RAPL
    package-0 measures EVERYTHING on the package; the NPU side is one
    driver plane. Every trial therefore requires: no other user load
