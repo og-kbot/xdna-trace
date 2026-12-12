@@ -12,11 +12,15 @@ the future `xdna-trace bench` (if ever promoted) must transcribe.
 
 ## The five numbers (per cell, per model)
 
-1. **Prefill latency (TTFT)** — ms, from the FLM response's
-   `prefill_duration_ttft` field
-2. **Decode throughput** — tok/s, `completion_tokens / decode wall`
-   (server's `decoding_speed_tps` recorded alongside for cross-check;
-   discrepancies are reported, not averaged away)
+1. **Prefill latency (TTFT)** — ms, from lemond's journal line
+   `(Telemetry) Inference completed: ... ttft=<s>` (emitted ONLY when
+   the request payload sets `"stream_options": {"include_usage":
+   true}`; streaming requests, see README's record example)
+2. **Decode throughput** — tok/s, server `tps=` from the same
+   telemetry line; trace-side tok/s (completion_tokens ÷ decode-span
+   wall from correlate) recorded alongside. The two disagree BY
+   DESIGN (server counts prefill+decode wall; the trace span is
+   decode-only) — both are reported, never averaged
 3. **Inter-token latency p50** — ms, from correlate's per-request
    job-bar nearest-rank p50
 4. **Energy per token (derived)** — mJ/tok, request-level
@@ -55,11 +59,26 @@ dimension is NOT in this matrix — it belongs to the busy% gate (D8).
   boundary definitions are computed and BOTH are reported:
   (a) last-token boundary: ∫power over [request_start, request_end]
   (b) return-to-baseline: ∫power over [request_start, t_baseline]
-      where t_baseline = first sample ≤ idle-median + 10% for ≥5 s.
-  The difference (a vs b) IS the decay-tail datum. After the first
-  full matrix pass, the headline boundary is frozen here by amendment,
-  with the data attached. Until then no headline energy number is
-  quoted without naming its boundary.
+      where t_baseline = first sample ≤ threshold for ≥5 s (20
+      samples at the 250 ms grid), threshold = max(idle_median*1.1,
+      idle_median + noise_floor), noise_floor = baseline IQR width
+      floored at 20 mW — defends against gated devices: QUERY_SENSORS
+      idle can read 0 mW on 17f0 (fresh-eyes F6), where idle*1.1
+      degenerates.
+  The difference (a vs b) IS the decay-tail datum.
+  **FROZEN (2026-12-10, matrix pass 1, applying the pre-stated
+  rule): headline boundary = (b) return-to-baseline.** Per-cell
+  medians of (b)-(a): gemma3 +12.5/+64.1/+137.4%, qwen3
+  +25.1/+26.9/+44.3% — >=5% in every cell (threshold 5%). Both
+  numbers stay in RESULTS.md permanently; every headline energy
+  figure names its boundary.
+  **Batch semantics of (b)** (amended 2026-12-12, fresh-eyes F5):
+  for a sequential batch, per-request tails run into the next
+  request, so (b) is defined PER BATCH: one baseline -> end-of-batch
+  tail window, energy divided by N requests. Single-request captures
+  (or gaps >= the measured decay time) are the alternative when
+  per-request tails are required. Fresh-eyes F5: gemma3 end-of-batch
+  tail = +61% over request-level on the demo workload.
 
   **Freeze rule (pre-stated, before pass 1 runs):** compare the
   per-cell MEDIANS of (b)−(a) against (a). If (b)−(a) is <5% of (a)

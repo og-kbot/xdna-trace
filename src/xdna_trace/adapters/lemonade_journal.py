@@ -66,7 +66,11 @@ def parse_journal(text):
             if pending is not None:
                 raise ValueError(
                     "journal: start without a completion between requests "
-                    f"('{pending[2]}')"
+                    f"('{pending[2]}') — a request in the journal has no "
+                    "completion (broken session, e.g. a client "
+                    "disconnect). Narrow the --journal slice to start "
+                    "after the last completed request before your "
+                    "capture."
                 )
             pending = (
                 _wall_ns(m.group("date"), m.group("time")),

@@ -92,6 +92,16 @@ waits `--duration` seconds), and writes `PREFIX.dat` (raw) plus
 `PREFIX.json` (Chrome Trace, opens in ui.perfetto.dev). Default
 `PREFIX` is `./xdna-trace-<timestamp>`.
 
+**Energy (v0.6+):** `record` also samples NPU power and clocks every
+250 ms via the driver's sensor ioctl, writing `PREFIX.power.jsonl`.
+`correlate` discovers that sidecar automatically and integrates power
+over each request span: mJ per request and energy-per-token appear in
+the output when the sidecar is present; absence is a note, not a
+failure. Energy figures use the **return-to-baseline boundary**
+frozen in benchmarks/PROTOCOL.md (the decay tail after decode is real
+energy — see PROTOCOL for the boundary rule and its data). Power
+figures are single-host, driver-reported, not metrology-validated.
+
 ```bash
 # capture 10 seconds of whatever the NPU is doing
 sudo xdna-trace record --duration 10
