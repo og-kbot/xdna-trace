@@ -28,7 +28,7 @@ class TestDelta:
 
     def test_wrap_small_negative(self):
         # counter wrapped between reads: 1000 -> -5000 (mod range)
-        rng = cb.RAPL_RANGE
+        rng = cb.rapl_range()
         a = 1_000
         b = -5_000 % rng  # what the register would read after wrap
         d = cb.delta(a, b)
@@ -38,14 +38,14 @@ class TestDelta:
     def test_wrap_jump_larger_than_half_range_is_treated_as_wrap(self):
         # a suspiciously huge positive delta (stale read then jump) is
         # interpreted as wrap, not as real energy
-        rng = cb.RAPL_RANGE
+        rng = cb.rapl_range()
         d = cb.delta(0, rng - 100)
         assert d == (rng - 100 + rng) % rng or d == rng - 100
 
     def test_window_energy_sums_wrapping_sequence(self):
         # simulated sequence crossing the wrap boundary; energy must
         # equal the true accrued energy, not garbage
-        rng = cb.RAPL_RANGE
+        rng = cb.rapl_range()
         true_J = 300.0
         step_uj = int(true_J * 1e6 / 4)  # 4 samples to accrue 300 J
         start = rng - step_uj * 2        # wraps between samples 2 and 3
