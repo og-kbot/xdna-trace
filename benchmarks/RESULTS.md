@@ -229,3 +229,26 @@ run uses the now-implemented warmup trial 0 (PROTOCOL-COMPARISON.md
 §5); the table above predates that rule and stands as recorded
 (median of 3, cold-start outlier honestly labeled; recompute without
 trial 1 gives 66.9 J/task — the 9.6x headline survives the gap).
+
+## CPU baseline — protocol-compliant rerun (2026-12-12, post-warmup-rule)
+
+Warmup trial 0 run and discarded before measurement (PROTOCOL-
+COMPARISON.md §5, implemented). Same pinned setup as the first run.
+
+| trial | batch energy | J/task | mJ/tok | wall/task |
+|---|---|---|---|---|
+| 1 | 737.6 J | 73.8 | 692 | 5.0 s |
+| 2 | 608.0 J | 60.8 | 578 | 4.8 s |
+| 3 | 610.7 J | 61.1 | 581 | 4.8 s |
+
+Warmup verdict: it worked — no cold-start outlier (first run's
+trial 1 was 2x wall time; here trial 1 sits in-family). Identical
+greedy token streams across trials 2-3, as expected.
+
+**CITABLE HEADLINE (supersedes the grandfathered numbers): CPU
+median 61.1 J/task, 581 mJ/tok -> NPU advantage 8.0x per task at
+the frozen boundary (b), 12.2x at the request boundary (a), ~1.7x
+faster per task.** The earlier 9.6x/14.7x figures included a
+cold-start outlier in the median and are superseded, not hidden —
+both tables stay in this file permanently, per the freeze rule's
+"both numbers stay recorded" discipline.
