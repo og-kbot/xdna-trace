@@ -180,3 +180,40 @@ fleet formula's per-task energy needs no batch correction.
   optional cross-check on battery only.
 - Core sub-domain reads 0 W idle (below counter resolution) — report
   package as primary, core as reference.
+
+## CPU baseline vs NPU — first measured comparison (2026-12-12, PROTOCOL-COMPARISON.md)
+
+Setup per the approved protocol: llama.cpp 1.1.1-1 (build 1579b02545,
+CPU-only build — no GPU devices present), gemma-3-1b-it-Q4_K_M.gguf
+(sha256 8ccc5cd1...135), -t 16 --parallel 1 -c 8192 --temp 0.0,
+same 10 demo transcripts, 3 trials, package-0 RAPL bracketing,
+continuous sampling (see bugs note below). Equivalence gate: batch
+output-token sums 1066/1051/1051 vs NPU 1022 → 2.8–4.3% (<10% gate)
+→ COMPARABLE.
+
+| trial | batch energy | J/task | mJ/tok | wall/task | note |
+|---|---|---|---|---|---|
+| 1 | 2189 J | 218.9 | 2054 | 9.9 s | cold-start outlier |
+| 2 | 733 J | 73.3 | 697 | 5.2 s | |
+| 3 | 606 J | 60.6 | 577 | 4.8 s | |
+
+**CPU median: 73.3 J/task, 697 mJ/tok (IQR across 3 trials).**
+NPU (frozen boundary, demo rerun): 4.99 J/task (a) / 7.61 J/task (b),
+48.9/74.5 mJ/tok. **NPU advantage: 14.7x per task at boundary (a),
+9.6x at boundary (b)** — and ~1.8x faster per task (2.9 s vs 5.2 s).
+
+Honest notes: (1) trial 1 is a cold-start outlier (2x wall time) —
+the median is robust to it but a future run should discard trial 1
+explicitly (warmup trial). (2) Planes are asymmetric per the
+protocol: CPU = RAPL package-0 (includes SoC/RAM), NPU = amdxdna
+driver power (excludes CPU orchestration) — stated on every
+appearance of these numbers. (3) Greedy decoding is deterministic:
+trials 2/3 produced IDENTICAL token streams; trial 1 differs
+(warmup), consistent with the quant+lazily-initialized graph.
+
+Measurement bugs found and fixed during bring-up (kept in the
+record): RAPL counter wrap on the first bracket after idle (delta >
+max_energy_range_uj/2 must wrap-adjust); sampler restart between
+phases silently dropped request-phase samples (energy appeared
+~0.1 W); first-trial numbers in every earlier attempt are invalid —
+this table is the first valid run.
