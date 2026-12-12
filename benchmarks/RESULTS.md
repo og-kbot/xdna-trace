@@ -143,3 +143,25 @@ ambient 25C; IQRs over n=3. Tail characterization (decay curve
 shape) recorded in the pass dir sidecars; harness v3 could fit
 tau but the constant-tail finding above answers the methodology
 question.
+
+## busy% gate — honest negative (2026-12-12, pre-registered in PROTOCOL.md)
+
+Criteria (fresh-eyes D3, stated before running): (i) peak column
+utilization > 0% for >=2 consecutive samples, (ii) monotonic with
+batch size {1, 4, 8}. Script: benchmarks/busy_gate.py; concurrent
+streaming requests verified real (127-127 content chunks each, all
+[DONE]-terminated).
+
+**Verdict: FAIL — busy% stays OUT of the overlay.**
+
+- Column utilization: 0.0% peak at every batch size, while the same
+  samples show power tracking load (1629 -> 1866 -> 1878 mW median).
+  The column-utilization field is unpopulated on 17f0 for this
+  workload; it is not a sampling artifact (power moved in the same
+  reads).
+
+Incidental finding (unplanned but checkable): batch concurrency
+buys NOTHING on this stack — wall time scales linearly with batch
+(3.8 s -> 16.0 s -> 32.3 s for 1x/4x/8x). flm-server serializes
+requests; fleet math must not claim batch-throughput gains, and the
+fleet formula's per-task energy needs no batch correction.
