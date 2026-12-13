@@ -175,13 +175,17 @@ one trial against a median). Output: `benchmarks/runs/embed-<date>/`
 around the recorded median) is a task-level allowance, not a
 protocol number.
 
-**CPU frequency/scaling state**: record it alongside energy —
-`grep MHz /proc/cpuinfo | head -4` at trial start (and the scaling
-governor via `cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`).
-Package energy depends on boost state; a repro that lands far off
-the recorded median with matching wall time is likely a
-frequency-state difference, and one captured line turns that
-mystery into a characterized effect.
+**CPU frequency/thermal state (harness-native, WO-2)**: no manual
+capture is needed. Each trial now records a `state` object in the
+run JSON (trial start + end): per-CPU MHz from /proc/cpuinfo, the
+k10temp Tctl reading, and the cpu0 scaling governor. The samples are
+taken by the existing sampler thread's tick — no new threads, no
+capture script. On hosts without k10temp the Tctl field is `null`
+(recorded degradation, not a failure). The convention stands: state
+data ships with every run, because package energy depends on boost
+and thermal state — a repro that lands far off the recorded median
+with matching wall time can be checked against the shipped `state`
+record and turned from a mystery into a characterized effect.
 
 ## Honesty rules this guide inherits
 

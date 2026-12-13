@@ -1,0 +1,6 @@
+processor	: 0
+cpu MHz		: 3537.186
+processor	: 1
+cpu MHz		: 2458.398
+processor	: 2
+cpu MHz		: 3525.200

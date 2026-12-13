@@ -21,6 +21,67 @@ RAPL_C = pathlib.Path("/sys/class/powercap/intel-rapl:0:0/energy_uj")
 # (and testable) on hosts without intel-rapl, e.g. CI runners
 _rapl_range_cache = None
 
+# machine-state snapshot sources; module attrs so tests can point them
+# at fixture files (no real sysfs reads at import or test time)
+CPUINFO_PATH = pathlib.Path("/proc/cpuinfo")
+HWMON_ROOT = pathlib.Path("/sys/class/hwmon")
+GOVERNOR_PATH = pathlib.Path(
+    "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+
+
+def read_mhz(cpuinfo_path=None):
+    """Per-CPU 'cpu MHz' values from /proc/cpuinfo (or a fixture
+    path for tests)."""
+    p = pathlib.Path(cpuinfo_path or CPUINFO_PATH)
+    out = []
+    try:
+        lines = p.read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if line.startswith("cpu MHz"):
+            try:
+                out.append(float(line.split(":", 1)[1]))
+            except ValueError:
+                pass
+    return out
+
+
+def find_k10temp(hwmon_root=None):
+    """Path to k10temp/temp1_input, or None if absent (offline-safe,
+    pure path probing)."""
+    root = pathlib.Path(hwmon_root or HWMON_ROOT)
+    try:
+        entries = sorted(root.glob("hwmon*"))
+    except OSError:
+        return None
+    for h in entries:
+        try:
+            if (h / "name").read_text().strip() == "k10temp":
+                return h / "temp1_input"
+        except OSError:
+            continue
+    return None
+
+
+def capture_state(cpuinfo_path=None, hwmon_root=None):
+    """Machine-state snapshot: per-CPU MHz, k10temp Tctl (deg C),
+    cpu0 scaling governor. Missing pieces degrade to None fields,
+    not failures."""
+    tctl_path = find_k10temp(hwmon_root)
+    tctl = None
+    if tctl_path is not None:
+        try:
+            tctl = int(tctl_path.read_text()) / 1000.0
+        except (OSError, ValueError):
+            tctl = None
+    try:
+        governor = GOVERNOR_PATH.read_text().strip()
+    except OSError:
+        governor = None
+    return {"cpu_mhz": read_mhz(cpuinfo_path), "tctl_c": tctl,
+            "governor": governor}
+
 
 def rapl_range():
     global _rapl_range_cache
@@ -132,6 +193,8 @@ def main():
     assert len(payloads) == N_REQ, f"expected {N_REQ} payloads"
 
     results = []
+    # per-trial machine-state record (trial start + end), filled by
+    # the EXISTING sampler thread — no new threads
     # warmup trial 0: run + discarded BEFORE measurement, always
     # (PROTOCOL-COMPARISON.md §5; cold-start is physics, not a datapoint)
     for k, pl in enumerate(payloads, 1):
@@ -140,12 +203,15 @@ def main():
     print("warmup trial 0 complete (discarded)")
     for trial in range(1, args.trials + 1):
         samples, stop = [], threading.Event()
+        state = {}
 
         def sampler():
+            state["start"] = capture_state()
             while not stop.is_set():
                 p, c = read_counters()
                 samples.append((time.monotonic(), p, c))
                 stop.wait(0.25)
+            state["end"] = capture_state()
 
         th = threading.Thread(target=sampler, daemon=True)
         th.start()
@@ -166,18 +232,26 @@ def main():
         metrics = trim_and_energy(samples, t_start, t_req_end, idle_w)
         metrics.update({"trial": trial, "tokens": tokens,
                         "t_req_end_s": round(t_req_end, 1),
-                        "tok_ok": all(t is not None for t in tokens)})
+                        "tok_ok": all(t is not None for t in tokens),
+                        "state": state})
         results.append(metrics)
         with open(sdir / f"samples-t{trial}.jsonl", "w") as fh:
             for t, p, c in samples:
                 fh.write(json.dumps({
                     "t_rel": round(t - t_start, 3), "t_abs": t,
                     "pkg_uj": p, "core_uj": c}) + "\n")
-        state = f"tail cut at {metrics['t_cut_s']:.1f} s" \
-            if metrics["capped"] else "NO CUT (uncapped)"
+        st0, st1 = state.get("start", {}), state.get("end", {})
+        state_s = (f"tail cut at {metrics['t_cut_s']:.1f} s"
+                   if metrics["capped"] else "NO CUT (uncapped)")
+        m0 = st0.get("cpu_mhz") or [None]
+        m1 = st1.get("cpu_mhz") or [None]
         print(f"trial {trial}: pkg {metrics['pkg_mJ']/1e3:.1f} J "
               f"({metrics['avg_pkg_W']:.1f} W avg, req phase "
-              f"{t_req_end:.1f} s, {state}), tokens {tokens}")
+              f"{t_req_end:.1f} s, {state_s}), "
+              f"tokens {tokens}, "
+              f"MHz {m0[0] or 0:.0f}/{m1[0] or 0:.0f} (cpu0 start/end), "
+              f"Tctl {st0.get('tctl_c')}->{st1.get('tctl_c')} C, "
+              f"gov {st0.get('governor')}")
 
     ok = [r for r in results if r["tok_ok"] and r["capped"]]
     out = {"threads": args.threads, "results": results,

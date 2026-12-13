@@ -173,12 +173,15 @@ def npu_trial(url, model_api, groups):
 
 def rapl_trial(url, model_api, groups):
     samples, stop = [], threading.Event()
+    state = {}                      # per-trial machine-state record
 
     def sampler():
+        state["start"] = cb.capture_state()
         while not stop.is_set():
             p, c = cb.read_counters()
             samples.append((time.monotonic(), p, c))
             stop.wait(0.25)
+        state["end"] = cb.capture_state()
 
     th = threading.Thread(target=sampler, daemon=True)
     th.start()
@@ -194,7 +197,8 @@ def rapl_trial(url, model_api, groups):
     metrics = cb.trim_and_energy(samples, t_start, t_req_end, idle_w)
     metrics.update({"dims": dims, "wall_s": round(wall, 3),
                     "t_req_end_s": round(t_req_end, 1),
-                    "plane_mJ": metrics.pop("pkg_mJ")})
+                    "plane_mJ": metrics.pop("pkg_mJ"),
+                    "state": state})
     return metrics
 
 

@@ -89,12 +89,15 @@ def main():
     for trial in range(1, args.trials + 1):
         import threading
         samples, stop = [], threading.Event()
+        state = {}                      # per-trial machine-state record
 
         def sampler():
+            state["start"] = cb.capture_state()
             while not stop.is_set():
                 p, c = cb.read_counters()
                 samples.append((cb.time.monotonic(), p, c))
                 stop.wait(0.25)
+            state["end"] = cb.capture_state()
 
         th = threading.Thread(target=sampler, daemon=True)
         th.start()
@@ -114,7 +117,8 @@ def main():
         metrics = cb.trim_and_energy(samples, t_start, t_req_end, idle_w)
         metrics.update({"trial": trial, "tokens": tokens,
                         "t_req_end_s": round(t_req_end, 1),
-                        "tok_ok": all(t is not None for t in tokens)})
+                        "tok_ok": all(t is not None for t in tokens),
+                        "state": state})
         results.append(metrics)
         with open(sdir / f"samples-t{trial}.jsonl", "w") as fh:
             for t, p, c in samples:
