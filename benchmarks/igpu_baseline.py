@@ -40,11 +40,6 @@ MODEL_SHA256 = ("8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412ee"
                 "a643eb20eb75a135")
 FLAGS = "--parallel 1 -c 8192 --temp 0.0 -ngl 99"
 
-# CPU reference from RESULTS.md 2026-12-14 run (smoke gate anchor)
-CPU_REF_WALL_PER_TASK_S = 4.8
-CPU_REF_TOK = 217
-
-
 def parse_vulkaninfo(text):
     """Extract (deviceName, driverName, driverInfo) from
     `vulkaninfo --summary` output. Returns (device, driver) tuple of
