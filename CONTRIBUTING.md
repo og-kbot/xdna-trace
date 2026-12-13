@@ -5,7 +5,7 @@ Short version, because this codebase has opinions:
 ## Setup
 
     python -m venv .venv && .venv/bin/pip install -e .[dev]
-    .venv/bin/pytest          # 99 tests, fully offline — no NPU required
+    .venv/bin/pytest          # 173 tests collected, fully offline — no NPU required
 
 Tests run against a checked-in fixture corpus (see
 `tests/fixtures/FIXTURE-NOTES.md`). If you are touching parser or

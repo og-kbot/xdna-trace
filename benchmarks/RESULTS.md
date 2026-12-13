@@ -172,7 +172,7 @@ fleet formula's per-task energy needs no batch correction.
   energy_uj at /sys/class/powercap/intel-rapl:0 (the gate-1(c) spike
   used only the core sub-domain; package coverage discovered here).
   Granularity 0.134 J/update at ~20 Hz; floor ~2.7 W avg over 5 s
-  windows — adequate for kJ tasks at ±10%.
+  windows — adequate for kJ-scale task totals at ±10%.
 - Idle 3.8 W package; 2/4/8-core bursts 31.8/24.7/24.0 W at 5 s
   windows — non-monotonic (boost vs ~25 W sustained PPT cap);
   protocol requires >=3 trials and windows >= task duration.
@@ -314,8 +314,9 @@ across backends as pre-registered; delta reported above.
 iGPU is only ~5% faster per task than the CPU cores (4.54 s vs 4.76 s)
 and costs ~56% MORE package energy (95.3 vs 61.1 J/task median, 892 vs
 581 mJ/tok). Routing this workload to the iGPU buys almost no wall
-time and a package-energy penalty; the NPU column (4.99 J/task at the
-frozen boundary, amdxdna plane — asymmetric) remains the only offload
+time and a package-energy penalty; the NPU column (4.99 J/task
+request-level (a); 7.61 J/task at the frozen boundary (b); amdxdna
+plane — asymmetric) remains the only offload
 that actually saves energy on this host.** Vulkan IS viable on this
 stack (no fallback, equivalence gate passed) — it just does not win
 the efficiency comparison at ±10% precision.
@@ -323,10 +324,10 @@ the efficiency comparison at ±10% precision.
 ## Embeddings column (WO-3, 2026-12-13) — PROTOCOL-COMPARISON.md Amendment v0.9.1
 
 > **WO-2 erratum (2026-12-13):** the CPU cell below was later
-> reproduced at −23% (fresh-eyes, 26.0 kJ/10 docs) and a
+> reproduced at −23% (fresh-eyes, 26.0 J/doc) and a
 > pre-registered governor-pinned contrast (Amendment v0.10.0) did
 > NOT support the frequency-state attribution (1.6% median delta
-> < 10% threshold). The recorded 33.6 kJ median stands per the
+> < 10% threshold). The recorded 33.6 J/doc median stands per the
 > freeze discipline; attribution remains OPEN — see the ledger
 > below for the full erratum.
 
@@ -464,7 +465,7 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
 - Summarization: ~(61.1 − 7.6) J × 100 tasks/day ≈ **5.4 kJ/day/seat**
   (frozen boundary, per the fleet formula in the campaign evidence
   pack).
-- Embeddings per 1k docs: CPU **33.6 kJ**; iGPU 12.7 kJ; NPU ~0.6 kJ
+- Embeddings per 1k docs: CPU **33.6 kJ**; iGPU 12.7 kJ; NPU ~0.65 kJ
   IF the equivalence caveat is accepted — direction-credible,
   magnitude-incommensurable (FLM quant undisclosed); say exactly
   that, do not put the NPU figure in a fleet formula.
@@ -478,8 +479,8 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
   Identical
   greedy token streams across reproductions.
 - **WO-3 embeddings CPU cell: reproduced at −23% — PASS-window FAIL,
-  recorded as such.** Fresh-eyes rerun: median 26.0 kJ/10 docs
-  (26073/25997/25682 mJ/doc — tight IQR) vs the recorded 33.6 kJ
+  recorded as such.** Fresh-eyes rerun: median 26.0 J/doc
+  (26073/25997/25682 mJ/doc — tight IQR) vs the recorded 33.6 J/doc
   (−22.7%), wall 7.5 s vs ~9.1 s (~18% faster), dims PASS. Not
   contamination: timestamps separate the sessions cleanly. This is a
   systematic cross-session machine-state difference; attribution open
@@ -492,8 +493,8 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
   pre-registered governor-pinned contrast ran on the same session
   discipline (3 measured trials per condition, warmup discarded,
   per-trial `state` records shipped by the harness). Result:
-  as-found (powersave) median 25.4 kJ/10 docs (25089/27650/25351
-  mJ/doc), governor-pinned (performance) median 25.7 kJ/10 docs
+  as-found (powersave) median 25.4 J/doc (25089/27650/25351
+  mJ/doc), governor-pinned (performance) median 25.7 J/doc
   (25672/26735/25749 mJ/doc) — a 1.6% median delta (< the pre-stated
   10% threshold), wall identical (7.4–7.5 s/doc phase). Per the
   committed outcome→conclusion map: **the governor-state hypothesis
@@ -501,8 +502,8 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
   ruled out as sole cause and thermal/other machine state remaining
   the named untested candidates. Both numbers stay recorded; the
   matrix keeps the original recorded medians. Note: the as-found
-  condition of this run also landed at ~25 kJ, matching the
-  fresh-eyes session (26.0 kJ) rather than the original 33.6 kJ —
+  condition of this run also landed at ~25 J/doc, matching the
+  fresh-eyes session (26.0 J/doc) rather than the original 33.6 J/doc —
   the cross-session state difference is real and persists today, it
   is just not the governor. Raw artifacts:
   `benchmarks/runs/state-contrast-20261213/` (gitignored).

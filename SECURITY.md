@@ -16,8 +16,6 @@ test against machines you do not own. Include a reproduction.
 
 ## Known design trade-offs (not vulnerabilities, but read before use)
 
-## Known design trade-offs (not vulnerabilities, but read before use)
-
 - `record` runs your workload command with privileges dropped to the
   sudo-invoking user (supplementary groups reset, environment
   scrubbed). The tracer itself is root.

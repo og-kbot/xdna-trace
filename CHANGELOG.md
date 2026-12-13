@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased (v0.10.0)
+
+- docs/ROUTING.md: standalone measured workload-routing table
+  (numbers verbatim from RESULTS.md, drift-guard stamp, ledger with
+  both repro outcomes) — v0.10 WO-1, fresh-eyes closed after
+  finding + fixing a squash-invalidated stamp hash
+- harness: per-trial machine-state capture (governor, per-CPU MHz,
+  k10temp Tctl) in cpu/igpu/embed baselines, 12 offline tests —
+  v0.10 WO-2 part A
+- pre-registered governor-pinned contrast (Amendment v0.10.0):
+  1.6% median delta < 10% threshold — governor hypothesis
+  UNSUPPORTED, WO-3 embeddings attribution stays OPEN; both
+  numbers recorded (erratum in RESULTS.md)
+
+## Unreleased (v0.9.1)
+
+- embeddings column (Amendment v0.9.1): CPU 33.6 J/doc; iGPU 12.7
+  J/doc, ~3x docs/s (prefill-bound work is where the iGPU pays);
+  NPU 0.655 J/doc with cross-quant equivalence gate FAIL recorded
+  (cosine 0.9746 < 0.99, magnitude incommensurable); FLM batch
+  serialization confirmed (+34% docs/s batch-1 -> 8)
+- iGPU summarization column (WO-1, PR #21): honest negative — 95.3
+  J/task, ~5% faster than CPU, ~56% more package energy on the
+  shared plane
+- results matrix + reproducibility ledger (PR #26); ledger window
+  wording fix (PR #27)
+
 ## Unreleased (v0.8.1)
 
 - protocol-compliant CPU comparison rerun (warmup trial 0
