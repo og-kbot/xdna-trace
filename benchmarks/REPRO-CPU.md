@@ -163,9 +163,16 @@ Model files (absolute, reference host):
 ## Reproducing the embeddings column
 
     ~/labs/projects/xdna-trace/benchmarks/embed-servers.sh cpu   # starts the pinned CPU embeddings server
-    .venv/bin/python benchmarks/embed_baseline.py --backend cpu --trials 3
+    .venv/bin/python benchmarks/embed_baseline.py --backend cpu \
+        --trials 3 --run-dir benchmarks/runs/embed-repro-<date>
 
-`embed_baseline.py` flags: `--backend {npu,cpu,igpu}`,
+`embed_baseline.py` flags: `--run-dir` (REQUIRED — output dir,
+gitignored, convention `embed-<date>` or `state-<desc>-<date>`),
+`--backend {npu,cpu,igpu}`,
+The state-capture implementation lives in `cpu_baseline.py`
+(`capture_state`); all three baselines import it. Pin check:
+`llama-server --version` must read `1.1.1-dev build 12977,
+commit 1579b02545` (see PROTOCOL-COMPARISON.md pins).
 `--batches {1,4,8}`, `--trials N` (1 warmup + N measured per
 cell; `--trials 1` is supported for spot reproductions but the
 protocol's reported numbers are always median over >=3 measured
