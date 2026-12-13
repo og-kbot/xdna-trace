@@ -61,3 +61,52 @@ class TestDelta:
         seq = [(-1, 0, 0), (0, 0, 0), (0.5, 500_000, 0), (2.0, 10_000_000, 0)]
         mJ, _ = cb.window_energy(seq, 0, 1.0)
         assert mJ == pytest.approx(500.0)  # only the in-window delta
+
+
+class TestTrimAndEnergy:
+    """Guard for the extracted trim_and_energy/baseline_idle_w helpers
+    now shared by cpu_baseline.py and igpu_baseline.py."""
+
+    def _series(self, ws, idle=5.0, dt=1.0):
+        # build (t, pkg_uj, core_uj) samples from a W series
+        out = []
+        acc = 0
+        for t, w in enumerate(ws):
+            acc += w * dt
+            out.append((t * dt, int(acc * 1e6), 0))
+        return out
+
+    def test_trim_only_after_request_phase(self):
+        # power drops right after requests end; trim must wait for
+        # t_req_end + 2 before even considering a cut
+        t_req = 10.0
+        ws = [50.0] * 10 + [0.5] * 60
+        samples = self._series(ws)
+        m = cb.trim_and_energy(samples, 0.0, t_req, idle_w=0.3)
+        assert m["capped"]
+        assert m["t_cut_s"] > t_req + 2
+
+    def test_no_cut_when_power_never_returns_to_baseline(self):
+        ws = [50.0] * 200
+        samples = self._series(ws)
+        m = cb.trim_and_energy(samples, 0.0, 10.0, idle_w=3.0)
+        assert not m["capped"]
+        assert m["t_cut_s"] == samples[-1][0]
+
+    def test_baseline_idle_w_ignores_post_start(self):
+        samples = [(0.0, 0, 0), (1.0, 5_000_000, 0), (2.0, 10_000_000, 0),
+                   (5.0, 500_000_000, 0)]
+        w = cb.baseline_idle_w(samples, 4.0)
+        assert w == pytest.approx(5.0, rel=0.01)  # 5 W in baseline window
+
+    def test_baseline_idle_w_fallback_short_window(self):
+        assert cb.baseline_idle_w([(0.0, 0, 0)], 1.0) == 4.0
+
+    def test_energy_matches_true_accrual(self):
+        ws = [50.0] * 20 + [0.5] * 60
+        samples = self._series(ws)
+        m = cb.trim_and_energy(samples, 0.0, 15.0, idle_w=0.3)
+        # 5 s threshold rule finds the cut a few samples past t=20;
+        # energy must stay within the 20 J accrued by then
+        assert m["pkg_mJ"] <= 21 * 50 * 1000 * 1.05
+        assert m["pkg_mJ"] >= 15 * 50 * 1000 * 0.95
