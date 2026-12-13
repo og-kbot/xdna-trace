@@ -161,8 +161,9 @@ FIRST; the harness (`benchmarks/embed_baseline.py`) follows it.
   not exposed (server-side, recorded as unknown). One server live at
   a time (background-load discipline).
 - **Equivalence gate (pass criteria, pinned before data):** same
-  documents (the 10 files in `benchmarks/demo-data/`, the exact
-  summarization-payload corpus, no new content), same dimension, and
+  documents (the 10 files in `benchmarks/demo-data/`,
+  the transcript corpus — raw transcripts, not the chat JSON
+  payloads; see REPRO-CPU.md corpus table, no new content), same dimension, and
   a cosine spot-check of the iGPU and NPU embedding sets against the
   CPU reference: **mean cosine >= 0.99** required for comparability.
   Justification: backend-only numeric differences (accumulation

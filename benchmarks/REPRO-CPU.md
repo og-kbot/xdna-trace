@@ -137,6 +137,52 @@ v0.9.0) follows the same discipline with these differences:
   artifacts (105 tok/task, ~2.8 s/request end-to-end on CPU),
   not any figure in older drafts of this guide.
 
+## Corpus table (which corpus belongs to which column)
+
+There are exactly two corpora. They are different files; do not
+mix them.
+
+| Column | Corpus | Location |
+|---|---|---|
+| Chat/summarization (cpu_baseline.py, igpu_baseline.py) | 10 prompt payloads (JSON, seed 20261210) | `~/labs/projects/npu-campaign/tasks/demo-fresh-eyes/scratch/run2/payloads/` (external, absolute) |
+| Embeddings (embed_baseline.py, amendment v0.9.1) | 10 meeting transcripts (plain text) | `benchmarks/demo-data/transcript-*.txt` (in-repo) |
+
+The embeddings amendment calls demo-data "the exact
+summarization-payload corpus" — that phrasing is wrong: demo-data
+are the raw transcripts; the chat payloads are prompt-wrapped JSON
+derived from them. Same source material, different files, both
+pinned; a reproduction must use the column's own corpus.
+
+Model files (absolute, reference host):
+- Chat: `~/models/gguf/gemma-3-1b-it-Q4_K_M.gguf` (sha256
+  8ccc5cd1...135)
+- Embeddings: `~/models/gguf/embeddinggemma-300M-Q8_0.gguf`
+  (sha256 b5ce9d77...90d63) — this repo ships only Q8_0, so the
+  CPU/iGPU embeddings quant was forced, not chosen.
+
+## Reproducing the embeddings column
+
+    ~/labs/projects/xdna-trace/benchmarks/embed-servers.sh cpu   # starts the pinned CPU embeddings server
+    .venv/bin/python benchmarks/embed_baseline.py --backend cpu --trials 3
+
+`embed_baseline.py` flags: `--backend {npu,cpu,igpu}`,
+`--batches {1,4,8}`, `--trials N` (1 warmup + N measured per
+cell; `--trials 1` is supported for spot reproductions but the
+protocol's reported numbers are always median over >=3 measured
+trials — compare a repro median against the recorded median, not
+one trial against a median). Output: `benchmarks/runs/embed-<date>/`
+(gitignored). The single-trial fresh-eyes window convention (~+/-15%
+around the recorded median) is a task-level allowance, not a
+protocol number.
+
+**CPU frequency/scaling state**: record it alongside energy —
+`grep MHz /proc/cpuinfo | head -4` at trial start (and the scaling
+governor via `cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`).
+Package energy depends on boost state; a repro that lands far off
+the recorded median with matching wall time is likely a
+frequency-state difference, and one captured line turns that
+mystery into a characterized effect.
+
 ## Honesty rules this guide inherits
 
 No post-hoc trial rejection (warmup handles cold start). Failures
