@@ -7,6 +7,7 @@ the binary ring-buffer layout, not `trace-cmd report` text — this
 probe is drift detection, not a dynamic parser.
 """
 import os
+import re
 
 # Injectable root (SPEC doctor v0.5): tests and doctor's fixture checks
 # override via XDNA_TRACE_SYSFS_ROOT; default is the live tracefs.
@@ -23,6 +24,15 @@ KNOWN_EVENTS = (
     "mbox_set_tail",
     "xdna_job",
 )
+
+# Fields the parser requires per event (SPEC A.1.5: never a silent
+# misparse). A kernel that renames or drops these fields keeps the
+# event NAME but breaks attribution — probe() must catch that even
+# though the event set looks unchanged (the v7.2 amdxdna tracing
+# rework is exactly this case).
+REQUIRED_FIELDS = {
+    "xdna_job": ("hwctx",),
+}
 
 
 class TracepointDrift(Exception):
@@ -87,4 +97,23 @@ def probe(sysfs_root=SYSFS_ROOT):
         name: open(os.path.join(base, name, "format")).read()
         for name in found if name in expected
     }
+    field_drift = check_fields(formats)
+    if field_drift:
+        raise TracepointDrift(
+            "tracepoint field drift on kernel "
+            + os.uname().release + " — parser-required fields missing: "
+            + "; ".join(field_drift)
+        )
     return formats, unknown
+
+
+def check_fields(formats):
+    """Return a list of drift messages for required fields absent
+    from an event's format text. Empty list = no field drift."""
+    drift = []
+    for name, fields in REQUIRED_FIELDS.items():
+        text = formats.get(name, "")
+        for field in fields:
+            if not re.search(r"field:%s\b" % re.escape(field), text):
+                drift.append(f"{name}.{field}")
+    return drift
