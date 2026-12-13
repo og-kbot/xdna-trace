@@ -45,6 +45,33 @@ sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
 sudo .venv/bin/xdna-trace recover [STATE] [--reset] [--force]
 ```
 
+### A typical session
+
+```bash
+sudo xdna-trace doctor                 # 0. is this machine ready?
+sudo xdna-trace record -- <workload>   # 1. capture while the workload runs
+xdna-trace report                      # 2. job counts, latency, lanes
+xdna-trace correlate ...               # 3. tie jobs to the requests that caused them
+sudo xdna-trace recover                # 4. only if something interrupted a capture
+```
+
+### `doctor`: pre-flight
+
+Nine checks: kernel, tracefs, tracefs readability, tracepoint set,
+accel device, trace-cmd, capture lock, sensors, Lemonade
+reachability. It names what is missing and how to fix it. `--json`
+output is good for bug reports. Sensors and Lemonade are warn-level;
+everything else failing means capture cannot work here.
+
+### `probe`: capability check
+
+Run as root (tracefs is root-only on most distros; without root the
+error names the permission problem and suggests sudo). Prints
+available amdxdna tracepoints and their field schemas, and errors
+loudly when the kernel's tracepoints do not match the parser's
+expectations (tracepoint drift between kernel releases, including
+field-level drift).
+
 ### `record`: capture
 
 `record` enables the amdxdna tracepoints, runs your workload (or
@@ -111,7 +138,10 @@ xdna-trace report mytrace.json          # newest ./xdna-trace-*.json if no arg
 xdna-trace report mytrace.json --json   # same numbers, one JSON object
 ```
 
-Example (real output, 1B model decode on a Ryzen AI 7 350):
+Example (real output, 1B model decode on a Ryzen AI 7 350).
+Aggregate busy is the sum of job durations over the trace window and
+can legitimately exceed 100% when hardware contexts overlap; the
+per-lane lines below it are each capped at 100%:
 
 ```
 NPU busy:           161.3%  (job run->signaling-fence pairs / window; aggregate, lanes below)
@@ -177,6 +207,9 @@ request spans as bars above the job bars. Open it at
 
 ![xdna-trace correlated view in Perfetto](docs/images/perfetto-correlated-trace.png)
 
+*(Captured 2026-12-05 on v0.8.0-era output; the correlate workflow is
+unchanged. A refreshed capture is planned.)*
+
 (1B decode: 667 NPU jobs attributed to one request: request span,
 per-hwctx job lanes, and userspace dispatch events in one view.)
 
@@ -199,14 +232,16 @@ non-coverage and not fabricated attribution.
 - If the SSE stream has no usage chunk, `correlate` falls back to
   counting content chunks.
 
-### `probe`: capability check
+### `recover`: restore tracepoint state
 
-Run as root (tracefs is root-only on most distros; without root the
-error names the permission problem and suggests sudo). Prints
-available amdxdna tracepoints and their field schemas, and errors
-loudly when the kernel's tracepoints do not match the parser's
-expectations (tracepoint drift between kernel releases, including
-field-level drift).
+Restores amdxdna tracepoint enable state from a `record` state file
+(`PREFIX.tracepoint-state.txt`). Use it when a capture was interrupted
+and tracepoints were left enabled. `--reset` force-disables all
+amdxdna tracepoints when no state file survives (e.g. after SIGKILL).
+`--force` proceeds when `/run/xdna-trace.lock` is held by a capture
+you believe is dead. Healthy captures restore their own state; you
+should only need this after a crash.
+
 
 ## The evidence workflow
 
