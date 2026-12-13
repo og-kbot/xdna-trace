@@ -7,8 +7,10 @@ route as the summarization (decode-bound) class. Source of truth is
 is **copied verbatim** from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
-as of RESULTS.md @ `9a3f1987347f72ca168b9fb25f8a7098448fd562`
-(last commit touching RESULTS.md; verified byte-identical at HEAD)
+as of RESULTS.md @ `d5eb8c2` (last main commit touching
+RESULTS.md; content verified byte-identical at HEAD). Prior stamps
+may reference squashed branch tips — content-identity is the
+binding claim; run the diff yourself.
 
 ## Scope (read before trusting anything below)
 
@@ -75,7 +77,9 @@ as of RESULTS.md @ `9a3f1987347f72ca168b9fb25f8a7098448fd562`
 
 ## Routing verdict
 
-Copied verbatim from RESULTS.md's matrix section:
+Copied verbatim from RESULTS.md's matrix section.
+Decode-heavy chat workloads route as the summarization
+(decode-bound) class — see that row.
 
 - **Summarization (decode-bound): NPU.** 8.0× less energy than CPU,
   12.5× less than iGPU, ~1.7× faster. iGPU saves nothing over plain
