@@ -1,4 +1,4 @@
-# PROTOCOL-COMPARISON: CPU-vs-NPU baseline (v0.8.0) — DRAFT
+# PROTOCOL-COMPARISON: CPU-vs-NPU-vs-iGPU baseline (v0.9.0) — DRAFT
 
 Status: DRAFT for review. Spec-first; no CPU measurement until this
 is approved. Extends benchmarks/PROTOCOL.md (which remains authority
@@ -92,6 +92,49 @@ not be pursued.
    "NPU plane = amdxdna driver (excludes CPU/SoC orchestration);
    CPU plane = RAPL package-0 (includes it)" — asymmetric planes,
    asymmetric framing, stated on every appearance.
+
+## Amendment v0.9.0: iGPU column (pre-registered BEFORE measurement)
+
+Written 2026-12-14, before any iGPU number exists on this branch.
+This amendment is committed first; the harness code follows it.
+
+- **Backend pinned: Vulkan.** llama.cpp's Vulkan backend on the
+  Radeon 860M iGPU (Mesa RADV driver). HIP/ROCm is explicitly
+  **out-of-scope** for this column: ROCm user-space on this APU adds a
+  second, non-upstream driver stack whose power/reporting behavior we
+  would have to re-validate, and Vulkan is the baseline backend the
+  llama.cpp project ships for exactly this class of hardware. One
+  backend, one rationale, no backend-hopping after seeing numbers.
+- **Plane statement (pre-registered, non-negotiable):** the CPU and
+  iGPU columns share the SAME measurement plane — RAPL package-0
+  (`intel-rapl:0` energy_uj), because the Radeon 860M is powered from
+  the same package domain as the Zen cores. Their delta is therefore
+  **iGPU-vs-cores efficiency within one package budget**, not a
+  cross-plane comparison. The NPU column remains the asymmetric
+  amdxdna driver plane (excludes CPU/SoC orchestration); that
+  asymmetry statement is unchanged from the sections above.
+- **Pins recorded before measurement** (and repeated in RESULTS.md):
+  - llama.cpp: version + build (built from the same v1.1.1 source
+    tag as the CPU run, with `-DGGML_VULKAN=ON`, so the only delta vs
+    the CPU pin is the backend),
+  - RADV/Mesa version from `vulkaninfo --summary`,
+  - Vulkan device name (`ggml_vulkan` init line from the server log),
+  - model: SAME gguf as the CPU/NPU runs,
+    `gemma-3-1b-it-Q4_K_M.gguf`, sha256
+    `8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135`,
+  - server flags: `--parallel 1 -c 8192 --temp 0.0` (greedy), all
+    layers on GPU (`-ngl 99`), device selection documented in the run
+    report (`GGML_VK_VISIBLE_DEVICES` or `--device`, whichever is
+    used).
+- **Smoke gate**: 1 trial must clearly beat the CPU run's throughput
+  (CPU reference: median wall/task 4.8 s, ~217 tok/task) before any
+  full measurement. If ggml-vulkan silently falls back to CPU
+  compute, the iGPU column is reported as not viable on this stack
+  and the measurement stops there. That is a first-class outcome.
+- **Equivalence gate** unchanged (±10% token sums vs the CPU run's,
+  greedy numerics may differ across backends — report the actual
+  delta either way). Trials/warmup/trim/background-load discipline:
+  unchanged, mirrored from the CPU harness.
 
 ## Non-goals (unchanged)
 
