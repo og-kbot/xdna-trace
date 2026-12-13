@@ -5,24 +5,36 @@ The measured routing table from this instrument:
 
 ## The ecosystem problem
 
-NPUs in laptops are underused in part because the tooling between
-the silicon and the developer barely exists. GPUs evolved
-nsys/ncu/Perfetto workflows over a decade; CPUs have perf; the XDNA
-NPU in every Ryzen AI machine has nvtop counters ("is it busy?")
-and nothing that answers "why is it busy, for whom, at what cost?".
+NPUs in laptops are underused for two stacked reasons: the useful
+range of the silicon today is narrow (small continuous models;
+this project's own measurements show decode-bound work winning on
+the NPU while embedding-class work does not, and the current NPU
+runtime serializes concurrent requests), and the tooling to map
+even that narrow range barely exists. GPUs evolved nsys/ncu/
+Perfetto workflows over a decade; CPUs have perf; the XDNA NPU in
+every Ryzen AI machine has nvtop counters ("is it busy?") and
+nothing that answers "why is it busy, for whom, at what cost?".
 Counter interfaces do not record request-to-job causality: which
 request caused a given job, what it cost, and where the time went
 are not answerable by sampling counters faster. This data does
-exist in the mainline driver's tracepoints; at the time of writing,
-no packaged tool turns it into evidence. Applications built on
-NPUs need that evidence to be measurable and debuggable.
+exist in the mainline driver's tracepoints; at the time of
+writing, no packaged userspace tool turns it into evidence (see
+the adjacent-tools note below). Applications built on NPUs need
+that evidence to be measurable and debuggable.
+
+**Adjacent tools, for honesty's sake.** [xdna-prof]
+(https://github.com/ZhongYic00/xdna-prof) does static-schedule,
+VLIW and roofline analysis plus stream tracing for XDNA2 kernels —
+a kernel/scheduling-level view. It does not tie jobs to inference
+requests or price them per request; that causality layer is the
+gap this tool fills.
 
 ## Who is this for?
 
 The audience is honestly small and specific: people building or
 debugging NPU workloads on Ryzen AI (the Lemonade/FLM ecosystem
-today), upstream maintainers who receive the resulting evidence, and
-and the maintainer of this repo, six months from now, when a
+today), upstream maintainers who receive the resulting evidence, and the
+maintainer of this repo, six months from now, when a
 workload running against the NPU regresses and the question is
 whether it was the workload, the driver, or the firmware. It is
 not for Windows NPU users, other accelerator vendors, or anyone

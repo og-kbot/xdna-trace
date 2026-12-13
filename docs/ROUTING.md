@@ -14,6 +14,16 @@ and this document must be regenerated before trusting it.
 
 ## Scope (read before trusting anything below)
 
+## Scope (read before trusting anything below)
+
+**This table is one host (Ryzen AI 7 350), one model per workload
+class, three trials per cell, and the NPU plane is not
+like-for-like with the CPU/iGPU plane.** Measured session-to-session
+drift (26.0 vs 33.6 J/doc on the embeddings CPU cell) is larger
+than several margins below. The decode-bound NPU result (8.0x) is
+robust to all of this; treat the embeddings ordering as
+direction-only. Details in every section that follows.
+
 - One host (Ryzen AI 7 350), one model per workload class, n=3 trials
   per cell, AC power, ambient 25 C. These are single-host/single-model
   measurements, not fleet-wide laws.
