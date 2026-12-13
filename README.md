@@ -16,7 +16,12 @@ The XDNA NPU in every Ryzen AI machine exposes live counters but no
 profiling workflow: nothing ties a firmware job to the request that
 caused it or states what a job cost. xdna-trace is an observation
 layer over the driver's tracepoints that produces that evidence in a
-form usable for upstream reports. Full reasoning in
+form usable for upstream reports. Who installs this in practice,
+and what triggers it: a maintainer on a FastFlowLM/Lemonade or
+amdxdna issue asks for a trace; the author's own workload
+regresses; someone searches for amdxdna request-level evidence
+("amdxdna perfetto"). The audience is small — the triggers are
+named so you can tell whether you are in it. Full reasoning in
 [docs/POSITIONING.md](docs/POSITIONING.md).
 
 Three layers: nvtop for ambient awareness ("is it busy?"), xdna-trace

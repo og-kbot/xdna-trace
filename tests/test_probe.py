@@ -18,3 +18,53 @@ def test_permission_denied_suggests_sudo(tmp_path, monkeypatch):
         tracepoints.probe(str(locked))
     assert "sudo" in str(excinfo.value)
     assert "driver loaded" not in str(excinfo.value)
+
+
+def _make_sysfs(tmp_path, formats, extra_events=()):
+    """Build a fake tracefs events/amdxdna tree."""
+    from xdna_trace import tracepoints
+    root = tmp_path / "tracing"
+    base = root / "events" / tracepoints.SUBSYSTEM
+    names = list(formats) + list(extra_events)
+    for name in names:
+        d = base / name
+        d.mkdir(parents=True)
+        (d / "format").write_text(formats.get(name, "name: %s\nfield:hwctx u32;\n" % name))
+    return str(root)
+
+
+def test_probe_clean_set_passes(tmp_path):
+    from xdna_trace import tracepoints
+    fmts = {name: "name: %s\nfield:hwctx u32;\n" % name
+            for name in tracepoints.KNOWN_EVENTS}
+    formats, unknown = tracepoints.probe(_make_sysfs(tmp_path, fmts))
+    assert set(formats) == set(tracepoints.KNOWN_EVENTS)
+    assert unknown == []
+
+
+def test_probe_reports_unknown_events(tmp_path):
+    from xdna_trace import tracepoints
+    fmts = {name: "name: %s\n" % name for name in tracepoints.KNOWN_EVENTS}
+    fmts["xdna_job"] += "field:hwctx u32;\n"
+    _, unknown = tracepoints.probe(_make_sysfs(tmp_path, fmts, extra_events=("xdna_new_thing",)))
+    assert unknown == ["xdna_new_thing"]
+
+
+def test_field_drift_raises(tmp_path):
+    """Same event names, renamed field: the v7.2 amdxdna tracing
+    rework case. Event-set checks pass; field check must catch it."""
+    from xdna_trace import tracepoints
+    fmts = {name: "name: %s\n" % name for name in tracepoints.KNOWN_EVENTS}
+    fmts["xdna_job"] = "name: xdna_job\nfield:ctx_id u32;\n"  # hwctx renamed
+    with pytest.raises(tracepoints.TracepointDrift) as excinfo:
+        tracepoints.probe(_make_sysfs(tmp_path, fmts))
+    assert "xdna_job.hwctx" in str(excinfo.value)
+    assert "field drift" in str(excinfo.value)
+
+
+def test_check_fields_unit():
+    from xdna_trace import tracepoints
+    assert tracepoints.check_fields({"xdna_job": "field:hwctx u32;\n"}) == []
+    drift = tracepoints.check_fields({"xdna_job": "field:ctx_id u32;\n"})
+    assert drift == ["xdna_job.hwctx"]
+    assert tracepoints.check_fields({}) == ["xdna_job.hwctx"]

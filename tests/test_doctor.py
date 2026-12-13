@@ -27,7 +27,11 @@ def healthy(tmp_path, monkeypatch):
         d = evdir / name
         d.mkdir()
         (d / "enable").write_text("0\n")
-        (d / "format").write_text("format:fake\n")
+        fmt = "format:fake\n"
+        if name == "xdna_job":
+            # the parser requires field:hwctx (tracepoints.REQUIRED_FIELDS)
+            fmt += "field:hwctx u32;\n"
+        (d / "format").write_text(fmt)
 
     accel = tmp_path / "dev" / "accel"
     accel.mkdir(parents=True)

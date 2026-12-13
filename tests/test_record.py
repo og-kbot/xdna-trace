@@ -48,7 +48,10 @@ def env(tmp_path, monkeypatch):
         d = evdir / name
         d.mkdir()
         (d / "enable").write_text("0\n")
-        (d / "format").write_text("format:fake\n")
+        fmt = "format:fake\n"
+        if name == "xdna_job":
+            fmt += "field:hwctx u32;\n"
+        (d / "format").write_text(fmt)
 
     outdir = tmp_path / "out"
     outdir.mkdir()
