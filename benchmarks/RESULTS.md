@@ -440,8 +440,8 @@ The NPU column's ⚠ is not a footnote: the pre-registered cosine gate
 FAILED cross-quant (0.9746 < 0.99), so the NPU embeddings figure is
 direction-credible, magnitude-INCOMMENSURABLE (FLM quant undisclosed)
 and must not enter the fleet formula as-is. Within the shared plane,
-the iGPU is 2.6× less energy per doc than CPU and ~3× faster — the
-only workload where the iGPU pays. FLM serialization CONFIRMED across
+the iGPU is 2.6× less energy per doc than CPU and ~3× faster — the only
+workload where the iGPU pays. FLM serialization CONFIRMED across
 both classes (no batch correction in fleet formulas; summarization
 finding re-confirmed on embeddings by Amendment v0.9.1).
 
@@ -454,7 +454,7 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
   energy than CPU, ~3× faster — the only workload where the iGPU
   pays. NPU is cheaper still, but only if the equivalence caveat
   (cosine FAIL cross-quant) is accepted for the use case.
-- **Generalizing (stated carefully, one host, one model per class):**
+- **Generalizing (one host, one model per class):**
   on this APU, decode-bound LLM inference gains nothing from the iGPU
   (shared DDR5 — no bandwidth advantage over the CPU cores);
   compute-bound prefill does. Planes are asymmetric for the NPU
@@ -470,7 +470,7 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
   magnitude-incommensurable (FLM quant undisclosed); say exactly
   that, do not put the NPU figure in a fleet formula.
 
-### Reproducibility ledger — both outcomes, no spin
+### Reproducibility ledger — both outcomes recorded
 
 - **WO-1 iGPU cell: reproduced twice independently — PASS.**
   Single-trial fresh-eyes runs measured 95.3 J and 98.0 J per batch
@@ -482,28 +482,30 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
   recorded as such.** Fresh-eyes rerun: median 26.0 J/doc
   (26073/25997/25682 mJ/doc — tight IQR) vs the recorded 33.6 J/doc
   (−22.7%), wall 7.5 s vs ~9.1 s (~18% faster), dims PASS. Not
-  contamination: timestamps separate the sessions cleanly. This is a
-  systematic cross-session machine-state difference; attribution open
-  (frequency/thermal state — per-trial cpufreq capture is the named
-  open item; the repro captured a single MHz/governor snapshot at
-  session start, not per trial). The matrix above keeps the original
-  recorded medians; both numbers stay recorded per the freeze
-  discipline.
-  **WO-2 erratum (2026-12-13, Amendment v0.10.0 contrast run):** the
-  pre-registered governor-pinned contrast ran on the same session
-  discipline (3 measured trials per condition, warmup discarded,
-  per-trial `state` records shipped by the harness). Result:
-  as-found (powersave) median 25.4 J/doc (25089/27650/25351
-  mJ/doc), governor-pinned (performance) median 25.7 J/doc
-  (25672/26735/25749 mJ/doc) — a 1.6% median delta (< the pre-stated
-  10% threshold), wall identical (7.4–7.5 s/doc phase). Per the
-  committed outcome→conclusion map: **the governor-state hypothesis
-  is UNSUPPORTED; attribution stays OPEN**, with the governor pin
-  ruled out as sole cause and thermal/other machine state remaining
-  the named untested candidates. Both numbers stay recorded; the
-  matrix keeps the original recorded medians. Note: the as-found
-  condition of this run also landed at ~25 J/doc, matching the
-  fresh-eyes session (26.0 J/doc) rather than the original 33.6 J/doc —
-  the cross-session state difference is real and persists today, it
-  is just not the governor. Raw artifacts:
-  `benchmarks/runs/state-contrast-20261213/` (gitignored).
+  contamination: timestamps separate the sessions cleanly. The
+  cause is a systematic cross-session machine-state difference;
+  attribution is open. Named candidates: frequency/thermal state.
+  The repro captured one MHz/governor snapshot at session start,
+  not per trial (now closed: the harness ships per-trial state).
+  The matrix keeps the original recorded medians; both numbers
+  stay recorded per the freeze discipline.
+- **WO-2 erratum (2026-12-13, Amendment v0.10.0 contrast run).**
+  Pre-registered governor-pinned contrast, same session discipline
+  (3 measured trials per condition, warmup discarded, per-trial
+  `state` records shipped by the harness):
+  - as-found (powersave): median 25.4 J/doc
+    (25089/27650/25351 mJ/doc)
+  - governor-pinned (performance): median 25.7 J/doc
+    (25672/26735/25749 mJ/doc)
+  - delta: 1.6% median, below the pre-stated 10% threshold; wall
+    identical (7.4–7.5 s/doc)
+  - per the committed outcome→conclusion map: the governor-state
+    hypothesis is UNSUPPORTED; attribution stays OPEN. Governor
+    pin is ruled out as sole cause; thermal and other machine
+    state remain the named untested candidates.
+  - the as-found condition of this run landed at ~25 J/doc,
+    matching the fresh-eyes session (26.0 J/doc) rather than the
+    original 33.6 J/doc. The cross-session state difference is
+    real and persists today; it is not the governor.
+  - raw artifacts: `benchmarks/runs/state-contrast-20261213/`
+    (gitignored)

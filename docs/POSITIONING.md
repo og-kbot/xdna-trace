@@ -5,23 +5,26 @@ The measured routing table from this instrument:
 
 ## The ecosystem problem
 
-Observation: NPUs in laptops are underused not because the silicon is weak, but because the tooling between the silicon and the developer barely
-exists. GPUs evolved nsys/ncu/Perfetto workflows over a decade; CPUs
-have perf; the XDNA NPU in every Ryzen AI machine has nvtop counters
-("is it busy?") and silence ("why is it busy, for whom, at what
-cost?"). The insight this tool is built on: counters cannot answer
-causality questions at any sampling rate; which request caused a
-given job, what it cost, where the time went is information that
-does not exist in counter interfaces. This data exists in the mainline
-driver's tracepoints, and I cannot find tools to help package it into evidence.
-As a developer, I need to build applications for accelerators that I can measure against. 
+NPUs in laptops are underused in part because the tooling between
+the silicon and the developer barely exists. GPUs evolved
+nsys/ncu/Perfetto workflows over a decade; CPUs have perf; the XDNA
+NPU in every Ryzen AI machine has nvtop counters ("is it busy?")
+and nothing that answers "why is it busy, for whom, at what cost?".
+Counter interfaces do not record request-to-job causality: which
+request caused a given job, what it cost, and where the time went
+are not answerable by sampling counters faster. This data does
+exist in the mainline driver's tracepoints; at the time of writing,
+no packaged tool turns it into evidence. Applications built on
+NPUs need that evidence to be measurable and debuggable.
 
 ## Who is this for?
 
 The audience is honestly small and specific: people building or
 debugging NPU workloads on Ryzen AI (the Lemonade/FLM ecosystem
 today), upstream maintainers who receive the resulting evidence, and
-me, six months from now, when something I'm running against my NPU regresses and I  need to know whether it was the workload, the driver, or the firmware. It is
+and the maintainer of this repo, six months from now, when a
+workload running against the NPU regresses and the question is
+whether it was the workload, the driver, or the firmware. It is
 not for Windows NPU users, other accelerator vendors, or anyone
 wanting a live dashboard.
 
@@ -31,7 +34,7 @@ wanting a live dashboard.
 > NPU**. It captures the kernel-job and firmware-IPC events the
 > mainline amdxdna driver exposes via its tracepoints, with
 > microsecond timestamps, correlates them with the inference requests
-> that caused them (single-runtime adapter; Lemonade first), and produces a summary plus a Perfetto trace that can read in a browser and
+> that caused them (single-runtime adapter; Lemonade first), and produces a summary plus a Perfetto trace that can be read in a browser and
 > paste into a bug report. When something on the NPU is slow, stalled,
 > or silent, it answers *why* — per job, per request — with artifacts.
 
@@ -60,7 +63,10 @@ deltas within a capture are trustworthy, absolutes are not.
    (request↔job causality, per-job firmware IPC) does not exist in
    counter interfaces.
 2. **Evidence for upstream.** Issues filed with a Perfetto trace and
-   per-job numbers are likely get triaged and attention; issues filed with "it's slow" do not. This tool exists for testing and troubleshooting and because I couldn't find one.
+   per-job numbers are more likely to get triaged and attention;
+   issues filed with "it's slow" are not. This tool exists for
+   testing and troubleshooting, and because no equivalent tool
+   could be found.
 3. **Regression gates.** Fixture corpus + paired tok/s benchmarks run
    headless in CI — a TUI monitor cannot gate a build.
 
@@ -70,7 +76,7 @@ deltas within a capture are trustworthy, absolutes are not.
   tiles. Power is per-capture evidence (sidecar + per-request
   integration), not a live view. I use nvtop for an overall glance;
   I use xdna-trace when I need to autopsy.
-- **Not a kernel change.** It is run in userspace-only: reads amdxdna tracepoints
+- **Not a kernel change.** It runs in userspace only: reads amdxdna tracepoints
   that mainline already exposes. Works on the in-tree driver; nothing
   in this tool requires out-of-tree modules.
 - **Not engine-locked.** The correlation join layer consumes generic
