@@ -12,11 +12,12 @@
 
 ## Where this fits (and where it doesn't)
 
-GPUs have profilers; CPUs have perf; the XDNA NPU in every Ryzen AI
-machine has counters and silence. xdna-trace is an observation
-layer between the driver's tracepoints and the dev: request↔job
-causality, per-job cost, for evidence that can be used to file upstream. Full
-reasoning in [docs/POSITIONING.md](docs/POSITIONING.md).
+The XDNA NPU in every Ryzen AI machine exposes live counters but no
+profiling workflow: nothing ties a firmware job to the request that
+caused it or states what a job cost. xdna-trace is an observation
+layer over the driver's tracepoints that produces that evidence in a
+form usable for upstream reports. Full reasoning in
+[docs/POSITIONING.md](docs/POSITIONING.md).
 
 Three layers: nvtop for ambient awareness ("is it busy?"), xdna-trace
 for investigation and evidence ("which request caused this, at what
@@ -66,8 +67,8 @@ unprivileged.
 
 ## Usage
 
-Six commands; `doctor` is step zero — run it first, it names what's
-missing and how to fix it (`--json` output is good for bug reports):
+Six commands. Run `doctor` first: it names what is missing on your
+system and how to fix it (`--json` output is good for bug reports):
 
 ```bash
 .venv/bin/xdna-trace doctor              # unprivileged: partial picture
@@ -254,8 +255,9 @@ between kernel releases).
 2. `sudo xdna-trace record -- <repro>` → `report` → you know job
    count, latency distribution, lane concurrency, IRQ rate.
 3. `correlate` → you know which request, and its tok/s vs. its jobs.
-4. Attach the JSON to the GitHub issue. Issues with a Perfetto trace
-   and per-job numbers get triaged; "it's slow" does not.
+4. Attach the JSON to the GitHub issue. Issues filed with a trace
+   and per-job numbers are more likely to be triaged than "it's
+   slow" reports.
 
 ## Overhead & benchmarks
 
@@ -270,8 +272,8 @@ Latest paired-bench result (Ryzen AI 7 350, gemma3-1b-FLM, warm):
 **+0.38%** tok/s delta (positive = tracing faster), verdict PASS — details in
 [benchmarks/RESULTS.md](benchmarks/RESULTS.md). Under a real mixed
 workload (4k prompts, concurrent requests, batch embeddings) the
-interleaved A/B delta was -0.36% — noise. Treat both numbers as
-single-host indications, not guarantees.
+interleaved A/B delta was -0.36% — within noise. Both figures are
+single-host indications (see Caveats below), not guarantees.
 
 Backend comparison (one host, one model per workload class, planes
 labeled): summarization/decode-bound → the NPU is 8.0× less energy
