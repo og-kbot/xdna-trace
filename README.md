@@ -4,11 +4,12 @@
 
 > `xdna-trace` is a **profiler and evidence generator for the AMD XDNA
 > NPU**. It captures each kernel job and firmware IPC event with
-> microsecond timestamps, correlates them with the inference requests
-> that caused them, and provides a summary plus a Perfetto trace a user
-> can read in a browser and paste into a bug report. When something on
-> the NPU is slow, stalled, or silent, it answers *why* — per job, per
-> request — with artifacts.
+> microsecond timestamps, and `correlate` joins jobs to requests parsed
+> from Lemonade server journal lines (decode phase; single-runtime
+> adapter). It reports per-job latency, per-lane utilization, and
+> per-request job counts, tok/s and energy — as a summary and a
+> Perfetto trace you can read in a browser and paste into a bug
+> report.
 
 ## Where this fits (and where it doesn't)
 
@@ -82,7 +83,7 @@ sudo .venv/bin/xdna-trace probe          # tracepoint detail (root-only tracefs)
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
 .venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
-sudo .venv/bin/xdna-trace recover [STATE] [--reset]
+sudo .venv/bin/xdna-trace recover [STATE] [--reset] [--force]
 ```
 
 ### `record` — capture
@@ -93,8 +94,10 @@ waits `--duration` seconds), and writes `PREFIX.dat` (raw) plus
 `PREFIX` is `./xdna-trace-<timestamp>`.
 
 **Energy (v0.6+):** `record` also samples NPU power and clocks every
-250 ms via the driver's sensor ioctl, writing `PREFIX.power.jsonl`.
-`correlate` discovers that sidecar automatically and integrates power
+250 ms via the driver's sensor ioctl, writing `PREFIX.power.jsonl`
+(the interval is fixed; the file is not written if the process is
+killed with SIGKILL). `correlate` discovers that sidecar
+automatically and integrates power
 over each request span: mJ per request and energy-per-token appear in
 the output when the sidecar is present; absence is a note, not a
 failure. Energy figures use the **return-to-baseline boundary**
