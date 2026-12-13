@@ -252,3 +252,70 @@ faster per task.** The earlier 9.6x/14.7x figures included a
 cold-start outlier in the median and are superseded, not hidden —
 both tables stay in this file permanently, per the freeze rule's
 "both numbers stay recorded" discipline.
+
+## iGPU baseline — Vulkan column (2026-12-14, PROTOCOL-COMPARISON.md Amendment v0.9.0)
+
+Pre-registered amendment (commit e869df1, written BEFORE measurement):
+backend pinned to llama.cpp Vulkan on the Radeon 860M; HIP/ROCm
+explicitly out-of-scope. **Plane statement (repeated per protocol):
+CPU and iGPU share the SAME measurement plane — RAPL package-0. The
+iGPU-vs-CPU delta is iGPU-vs-cores efficiency within one package
+budget, not a cross-plane comparison.** The NPU column remains the
+asymmetric amdxdna driver plane.
+
+Pins (pre-registered, reproduced here): llama.cpp 1.1.1 build
+1579b02545 built from the v1.1.1 source tag with `-DGGML_VULKAN=ON`
+(same commit as the CPU pin; only the backend differs — upstream's
+v1.1.1 stable release ships no Linux binaries, and the AUR
+`llama.cpp-vulkan-stable-bin` conflicts with the pinned CPU-only
+`llama-cpp` package, so source build into
+`~/labs/projects/llama-vulkan-build` was chosen). RADV/Mesa:
+`vulkaninfo --summary` → device `AMD Radeon 860M Graphics (RADV
+KRACKAN1)`, driver `radv Mesa 26.3.1-arch1.3`. Server flags:
+`--parallel 1 -c 8192 --temp 0.0 -ngl 99 --port 13307`; ggml init log
+confirms every layer assigned to `Vulkan0` (KRACKAN1, 0000:c4:00.0).
+Model identical to CPU/NPU runs (sha256 8ccc5cd1...135, verified
+before launch).
+
+### Attempts (all recorded; invalid runs are data)
+
+- **Attempt 1 — INVALID (environment)**: full run aborted —
+  `/sys/class/powercap/intel-rapl:0/energy_uj` returned EACCES (0400
+  root-only). No samples collected; trial 0 warmup only. Fixed with
+  `sudo chmod a+r` on the two energy_uj files + max_energy_range_uj
+  (visible act; the REPRO-CPU guide never documented how the Dec-12
+  CPU run obtained read access — gap noted).
+- Smoke (1 warmup + manual probes): decode 43 tok/s, TTFT 0.04 s, all
+  layers on Vulkan0 → **no ggml-vulkan CPU fallback**. End-to-end
+  2.10 s/request vs CPU's recorded ~2.76 s/request → ~24% faster.
+  NOTE: the brief's smoke reference "~217 tok/task" is inconsistent
+  with the recorded CPU artifacts (1051 tokens / 10 tasks ≈ 105
+  tok/task; the 4.8 s wall/task includes the harness's 2 s
+  inter-request gaps). Against the actual artifacts the smoke gate
+  PASSES; against the brief's literal figure (45 tok/s) it would be
+  marginal. Recorded both; proceeded on the artifact-based verdict.
+
+### Measured run (attempt 2 — VALID): warmup trial 0 discarded, 3 trials
+
+| trial | batch energy | J/task | mJ/tok | wall/task | tok sum |
+|---|---|---|---|---|---|
+| 1 | 958.0 J | 95.8 | 900 | 4.54 s | 1064 |
+| 2 | 953.3 J | 95.3 | 892 | 4.54 s | 1069 |
+| 3 | 889.0 J | 88.9 | 834 | 4.44 s | 1066 |
+
+**iGPU median: 95.3 J/task (IQR 88.9–95.8), 892 mJ/tok (IQR
+834–900), wall/task 4.54 s (IQR 4.44–4.54).**
+
+Equivalence gate: token sums +1.2%/+1.7%/+1.4% vs the CPU run's 1051
+— well within ±10% → COMPARABLE. Greedy numerics differ slightly
+across backends as pre-registered; delta reported above.
+
+**HONEST HEADLINE: within the shared package-0 plane, the Radeon 860M
+iGPU is only ~5% faster per task than the CPU cores (4.54 s vs 4.76 s)
+and costs ~56% MORE package energy (95.3 vs 61.1 J/task median, 892 vs
+581 mJ/tok). Routing this workload to the iGPU buys almost no wall
+time and a package-energy penalty; the NPU column (4.99 J/task at the
+frozen boundary, amdxdna plane — asymmetric) remains the only offload
+that actually saves energy on this host.** Vulkan IS viable on this
+stack (no fallback, equivalence gate passed) — it just does not win
+the efficiency comparison at ±10% precision.

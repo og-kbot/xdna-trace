@@ -80,6 +80,44 @@ def fire(payload_path, sse_path):
     return out_tokens
 
 
+def trim_and_energy(samples, t_start, t_req_end, idle_w):
+    """Shared boundary-(b) trim + window energy. Trim only after the
+    request phase ends; smoothed 1-s W series (wrap-aware, 4-sample
+    window); threshold + 5 s return-to-baseline rule."""
+    thr = max(idle_w * 1.1, idle_w + 0.3)
+    w_series = []
+    for i in range(4, len(samples)):
+        dt = samples[i][0] - samples[i - 4][0]
+        dp = delta(samples[i - 4][1], samples[i][1])
+        w_series.append((samples[i][0], dp / 1e6 / dt if dt else 0.0))
+    t_cut = None
+    for t, w in w_series:
+        if t - t_start <= t_req_end + 2:
+            continue                        # trim only after requests
+        if w <= thr and len([x for x in w_series
+                             if t <= x[0] <= t + 5
+                             and x[1] <= thr]) >= 2:
+            t_cut = t
+            break
+    capped = t_cut is not None
+    if not capped:
+        t_cut = samples[-1][0]
+    pkg_mJ, core_J = window_energy(samples, t_start, t_cut)
+    return {"pkg_mJ": pkg_mJ, "core_J": core_J,
+            "avg_pkg_W": round(pkg_mJ / 1e3 / (t_cut - t_start), 1),
+            "idle_w": round(idle_w, 1),
+            "t_cut_s": round(t_cut - t_start, 1), "capped": capped}
+
+
+def baseline_idle_w(samples, t_start):
+    """Idle W from the pre-trial baseline window (pre-trim control)."""
+    base = [s for s in samples if s[0] < t_start]
+    if len(base) <= 2:
+        return 4.0
+    return (window_energy(base, base[0][0], base[-1][0])[0]
+            / 1e3 / (base[-1][0] - base[0][0]))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--trials", type=int, default=3)
@@ -124,52 +162,22 @@ def main():
         th.join()
 
         samples.sort(key=lambda x: x[0])
-        base = [s for s in samples if s[0] < t_start]
-        idle_w = (window_energy(base, base[0][0], base[-1][0])[0]
-                  / 1e3 / (base[-1][0] - base[0][0])) if len(base) > 2 else 4.0
-        thr = max(idle_w * 1.1, idle_w + 0.3)
-
-        # smoothed 1-s W series (wrap-aware, 4-sample window)
-        w_series = []
-        for i in range(4, len(samples)):
-            dt = samples[i][0] - samples[i - 4][0]
-            dp = delta(samples[i - 4][1], samples[i][1])
-            w_series.append((samples[i][0], dp / 1e6 / dt if dt else 0.0))
-
-        t_cut = None
-        for t, w in w_series:
-            if t - t_start <= t_req_end + 2:
-                continue                        # trim only after requests
-            if w <= thr and len([x for x in w_series
-                                 if t <= x[0] <= t + 5
-                                 and x[1] <= thr]) >= 2:
-                t_cut = t
-                break
-        if t_cut is None:
-            t_cut = samples[-1][0]
-            capped = False
-        else:
-            capped = True
-        pkg_mJ, core_J = window_energy(samples, t_start, t_cut)
-        wall = t_cut - t_start
-        results.append({
-            "trial": trial, "tokens": tokens,
-            "pkg_mJ": pkg_mJ, "core_J": core_J,
-            "avg_pkg_W": round(pkg_mJ / 1e3 / wall, 1),
-            "idle_w": round(idle_w, 1),
-            "t_req_end_s": round(t_req_end, 1),
-            "t_cut_s": round(t_cut - t_start, 1), "capped": capped,
-            "tok_ok": all(t is not None for t in tokens)})
+        idle_w = baseline_idle_w(samples, t_start)
+        metrics = trim_and_energy(samples, t_start, t_req_end, idle_w)
+        metrics.update({"trial": trial, "tokens": tokens,
+                        "t_req_end_s": round(t_req_end, 1),
+                        "tok_ok": all(t is not None for t in tokens)})
+        results.append(metrics)
         with open(sdir / f"samples-t{trial}.jsonl", "w") as fh:
             for t, p, c in samples:
                 fh.write(json.dumps({
                     "t_rel": round(t - t_start, 3), "t_abs": t,
                     "pkg_uj": p, "core_uj": c}) + "\n")
-        state = f"tail cut at {t_cut - t_start:.1f} s" if capped \
-            else "NO CUT (uncapped)"
-        print(f"trial {trial}: pkg {pkg_mJ/1e3:.1f} J "
-              f"({pkg_mJ/1e3/wall:.1f} W avg, req phase {t_req_end:.1f} s, "
-              f"{state}), tokens {tokens}")
+        state = f"tail cut at {metrics['t_cut_s']:.1f} s" \
+            if metrics["capped"] else "NO CUT (uncapped)"
+        print(f"trial {trial}: pkg {metrics['pkg_mJ']/1e3:.1f} J "
+              f"({metrics['avg_pkg_W']:.1f} W avg, req phase "
+              f"{t_req_end:.1f} s, {state}), tokens {tokens}")
 
     ok = [r for r in results if r["tok_ok"] and r["capped"]]
     out = {"threads": args.threads, "results": results,
