@@ -1,5 +1,8 @@
 # What xdna-trace is, and what it is not
 
+The measured routing table from this instrument:
+[docs/ROUTING.md](ROUTING.md).
+
 ## The ecosystem problem
 
 Observation: NPUs in laptops are underused not because the silicon is weak, but because the tooling between the silicon and the developer barely

@@ -309,6 +309,9 @@ what CI runs.
 
 ## Further reading
 
+- [docs/ROUTING.md](docs/ROUTING.md) — the measured answer to
+  "should this workload run on the NPU?" (routing table, verdict,
+  caveats, copied from benchmarks/RESULTS.md).
 - [docs/POSITIONING.md](docs/POSITIONING.md) — why this tool exists,
   the layer map, and the non-goals (read this before filing a
   "why no dashboard?" issue).
