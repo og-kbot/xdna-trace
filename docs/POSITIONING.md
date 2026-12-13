@@ -22,16 +22,15 @@ writing, no packaged userspace tool turns it into evidence (see
 the adjacent-tools note below). Applications built on NPUs need
 that evidence to be measurable and debuggable.
 
-**Adjacent tools, for honesty's sake.** [xdna-prof]
-(https://github.com/ZhongYic00/xdna-prof) does static-schedule,
-VLIW and roofline analysis plus stream tracing for XDNA2 kernels —
+**Adjacent tools.** [xdna-prof](https://github.com/ZhongYic00/xdna-prof) does static-schedule,
+VLIW and roofline analysis plus stream tracing for XDNA2 kernels,
 a kernel/scheduling-level view. It does not tie jobs to inference
 requests or price them per request; that causality layer is the
 gap this tool fills.
 
 ## Who is this for?
 
-The audience is honestly small and specific: people building or
+The audience is small and specific: people building or
 debugging NPU workloads on Ryzen AI (the Lemonade/FLM ecosystem
 today), upstream maintainers who receive the resulting evidence, and the
 maintainer of this repo, six months from now, when a
@@ -42,13 +41,13 @@ wanting a live dashboard.
 
 ## One paragraph, for a developer deciding whether to install this:
 
-> `xdna-trace` is a **profiler and evidence generator for the AMD XDNA
-> NPU**. It captures the kernel-job and firmware-IPC events the
+> `xdna-trace` is a profiler and evidence generator for the AMD XDNA
+> NPU. It captures the kernel-job and firmware-IPC events the
 > mainline amdxdna driver exposes via its tracepoints, with
 > microsecond timestamps, correlates them with the inference requests
 > that caused them (single-runtime adapter; Lemonade first), and produces a summary plus a Perfetto trace that can be read in a browser and
-> paste into a bug report. When something on the NPU is slow, stalled,
-> or silent, it answers *why* — per job, per request — with artifacts.
+> pasted into a bug report. When something on the NPU is slow, stalled,
+> or silent, it answers *why*, per job and per request, with artifacts.
 
 ## The layer map
 
@@ -61,7 +60,7 @@ wanting a live dashboard.
 This tool does not compete in nvtop's lane; it explicitly excludes live
 TUI views and temperature/fan tiles. Power and clocks are captured
 only as *evidence* (a sidecar sampled during `record`, integrated
-per request by `correlate`) — never as a live tile. Absolute power
+per request by `correlate`), never as a live tile. Absolute power
 values on 17f0 are driver-reported and can read 0 mW when gated;
 deltas within a capture are trustworthy, absolutes are not.
 
@@ -86,7 +85,7 @@ deltas within a capture are trustworthy, absolutes are not.
      patch, 2026-12). Status stated as review, not acceptance;
      this entry updates when it lands.
 3. **Regression gates.** Fixture corpus + paired tok/s benchmarks run
-   headless in CI — a TUI monitor cannot gate a build.
+   headless in CI. A TUI monitor cannot gate a build.
 
 ## Explicitly non-goals
 

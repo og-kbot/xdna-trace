@@ -2,12 +2,12 @@
 
 [![CI](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml/badge.svg)](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml)
 
-> `xdna-trace` is a **profiler and evidence generator for the AMD XDNA
-> NPU**. It captures each kernel job and firmware IPC event with
+> `xdna-trace` is a profiler and evidence generator for the AMD XDNA
+> NPU. It captures each kernel job and firmware IPC event with
 > microsecond timestamps, and `correlate` joins jobs to requests parsed
 > from Lemonade server journal lines (decode phase; single-runtime
 > adapter). It reports per-job latency, per-lane utilization, and
-> per-request job counts, tok/s and energy — as a summary and a
+> per-request job counts, tok/s and energy, as a summary and a
 > Perfetto trace you can read in a browser and paste into a bug
 > report.
 
@@ -21,7 +21,7 @@ form usable for upstream reports. Who installs this in practice,
 and what triggers it: a maintainer on a FastFlowLM/Lemonade or
 amdxdna issue asks for a trace; the author's own workload
 regresses; someone searches for amdxdna request-level evidence
-("amdxdna perfetto"). The audience is small — the triggers are
+("amdxdna perfetto"). The audience is small; the triggers are
 named so you can tell whether you are in it. Full reasoning in
 [docs/POSITIONING.md](docs/POSITIONING.md).
 
@@ -50,8 +50,8 @@ single-host indications on one machine, not universal claims.
   SIGINT flush bug, see below).
 - Python ≥ 3.12, stdlib only.
 - Root required for `record` / `probe` / `recover` (tracefs is
-  mode 0700 `root:root` on most distros — v0.3.1 does NOT
-  auto-escalate; it fails fast with the command to re-run);
+  mode 0700 `root:root` on most distros; v0.3.1 does NOT
+  auto-escalate and fails fast with the command to re-run);
   `report` / `correlate` are post-processing and run unprivileged.
 
 ## Install
@@ -65,7 +65,7 @@ python -m venv .venv && .venv/bin/pip install -e .
 
 **Note on `sudo`:** `record`, `probe`, and `recover` run against tracefs
 (`/sys/kernel/tracing`), which is mode 0700 `root:root` on most
-distros — so those commands need root regardless of the driver's
+distros, so those commands need root regardless of the driver's
 capabilities. A tracepoint set that can't be read is reported as a
 permission error with the sudo hint, never misdiagnosed as a missing
 driver. `report` and `correlate` are post-processing and run fine
@@ -100,9 +100,9 @@ killed with SIGKILL). `correlate` discovers that sidecar
 automatically and integrates power
 over each request span: mJ per request and energy-per-token appear in
 the output when the sidecar is present; absence is a note, not a
-failure. Energy figures use the **return-to-baseline boundary**
+failure. Energy figures use the return-to-baseline boundary
 frozen in benchmarks/PROTOCOL.md (the decay tail after decode is real
-energy — see PROTOCOL for the boundary rule and its data). Power
+energy; see PROTOCOL for the boundary rule and its data). Power
 figures are single-host, driver-reported, not metrology-validated.
 
 ```bash
@@ -121,11 +121,11 @@ Safety properties (tested):
 - **Privilege model:** `record` requires root and never escalates on
   its own — run it as `sudo xdna-trace record ...` (without root it
   fails fast, printing the exact command to re-run). When invoked
-  via sudo, your **workload command runs with privileges dropped
-  back to your user** — only the tracer is privileged — and output
+  via sudo, your workload command runs with privileges dropped
+  back to your user (only the tracer is privileged), and output
   files are chowned back to you, so no root-owned files land in your
   workspace.
-- **Global side effects, stated plainly:** `record` enables the
+- **Global side effects:** `record` enables the
   amdxdna tracepoint subsystem and runs `trace-cmd reset`, both of
   which are system-wide ftrace state. If another tracer is active on
   the machine, this tool will disturb it. Tracepoint enable state is
@@ -142,7 +142,7 @@ Safety properties (tested):
   (workload or trace-cmd); capture unwinds through the same restore
   path as every other exit.
 - Capture uses `trace-cmd start → workload → stop → extract`, never
-  `trace-cmd record` + SIGINT — on trace-cmd 3.4.0 the latter yields
+  `trace-cmd record` + SIGINT; on trace-cmd 3.4.0 the latter yields
   multi-megabyte dat files with zero events. The `.dat` is durable
   from `extract` onward; a later parse failure can't destroy
   evidence.
@@ -172,9 +172,9 @@ Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.2000
 
 Reading it:
 
-- **Aggregate busy may exceed 100%** — it is the sum of job
+- **Aggregate busy may exceed 100%**: it is the sum of job
   durations over the window; jobs genuinely overlap across hardware
-  contexts. The **per-lane lines** (interval-union per hwctx, each
+  contexts. The per-lane lines (interval-union per hwctx, each
   ≤100%) are the honest per-context utilization; their sum is the
   real device utilization ceiling.
 - **Latency** is per-job (one decode token is several jobs), nearest-
@@ -219,16 +219,16 @@ req-1  6.34 s  368 jobs  33.7% lane-max  29.3 tok/s  p50 16.3 ms
 merged: gate.correlated.json (clock offset 1796432955040128236 ns)
 ```
 
-`gate.correlated.json` is a Chrome Trace with a `requests` track —
+`gate.correlated.json` is a Chrome Trace with a `requests` track:
 request spans as bars above the job bars. Open it at
 <https://ui.perfetto.dev> (or `chrome://tracing`):
 
 ![xdna-trace correlated view in Perfetto](docs/images/perfetto-correlated-trace.png)
 
-*(1B decode: 667 NPU jobs attributed to one request — request span,
+*(1B decode: 667 NPU jobs attributed to one request: request span,
 per-hwctx job lanes, and userspace dispatch events in one view.)*
 
-Requests whose span fell outside the trace window report `0 jobs` —
+Requests whose span fell outside the trace window report `0 jobs`:
 honest non-coverage, not fake attribution.
 
 Notes:
@@ -237,7 +237,7 @@ Notes:
   offset `record` embeds in the JSON. Old traces without the offset
   are refused, never guessed.
 - **Span semantics:** lemond logs `POST ... - Streaming` when
-  streaming *begins* — i.e. after prompt processing — so a request
+  streaming *begins* (after prompt processing), so a request
   span covers **decode only**. Prefill jobs run before the span opens
   and are correctly *not* attributed to it; they still appear in
   `report`'s whole-window numbers. That's why `report` p50 (all jobs)
@@ -252,7 +252,7 @@ Notes:
 Run as root (tracefs is root-only on most distros; without root the
 error names the permission problem and suggests sudo):
 prints available amdxdna tracepoints and their field schemas, and
-errors loudly — never silently misparses — when the kernel's
+errors loudly, never silently misparsing, when the kernel's
 tracepoints don't match the parser's expectations (tracepoint drift
 between kernel releases).
 
@@ -277,7 +277,7 @@ sudo .venv/bin/python benchmarks/overhead.py --runs 10 --threshold 5
 ```
 
 Latest paired-bench result (Ryzen AI 7 350, gemma3-1b-FLM, warm):
-**+0.38%** tok/s delta (positive = tracing faster), verdict PASS — details in
++0.38% tok/s delta (positive = tracing faster), verdict PASS; details in
 [benchmarks/RESULTS.md](benchmarks/RESULTS.md). Under a real mixed
 workload (4k prompts, concurrent requests, batch embeddings) the
 interleaved A/B delta was -0.36% — within noise. Both figures are
@@ -290,7 +290,7 @@ honest negative (+56% package energy vs CPU). Embeddings/prefill-bound
 → the iGPU is 2.6× less energy than CPU and ~3× faster; the NPU is
 cheapest but equivalence-flagged (cross-quant cosine gate FAIL).
 Full matrix, caveats, and reproducibility ledger:
-[benchmarks/RESULTS.md](benchmarks/RESULTS.md) — the pre-2026-12-12
+[benchmarks/RESULTS.md](benchmarks/RESULTS.md). The pre-2026-12-12
 "9.6×" headline is superseded there (cold-start outlier in its
 median), not hidden.
 
@@ -300,7 +300,7 @@ Traces and reports contain identifiers from your machine: process
 names and PIDs, hwctx instance IDs (which embed the submitting
 process's PID), model names, and kernel version. Request content can
 appear if you attach SSE sidecars (they carry prompts, chunk by
-chunk). Nothing is sent anywhere by the tool itself — but if you
+chunk). Nothing is sent anywhere by the tool itself, but if you
 attach captures to a public issue, you are publishing that data.
 Summarize with `report` (smaller, less identifying) rather than
 attaching raw traces when possible.
@@ -309,33 +309,33 @@ attaching raw traces when possible.
 
 ```bash
 python -m venv .venv && .venv/bin/pip install -e .[dev]
-.venv/bin/pytest          # 173 tests collected, fully offline
+.venv/bin/pytest          # 177 tests collected, fully offline
 ```
 
 The test suite runs against a fixture corpus (`tests/fixtures/`) —
 captured `trace-cmd report` output with regression-anchored event
-counts — so parser and report behavior are verifiable with no root,
+counts, so parser and report behavior are verifiable with no root,
 no `/sys/kernel/tracing`, no `/dev/accel*`, and no NPU. That is also
 what CI runs.
 
 ## Further reading
 
-- [docs/ROUTING.md](docs/ROUTING.md) — the measured answer to
+- [docs/ROUTING.md](docs/ROUTING.md): the measured answer to
   "should this workload run on the NPU?" (routing table, verdict,
   caveats, copied from benchmarks/RESULTS.md).
-- [docs/POSITIONING.md](docs/POSITIONING.md) — why this tool exists,
+- [docs/POSITIONING.md](docs/POSITIONING.md): why this tool exists,
   the layer map, and the non-goals (read this before filing a
   "why no dashboard?" issue).
-- [docs/ADAPTERS.md](docs/ADAPTERS.md) — the request-span contract a
+- [docs/ADAPTERS.md](docs/ADAPTERS.md): the request-span contract a
   second runtime adapter must satisfy.
-- [benchmarks/PROTOCOL.md](benchmarks/PROTOCOL.md) — the five-number
+- [benchmarks/PROTOCOL.md](benchmarks/PROTOCOL.md): the five-number
   benchmark protocol (TTFT, tok/s, inter-token p50, energy/token,
   decode power) and its frozen boundary rule.
-- [benchmarks/RESULTS.md](benchmarks/RESULTS.md) — measured results
+- [benchmarks/RESULTS.md](benchmarks/RESULTS.md): measured results
   (overhead, sensor spike, pass-1 matrix) with methodology and
   caveats.
-- [SECURITY.md](SECURITY.md) — trust model, privilege drop, and
-  known limitations. [CHANGELOG.md](CHANGELOG.md) — release history.
+- [SECURITY.md](SECURITY.md): trust model, privilege drop, and
+  known limitations. [CHANGELOG.md](CHANGELOG.md): release history.
 
 ## License
 
