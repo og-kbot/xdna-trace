@@ -48,7 +48,7 @@ sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
 sudo .venv/bin/xdna-trace recover [STATE] [--reset] [--force]
 ```
 
-### `record` — capture
+### `record`: capture
 
 `record` enables the amdxdna tracepoints, runs your workload (or
 waits `--duration` seconds), and writes `PREFIX.dat` (raw) plus
@@ -80,12 +80,12 @@ sudo xdna-trace record -o mytrace -- curl -s localhost:13305/v1/chat/completions
 
 Safety properties (tested):
 
-- **Privilege model:** `record` requires root and never escalates on
+- Privilege model: `record` requires root and never escalates on
   its own; without root it fails fast, printing the exact command to
   re-run. When invoked via sudo, your workload command runs with
   privileges dropped back to your user (only the tracer is
   privileged), and output files are chowned back to you.
-- **Global side effects:** `record` enables the amdxdna tracepoint
+- Global side effects: `record` enables the amdxdna tracepoint
   subsystem and runs `trace-cmd reset`, both system-wide ftrace
   state. If another tracer is active, this tool will disturb it.
   Tracepoint enable state is snapshotted and restored (see below);
@@ -107,7 +107,7 @@ Safety properties (tested):
   failure, `4` zero amdxdna events (workload had no NPU activity),
   `130` SIGINT (128+signum), `143` SIGTERM, `N` workload's own rc.
 
-### `report` — summarize
+### `report`: summarize
 
 ```bash
 xdna-trace report mytrace.json          # newest ./xdna-trace-*.json if no arg
@@ -136,7 +136,7 @@ Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.2000
   nearest-rank percentiles.
 - Mailbox IRQ ~1.00/job is the firmware-IPC round trip per job.
 
-### `correlate` — attribute jobs to requests
+### `correlate`: attribute jobs to requests
 
 Joins a trace with request boundaries so the Perfetto view (and the
 per-request table) shows which request drove which job bars. The
@@ -183,8 +183,8 @@ request spans as bars above the job bars. Open it at
 (1B decode: 667 NPU jobs attributed to one request: request span,
 per-hwctx job lanes, and userspace dispatch events in one view.)
 
-Requests whose span fell outside the trace window report `0 jobs`:
-honest non-coverage, not fake attribution.
+Requests whose span fell outside the trace window report `0 jobs`. This is
+non-coverage and not fabricated attribution.
 
 - Wall-clock (journal) to monotonic (trace) conversion uses the clock
   offset `record` embeds in the JSON. Old traces without the offset
@@ -202,7 +202,7 @@ honest non-coverage, not fake attribution.
 - If the SSE stream has no usage chunk, `correlate` falls back to
   counting content chunks.
 
-### `probe` — capability check
+### `probe`: capability check
 
 Run as root (tracefs is root-only on most distros; without root the
 error names the permission problem and suggests sudo). Prints
@@ -286,4 +286,4 @@ what CI runs.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
