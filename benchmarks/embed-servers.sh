@@ -3,8 +3,8 @@
 # discipline). Usage: embed-servers.sh {cpu|igpu}
 set -u
 BIN_CPU=/usr/bin/llama-server
-BIN_VK=/home/og-kbot/labs/projects/llama-vulkan-build/build/bin/llama-server
-GGUF=/home/og-kbot/models/gguf/embeddinggemma-300M-Q8_0.gguf
+BIN_VK="${LLAMA_VK_BIN:-/home/og-kbot/labs/projects/llama-vulkan-build/build/bin/llama-server}"
+GGUF="${EMBED_GGUF:-/home/og-kbot/models/gguf/embeddinggemma-300M-Q8_0.gguf}"
 FLAGS="--embeddings -c 2048 -b 2048 -ub 2048 --parallel 1"
 case "$1" in
   cpu)  exec setsid nohup "$BIN_CPU" -m "$GGUF" $FLAGS --port 13308 \
