@@ -7,10 +7,10 @@ route as the summarization (decode-bound) class. Source of truth is
 is **copied verbatim** from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
-as of RESULTS.md @ `d5eb8c2` (last main commit touching
-RESULTS.md; content verified byte-identical at HEAD). Prior stamps
-may reference squashed branch tips — content-identity is the
-binding claim; run the diff yourself.
+as of the merge of PR #33: RESULTS.md was verified byte-identical
+at HEAD when this file was written (numbers copied verbatim). To
+check for drift since: git log -1 -- benchmarks/RESULTS.md, then
+diff the matrix sections.
 
 ## Scope (read before trusting anything below)
 
@@ -103,7 +103,7 @@ measurements:
 - Summarization: ~(61.1 − 7.6) J × 100 tasks/day ≈ **5.4 kJ/day/seat**
   (frozen boundary, per the fleet formula in the campaign evidence
   pack).
-- Embeddings per 1k docs: CPU **33.6 kJ**; iGPU 12.7 kJ; NPU ~0.6 kJ
+- Embeddings per 1k docs: CPU **33.6 kJ**; iGPU 12.7 kJ; NPU ~0.65 kJ
   IF the equivalence caveat is accepted — direction-credible,
   magnitude-incommensurable (FLM quant undisclosed); say exactly
   that, do not put the NPU figure in a fleet formula.
@@ -119,8 +119,8 @@ with the table:
   [80, 105] J → both runs inside (95.3 exact, 98.0 near the top).
   Identical greedy token streams across reproductions.
 - **WO-3 embeddings CPU cell: reproduced at −23% — PASS-window FAIL,
-  recorded as such.** Fresh-eyes rerun: median 26.0 kJ/10 docs
-  (26073/25997/25682 mJ/doc — tight IQR) vs the recorded 33.6 kJ
+  recorded as such.** Fresh-eyes rerun: median 26.0 J/doc
+  (26073/25997/25682 mJ/doc — tight IQR) vs the recorded 33.6 J/doc
   (−22.7%), wall 7.5 s vs ~9.1 s (~18% faster), dims PASS. Not
   contamination: timestamps separate the sessions cleanly. This is a
   systematic cross-session machine-state difference; attribution open
@@ -133,8 +133,8 @@ with the table:
   pre-registered governor-pinned contrast ran on the same session
   discipline (3 measured trials per condition, warmup discarded,
   per-trial `state` records shipped by the harness). Result:
-  as-found (powersave) median 25.4 kJ/10 docs (25089/27650/25351
-  mJ/doc), governor-pinned (performance) median 25.7 kJ/10 docs
+  as-found (powersave) median 25.4 J/doc (25089/27650/25351
+  mJ/doc), governor-pinned (performance) median 25.7 J/doc
   (25672/26735/25749 mJ/doc) — a 1.6% median delta (< the pre-stated
   10% threshold), wall identical (7.4–7.5 s/doc phase). Per the
   committed outcome→conclusion map: **the governor-state hypothesis
@@ -142,8 +142,8 @@ with the table:
   ruled out as sole cause and thermal/other machine state remaining
   the named untested candidates. Both numbers stay recorded; the
   matrix keeps the original recorded medians. Note: the as-found
-  condition of this run also landed at ~25 kJ, matching the
-  fresh-eyes session (26.0 kJ) rather than the original 33.6 kJ —
+  condition of this run also landed at ~25 J/doc, matching the
+  fresh-eyes session (26.0 J/doc) rather than the original 33.6 J/doc —
   the cross-session state difference is real and persists today, it
   is just not the governor. Raw artifacts:
   `benchmarks/runs/state-contrast-20261213/` (gitignored).
