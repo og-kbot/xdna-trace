@@ -7,8 +7,6 @@ journal lines (decode phase; single-runtime adapter). It reports
 per-job latency, per-lane utilization, and per-request job counts,
 tok/s and energy, as a summary and a Perfetto trace you can read in
 a browser and paste into a bug report.
-summary and a Perfetto trace you can read in a browser and paste
-into a bug report.
 
 ## Requirements
 
