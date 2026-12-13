@@ -1,13 +1,12 @@
 # xdna-trace
 
-[![CI](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml)](https://github.com/og-kbot/xdna-trace/actions/workflows/ci.yml)
-
-`xdna-trace` is a profiler and evidence generator for the AMD XDNA
-NPU. It captures each kernel job and firmware IPC event with
-microsecond timestamps, and `correlate` joins jobs to requests
-parsed from Lemonade server journal lines (decode phase;
-single-runtime adapter). It reports per-job latency, per-lane
-utilization, and per-request job counts, tok/s and energy, as a
+Profiler and evidence generator for the AMD XDNA NPU. It captures
+each kernel job and firmware IPC event with microsecond timestamps,
+and correlate joins jobs to requests parsed from Lemonade server
+journal lines (decode phase; single-runtime adapter). It reports
+per-job latency, per-lane utilization, and per-request job counts,
+tok/s and energy, as a summary and a Perfetto trace you can read in
+a browser and paste into a bug report.
 summary and a Perfetto trace you can read in a browser and paste
 into a bug report.
 
