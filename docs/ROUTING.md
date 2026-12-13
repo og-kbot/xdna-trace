@@ -7,10 +7,11 @@ route as the summarization (decode-bound) class. Source of truth is
 is **copied verbatim** from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
-as of the merge of PR #33: RESULTS.md was verified byte-identical
-at HEAD when this file was written (numbers copied verbatim). To
-check for drift since: git log -1 -- benchmarks/RESULTS.md, then
-diff the matrix sections.
+as of PR #32: numbers copied verbatim from RESULTS.md,
+whose sha256 at authoring time is `d27c8f2346d5f42a06200258b55bb33d6d058b8bb270ac8800fae0b74beb6d95`.
+Verify: sha256sum benchmarks/RESULTS.md — matching hash means this
+file's source content is unchanged; mismatch means RESULTS.md moved
+and this document must be regenerated before trusting it.
 
 ## Scope (read before trusting anything below)
 
