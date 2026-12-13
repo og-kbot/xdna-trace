@@ -322,6 +322,14 @@ the efficiency comparison at ±10% precision.
 
 ## Embeddings column (WO-3, 2026-12-13) — PROTOCOL-COMPARISON.md Amendment v0.9.1
 
+> **WO-2 erratum (2026-12-13):** the CPU cell below was later
+> reproduced at −23% (fresh-eyes, 26.0 kJ/10 docs) and a
+> pre-registered governor-pinned contrast (Amendment v0.10.0) did
+> NOT support the frequency-state attribution (1.6% median delta
+> < 10% threshold). The recorded 33.6 kJ median stands per the
+> freeze discipline; attribution remains OPEN — see the ledger
+> below for the full erratum.
+
 Pre-registration commit 5e9bc2f (BEFORE measurement). Harness
 `benchmarks/embed_baseline.py`, raw artifacts `runs/embed-2026-12-13/`
 (gitignored). Corpus: the exact 10 demo transcripts (unmodified);
@@ -480,3 +488,21 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
   session start, not per trial). The matrix above keeps the original
   recorded medians; both numbers stay recorded per the freeze
   discipline.
+  **WO-2 erratum (2026-12-13, Amendment v0.10.0 contrast run):** the
+  pre-registered governor-pinned contrast ran on the same session
+  discipline (3 measured trials per condition, warmup discarded,
+  per-trial `state` records shipped by the harness). Result:
+  as-found (powersave) median 25.4 kJ/10 docs (25089/27650/25351
+  mJ/doc), governor-pinned (performance) median 25.7 kJ/10 docs
+  (25672/26735/25749 mJ/doc) — a 1.6% median delta (< the pre-stated
+  10% threshold), wall identical (7.4–7.5 s/doc phase). Per the
+  committed outcome→conclusion map: **the governor-state hypothesis
+  is UNSUPPORTED; attribution stays OPEN**, with the governor pin
+  ruled out as sole cause and thermal/other machine state remaining
+  the named untested candidates. Both numbers stay recorded; the
+  matrix keeps the original recorded medians. Note: the as-found
+  condition of this run also landed at ~25 kJ, matching the
+  fresh-eyes session (26.0 kJ) rather than the original 33.6 kJ —
+  the cross-session state difference is real and persists today, it
+  is just not the governor. Raw artifacts:
+  `benchmarks/runs/state-contrast-20261213/` (gitignored).

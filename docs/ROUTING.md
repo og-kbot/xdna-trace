@@ -1,12 +1,14 @@
 # Should this workload run on the NPU?
 
 The measured routing table for this instrument. You have five minutes
-and one decision; this document is that decision. Source of truth is
+and one decision; this document is that decision. Chat workloads
+route as the summarization (decode-bound) class. Source of truth is
 [benchmarks/RESULTS.md](../benchmarks/RESULTS.md) — every number here
 is **copied verbatim** from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
-as of RESULTS.md @ `988a5536b47605b62a021d240d5c0f80cb289c8f`
+as of RESULTS.md @ `9a3f1987347f72ca168b9fb25f8a7098448fd562`
+(last commit touching RESULTS.md; verified byte-identical at HEAD)
 
 ## Scope (read before trusting anything below)
 
@@ -123,6 +125,24 @@ with the table:
   session start, not per trial). The matrix above keeps the original
   recorded medians; both numbers stay recorded per the freeze
   discipline.
+  **WO-2 erratum (2026-12-13, Amendment v0.10.0 contrast run):** the
+  pre-registered governor-pinned contrast ran on the same session
+  discipline (3 measured trials per condition, warmup discarded,
+  per-trial `state` records shipped by the harness). Result:
+  as-found (powersave) median 25.4 kJ/10 docs (25089/27650/25351
+  mJ/doc), governor-pinned (performance) median 25.7 kJ/10 docs
+  (25672/26735/25749 mJ/doc) — a 1.6% median delta (< the pre-stated
+  10% threshold), wall identical (7.4–7.5 s/doc phase). Per the
+  committed outcome→conclusion map: **the governor-state hypothesis
+  is UNSUPPORTED; attribution stays OPEN**, with the governor pin
+  ruled out as sole cause and thermal/other machine state remaining
+  the named untested candidates. Both numbers stay recorded; the
+  matrix keeps the original recorded medians. Note: the as-found
+  condition of this run also landed at ~25 kJ, matching the
+  fresh-eyes session (26.0 kJ) rather than the original 33.6 kJ —
+  the cross-session state difference is real and persists today, it
+  is just not the governor. Raw artifacts:
+  `benchmarks/runs/state-contrast-20261213/` (gitignored).
 
 ## Pointers
 

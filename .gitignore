@@ -8,3 +8,5 @@ xdna-trace-*.txt
 .pi-sessions/
 benchmarks/runs/
 benchmarks/sensor-spike-*.json
+runs/
+server.pid
