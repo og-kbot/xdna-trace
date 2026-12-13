@@ -22,8 +22,7 @@ writing, no packaged userspace tool turns it into evidence (see
 the adjacent-tools note below). Applications built on NPUs need
 that evidence to be measurable and debuggable.
 
-**Adjacent tools.** [xdna-prof]
-(https://github.com/ZhongYic00/xdna-prof) does static-schedule,
+**Adjacent tools.** [xdna-prof](https://github.com/ZhongYic00/xdna-prof) does static-schedule,
 VLIW and roofline analysis plus stream tracing for XDNA2 kernels,
 a kernel/scheduling-level view. It does not tie jobs to inference
 requests or price them per request; that causality layer is the

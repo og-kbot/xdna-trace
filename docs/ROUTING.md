@@ -14,8 +14,6 @@ and this document must be regenerated before trusting it.
 
 ## Scope (read before trusting anything below)
 
-## Scope (read before trusting anything below)
-
 **This table is one host (Ryzen AI 7 350), one model per workload
 class, three trials per cell, and the NPU plane is not
 like-for-like with the CPU/iGPU plane.** Measured session-to-session
