@@ -136,6 +136,62 @@ This amendment is committed first; the harness code follows it.
   delta either way). Trials/warmup/trim/background-load discipline:
   unchanged, mirrored from the CPU harness.
 
+## Amendment v0.9.1: embeddings class (pre-registered BEFORE measurement)
+
+Written before any embeddings number exists on this branch. Committed
+FIRST; the harness (`benchmarks/embed_baseline.py`) follows it.
+
+- **Models pinned per backend.** NPU: Lemonade/FLM checkpoint
+  `embed-gemma:300m` (served id `embed-gemma-300m-FLM`, recipe `flm`,
+  labels `["embeddings"]`; FLM does not expose its internal
+  quantization — recorded as unknown). CPU and iGPU: the only GGUF
+  published for this model,
+  `ggml-org/embeddinggemma-300M-GGUF` → `embeddinggemma-300M-Q8_0.gguf`,
+  sha256 `b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63`.
+  **Exact weight parity across backends is NOT achievable** (the NPU
+  quant is not publishable by FLM). The equivalence is therefore
+  defined as: same model family (Gemma EmbeddingGemma), same size
+  class (300M), same output dimension (768, verified on every backend
+  before measurement). This statement is repeated on every figure and
+  table in RESULTS.md. Pins: llama.cpp builds = the same two builds as
+  the summarization columns (`/usr/bin/llama-server`, CPU-only, and
+  the `GGML_VULKAN=ON` build; both 1.1.1-dev build 12977,
+  commit 1579b02545); server flags `-c 2048 -b 2048 -ub 2048
+  --parallel 1 --embeddings`, iGPU additionally `-ngl 99`; FLM flags
+  not exposed (server-side, recorded as unknown). One server live at
+  a time (background-load discipline).
+- **Equivalence gate (pass criteria, pinned before data):** same
+  documents (the 10 files in `benchmarks/demo-data/`, the exact
+  summarization-payload corpus, no new content), same dimension, and
+  a cosine spot-check of the iGPU and NPU embedding sets against the
+  CPU reference: **mean cosine >= 0.99** required for comparability.
+  Justification: backend-only numeric differences (accumulation
+  order, quantization of an otherwise identical model) perturb
+  L2-normalized embeddings by well under 1e-3 — 0.99 leaves ~100x
+  headroom while still catching a wrong model, wrong pooling, or a
+  normalization mismatch (those fail at ~0.7-0.9). Applied to iGPU vs
+  CPU as a hard gate (identical GGUF, only backend numerics differ);
+  applied to NPU vs CPU with the caveat that the NPU quant differs,
+  so a failure there is recorded as "equivalence not demonstrated
+  cross-quant", not as hardware error.
+- **Plane statement (unchanged asymmetry):** the NPU column =
+  amdxdna driver plane (asymmetric, excludes CPU/SoC orchestration);
+  the CPU and iGPU columns = RAPL package-0 (shared plane; same
+  statement as the iGPU summarization amendment above).
+- **Metrics pinned:** docs/sec (corpus wall / 10) and mJ/doc
+  (trial energy / 10), per batch size in {1, 4, 8}; median + IQR
+  over >=3 measured trials after 1 discarded warmup trial per cell.
+  A batch-B trial = the 10 docs sent as ceil(10/B) concurrent
+  requests of B inputs each.
+- **Batch-scaling pre-registration:** the summarization-class
+  finding — FLM serializes concurrent requests (wall 3.8 -> 16.0 ->
+  32.3 s at batch 1/4/8; no batch correction in the fleet formula) —
+  is re-checked here. Verdict recorded either way: confirms, refutes,
+  or partial (throughput gain present but sublinear).
+- **Valid failure outcome:** "FLM embeddings endpoint not usable for
+  batched measurement" is a first-class outcome; the column stops
+  there and is recorded as such.
+
 ## Non-goals (unchanged)
 
 No accuracy claims vs external metrology. No per-request CPU
