@@ -79,6 +79,12 @@ deltas within a capture are trustworthy, absolutes are not.
    issues filed with "it's slow" are not. This tool exists for
    testing and troubleshooting, and because no equivalent tool
    could be found.
+   - In use: a documentation patch for the amdxdna driver,
+     prepared with evidence this tool generated, is under review
+     on dri-devel (submitted 2026-12-12; lore thread:
+     https://lore.kernel.org/dri-devel/ — search amdxdna doc
+     patch, 2026-12). Status stated as review, not acceptance;
+     this entry updates when it lands.
 3. **Regression gates.** Fixture corpus + paired tok/s benchmarks run
    headless in CI — a TUI monitor cannot gate a build.
 
