@@ -51,11 +51,14 @@ repeatable and is what lets the equivalence gate detect divergence.
 
 The comparison task is "summarize meeting transcripts": 10 prompt
 payloads, `stream: true`, `stream_options.include_usage: true`,
-`max_tokens: 128`, greedy. On the reference host these live in the
-campaign tree (`tasks/demo-fresh-eyes/scratch/run2/payloads/`,
-clearly labeled synthetic, seed 20261210). For your own corpus:
-same shape, same max_tokens, and it must be the SAME corpus you fed
-the NPU side — the equivalence gate is meaningless otherwise.
+`max_tokens: 128`, greedy. On the reference host the corpus lives
+OUTSIDE this repo, in the campaign tree, at the ABSOLUTE path
+`~/labs/projects/npu-campaign/tasks/demo-fresh-eyes/scratch/run2/payloads/`
+(clearly labeled synthetic, seed 20261210); the pinned model file
+lives at `~/models/gguf/gemma-3-1b-it-Q4_K_M.gguf` (sha256
+8ccc5cd1...135 — verify before launch). For your own corpus: same
+shape, same max_tokens, and it must be the SAME corpus you fed the
+NPU side — the equivalence gate is meaningless otherwise.
 
 ### RAPL read access (do this before the first run)
 
@@ -107,6 +110,32 @@ token counts from the usage chunks. ~12 minutes wall time. It writes
 Reference outcome (2026-12-12, for calibration — yours will differ
 with hardware/model): CPU median 61.1 J/task, 581 mJ/tok vs NPU
 7.6 J/task frozen-boundary → 8.0x (benchmarks/RESULTS.md).
+
+## iGPU (Vulkan) column — differences from the CPU path
+
+The iGPU harness (benchmarks/igpu_baseline.py, protocol amendment
+v0.9.0) follows the same discipline with these differences:
+
+- Server: the Vulkan build of llama.cpp at the pinned source
+  commit (reference host: ~/labs/projects/llama-vulkan-build,
+  binary at build/bin/llama-server; upstream v1.1.1 ships no
+  Linux binaries and the AUR vulkan package conflicts with the
+  pinned CPU-only one). Port 13307.
+- Flags: -ngl 99 (all layers on GPU) and NO -t flag — the GPU
+  path is not thread-pinned (the recorded run let it default;
+  n_threads=8 appears in the server log). Do not copy the CPU
+  template's -t "$(nproc)".
+- Verifying device assignment: the ggml init log prints the
+  "all layers assigned to Vulkan0" line only at verbosity 10.
+  At default verbosity, verify offload behaviorally instead
+  (decode tok/s well above CPU, TTFT ~0.04 s) and/or via
+  vulkaninfo device match.
+- Output convention: runs write under benchmarks/runs/igpu-<date>/
+  (gitignored). Warmup trial 0 runs even for a single measured
+  trial — budget ~50 s for it.
+- Smoke sanity anchor: the correct reference is the recorded
+  artifacts (105 tok/task, ~2.8 s/request end-to-end on CPU),
+  not any figure in older drafts of this guide.
 
 ## Honesty rules this guide inherits
 
