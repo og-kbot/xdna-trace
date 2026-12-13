@@ -465,8 +465,9 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
 
 - **WO-1 iGPU cell: reproduced twice independently — PASS.**
   Single-trial fresh-eyes runs measured 95.3 J and 98.0 J per batch
-  against the recorded 95.3 J median; pass window ±15% around the
-  recorded median → both runs inside ([81.0, 109.6] J). Identical
+  against the recorded 95.3 J median; pre-stated pass window
+  [80, 105] J → both runs inside (95.3 exact, 98.0 near the top).
+  Identical
   greedy token streams across reproductions.
 - **WO-3 embeddings CPU cell: reproduced at −23% — PASS-window FAIL,
   recorded as such.** Fresh-eyes rerun: median 26.0 kJ/10 docs
