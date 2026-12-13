@@ -35,5 +35,5 @@ any number you produce.
 
 Note: `bench_matrix.py` reads the system journal
 (`journalctl -t lemond`) while `correlate` documents the user
-journal (`journalctl --user -u lemond`) — pass the right source
+journal (`journalctl --user -u lemond`). Pass the right source
 for what you are running.

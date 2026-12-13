@@ -3,7 +3,7 @@
 The measured routing table for this instrument. Chat workloads
 route as the summarization (decode-bound) class. Source of truth is
 [benchmarks/RESULTS.md](../benchmarks/RESULTS.md). Every number here
-is **copied verbatim** from it, not re-derived. If this file and
+is copied verbatim from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
 as of PR #32 (prose pass extended): numbers copied verbatim from
@@ -87,7 +87,7 @@ direction-only. Details in every section that follows.
 
 Copied verbatim from RESULTS.md's matrix section.
 Decode-heavy chat workloads route as the summarization
-(decode-bound) class — see that row.
+(decode-bound) class; see that row.
 
 - **Summarization (decode-bound): NPU.** 8.0× less energy than CPU,
   12.5× less than iGPU, ~1.7× faster. iGPU saves nothing over plain
@@ -98,7 +98,7 @@ Decode-heavy chat workloads route as the summarization
   (cosine FAIL cross-quant) is accepted for the use case.
 - **Generalizing (one host, one model per class):**
   on this APU, decode-bound LLM inference gains nothing from the iGPU
-  (shared DDR5 — no bandwidth advantage over the CPU cores);
+  (shared DDR5: no bandwidth advantage over the CPU cores);
   compute-bound prefill does. Planes are asymmetric for the NPU
   column.
 
@@ -112,7 +112,7 @@ measurements:
   (frozen boundary, per the fleet formula in the campaign evidence
   pack).
 - Embeddings per 1k docs: CPU **33.6 kJ**; iGPU 12.7 kJ; NPU ~0.65 kJ
-  IF the equivalence caveat is accepted — direction-credible,
+  IF the equivalence caveat is accepted: direction-credible,
   magnitude-incommensurable (FLM quant undisclosed); say exactly
   that, do not put the NPU figure in a fleet formula.
 
@@ -126,9 +126,9 @@ with the table:
   against the recorded 95.3 J median; pre-stated pass window
   [80, 105] J → both runs inside (95.3 exact, 98.0 near the top).
   Identical greedy token streams across reproductions.
-- **WO-3 embeddings CPU cell: reproduced at −23% — PASS-window FAIL,
+- **WO-3 embeddings CPU cell: reproduced at −23%: PASS-window FAIL,
   recorded as such.** Fresh-eyes rerun: median 26.0 J/doc
-  (26073/25997/25682 mJ/doc — tight IQR) vs the recorded 33.6 J/doc
+  (26073/25997/25682 mJ/doc, tight IQR) vs the recorded 33.6 J/doc
   (−22.7%), wall 7.5 s vs ~9.1 s (~18% faster), dims PASS. Not
   contamination: timestamps separate the sessions cleanly. The
   cause is a systematic cross-session machine-state difference;

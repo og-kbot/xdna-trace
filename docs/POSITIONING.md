@@ -1,4 +1,4 @@
-# POSITIONING — deeper background
+# POSITIONING: deeper background
 
 README.md is the operating manual. This document is the background:
 why the tool exists, what it refuses to be, and the contracts around
@@ -30,7 +30,7 @@ resulting evidence, and the maintainer of this repo, six months from
 now, when a workload running against the NPU regresses and the
 question is whether it was the workload, the driver, or the firmware.
 Not for Windows NPU users, other accelerator vendors, or anyone
-wanting a live dashboard. What triggers a install in practice: a
+wanting a live dashboard. What triggers an install in practice: a
 maintainer on a FastFlowLM/Lemonade or amdxdna issue asks for a
 trace; the author's own workload regresses; someone searches for
 amdxdna request-level evidence. The audience is small; the triggers
@@ -133,7 +133,7 @@ inside the span and the job's owning process matches the span's
 `serving pid`. Jobs outside every span stay in `report`'s
 whole-window numbers; nothing is dropped, nothing is force-fitted.
 
-### 4. Timezone identity, not just offset
+### 4. Timezone identity and offset
 
 An offset alone is ambiguous across DST boundaries. Adapters that
 read journald output should capture the producing host's timezone
