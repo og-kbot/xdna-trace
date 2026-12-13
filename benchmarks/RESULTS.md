@@ -396,3 +396,86 @@ class lacks — noted, not a refutation). CPU/iGPU are pinned
   commensurable and must not enter the fleet formula as-is.
 - Batch scaling buys nothing on any backend (CPU/iGPU flat by pin;
   NPU +34% max) — pre-registered serialization verdict CONFIRMS.
+
+## Workload × backend matrix (WO-4, 2026-12-14) — all numbers copied
+## verbatim from the sections above; no re-derivation, no new runs
+
+Medians (IQR) over the valid measured runs of each section: n=3
+trials per summarization cell, n=3 per embeddings cell (batch-1 row,
+the fleet-formula row). Every cell carries its plane; the NPU plane
+is asymmetric on both workloads.
+
+### Summarization (decode-bound; 10 transcripts, gemma3-1b)
+
+| backend | J/task | mJ/tok | wall/task | plane |
+|---|---|---|---|---|
+| CPU (llama.cpp) | **61.1** (60.8–73.8) | 581 | 4.8 s | RAPL package-0 |
+| iGPU (Vulkan, Radeon 860M) | 95.3 (88.9–95.8) | 892 | 4.54 s | RAPL package-0 (shared with CPU) |
+| NPU (FLM) | **7.61** at frozen boundary (b); 4.99 request-level (a) | 74.5 (b) / 48.9 (a) | 2.9 s | amdxdna driver ⚠ asymmetric |
+
+NPU is **8.0× less energy than CPU and 12.5× less than iGPU** at the
+frozen boundary; within the shared package-0 plane the iGPU costs
+~56% MORE energy than plain CPU for ~5% less wall time. Planes
+asymmetric for the NPU row: the true system ratio lies between the
+(a) and (b) ratios.
+
+### Embeddings / indexing (prefill-bound; 10 transcripts, batch 1)
+
+| backend | J/doc | docs/s | plane |
+|---|---|---|---|
+| CPU (llama.cpp) | 33.6 (33.2–34.1) | 1.10 | RAPL package-0 |
+| iGPU (Vulkan, Radeon 860M) | **12.7** (12.3–15.2) | 3.23 | RAPL package-0 (shared with CPU) |
+| NPU (FLM) | 0.655 (0.653–0.659) ⚠ **equivalence gate FAIL** | 1.04 | amdxdna driver ⚠ asymmetric, not equivalence-gated |
+
+The NPU column's ⚠ is not a footnote: the pre-registered cosine gate
+FAILED cross-quant (0.9746 < 0.99), so the NPU embeddings figure is
+direction-credible, magnitude-INCOMMENSURABLE (FLM quant undisclosed)
+and must not enter the fleet formula as-is. Within the shared plane,
+the iGPU is 2.6× less energy per doc than CPU and ~3× faster — the
+only workload where the iGPU pays. FLM serialization CONFIRMED across
+both classes (no batch correction in fleet formulas; summarization
+finding re-confirmed on embeddings by Amendment v0.9.1).
+
+### Routing verdict — which backend for workload X
+
+- **Summarization (decode-bound): NPU.** 8.0× less energy than CPU,
+  12.5× less than iGPU, ~1.7× faster. iGPU saves nothing over plain
+  CPU on energy and is a slight penalty.
+- **Embeddings/indexing (prefill-bound): iGPU first.** 2.6× less
+  energy than CPU, ~3× faster — the only workload where the iGPU
+  pays. NPU is cheaper still, but only if the equivalence caveat
+  (cosine FAIL cross-quant) is accepted for the use case.
+- **Generalizing (stated carefully, one host, one model per class):**
+  on this APU, decode-bound LLM inference gains nothing from the iGPU
+  (shared DDR5 — no bandwidth advantage over the CPU cores);
+  compute-bound prefill does. Planes are asymmetric for the NPU
+  column — stated once more here, stated on every row above.
+
+### Fleet math (frozen boundary; parametric, labeled placeholders)
+
+- Summarization: ~(61.1 − 7.6) J × 100 tasks/day ≈ **5.4 kJ/day/seat**
+  (frozen boundary, per the fleet formula in the campaign evidence
+  pack).
+- Embeddings per 1k docs: CPU **33.6 kJ**; iGPU 12.7 kJ; NPU ~0.6 kJ
+  IF the equivalence caveat is accepted — direction-credible,
+  magnitude-incommensurable (FLM quant undisclosed); say exactly
+  that, do not put the NPU figure in a fleet formula.
+
+### Reproducibility ledger — both outcomes, no spin
+
+- **WO-1 iGPU cell: reproduced twice independently — PASS.**
+  Single-trial fresh-eyes runs measured 95.3 J and 98.0 J per batch
+  against the recorded 95.3 J median; pass window ±15% around the
+  recorded median → both runs inside ([81.0, 109.6] J). Identical
+  greedy token streams across reproductions.
+- **WO-3 embeddings CPU cell: reproduced at −23% — PASS-window FAIL,
+  recorded as such.** Fresh-eyes rerun: median 26.0 kJ/10 docs
+  (26073/25997/25682 mJ/doc — tight IQR) vs the recorded 33.6 kJ
+  (−22.7%), wall 7.5 s vs ~9.1 s (~18% faster), dims PASS. Not
+  contamination: timestamps separate the sessions cleanly. This is a
+  systematic cross-session machine-state difference; attribution open
+  (frequency/thermal state — per-trial cpufreq capture is the named
+  open item; the repro captured a single MHz/governor snapshot at
+  session start, not per trial). The matrix above keeps the original
+  recorded medians; both numbers stay recorded per the freeze
+  discipline.

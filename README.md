@@ -272,6 +272,17 @@ workload (4k prompts, concurrent requests, batch embeddings) the
 interleaved A/B delta was -0.36% — noise. Treat both numbers as
 single-host indications, not guarantees.
 
+Backend comparison (one host, one model per workload class, planes
+labeled): summarization/decode-bound → the NPU is 8.0× less energy
+than CPU per task at the frozen boundary; the iGPU is a measured
+honest negative (+56% package energy vs CPU). Embeddings/prefill-bound
+→ the iGPU is 2.6× less energy than CPU and ~3× faster; the NPU is
+cheapest but equivalence-flagged (cross-quant cosine gate FAIL).
+Full matrix, caveats, and reproducibility ledger:
+[benchmarks/RESULTS.md](benchmarks/RESULTS.md) — the pre-2026-12-12
+"9.6×" headline is superseded there (cold-start outlier in its
+median), not hidden.
+
 ## Privacy
 
 Traces and reports contain identifiers from your machine: process
