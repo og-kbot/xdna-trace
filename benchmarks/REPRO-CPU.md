@@ -57,6 +57,20 @@ clearly labeled synthetic, seed 20261210). For your own corpus:
 same shape, same max_tokens, and it must be the SAME corpus you fed
 the NPU side — the equivalence gate is meaningless otherwise.
 
+### RAPL read access (do this before the first run)
+
+`energy_uj` and `max_energy_range_uj` are root-readable (0400) by
+default; the harness needs unprivileged read access:
+
+    # one-session fix:
+    sudo chmod a+r /sys/class/powercap/intel-rapl:0/{energy_uj,max_energy_range_uj}
+    # persistent fix (survives reboot) - udev rule:
+    echo 'ACTION=="add", SUBSYSTEM="powercap", KERNEL=="intel-rapl:0", RUN+="/bin/chmod a+r energy_uj max_energy_range_uj"' \
+      | sudo tee /etc/udev/rules.d/99-rapl-read.rules
+
+(The reference runs used the one-session chmod; note that sysfs
+permissions reset at reboot unless the udev rule is installed.)
+
 ## Step 4 — Run: bracketing + warmup + trials
 
 ```bash
