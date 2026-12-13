@@ -198,3 +198,56 @@ FIRST; the harness (`benchmarks/embed_baseline.py`) follows it.
 No accuracy claims vs external metrology. No per-request CPU
 attribution (task-level only). No second runtime beyond llama.cpp
 without a stated reason.
+
+## Amendment v0.10.0: machine-state contrast experiment (pre-registered BEFORE measurement)
+
+Written 2026-12-13 (WO-2). Committed FIRST; the runs follow it. No
+run of this experiment exists at commit time.
+
+**Background.** The WO-3 fresh-eyes reproduction measured CPU
+embeddings batch-1 at 26.0 kJ/10 docs vs the recorded 33.6 kJ
+(-22.7%, outside the ±15% task-level window), tight trial IQR, wall
+~18% faster. Contamination is ruled out by timestamps (sessions are
+cleanly separated). The repro's single MHz/governor snapshot at
+session start is *consistent with* a CPU frequency/thermal machine-
+state difference, but does not prove it. Attribution was recorded as
+OPEN in the ledger.
+
+**Experiment.** 3-trial CPU embeddings batch-1 runs (1 discarded
+warmup per condition, protocol §5 unchanged; same in-repo transcript
+corpus, same pinned server flags, one server live at a time), under
+>= 2 conditions:
+
+1. **as-found**: whatever governor/thermal state the session starts
+   in, recorded per trial (the harness now ships a per-trial `state`
+   record: per-CPU MHz, k10temp Tctl, governor).
+2. **contrast: governor pinned to `performance`** (all CPUs, via
+   `sudo cpupower frequency-set -g performance`, verified by re-read
+   before the run; restored to `powersave` after).
+
+Why governor pin and not thermal soak: the thermal-soak condition is
+not controllable within one session (ambient and package temperature
+drift over hours and cannot be pinned, only waited for), whereas the
+governor is a software pin — deterministic to set, reversible, and
+verifiable; and it is the mechanism the single MHz snapshot points
+at. Thermal state is still RECORDED per trial (Tctl) so a
+governor-vs-thermal confound is visible in the data rather than
+assumed away.
+
+**Pre-stated outcome -> conclusion map (committed before the runs):**
+
+- IF the condition medians (J/doc, as-found vs governor-pinned)
+  differ by >= 10% AND wall/doc moves the same direction THEN the
+  WO-3 -23% is a characterized machine-state effect: report the
+  coefficient (J/doc per governor state) and update the ledger from
+  "attribution open" to "machine-state characterized".
+- IF the medians differ by < 10% THEN the state hypothesis is
+  UNSUPPORTED: attribution stays OPEN (recorded as such), with the
+  governor pin ruled out as sole cause and thermal state remaining
+  as the named untested candidate.
+- Any outcome outside this map (e.g. medians differ >= 10% but wall
+  moves oppositely; runs invalid; governor pin unsupported on this
+  host) is recorded as an ANOMALY, not reshaped into a conclusion.
+  Failures (hwmon missing, governor pin unsupported) are recorded,
+  not worked around silently. Both outcomes are first-class; both
+  numbers stay recorded per the freeze discipline.
