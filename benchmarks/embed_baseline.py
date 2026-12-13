@@ -112,7 +112,13 @@ def burst(url, model, groups):
             data, _ = embed_once(url, model, texts)
             dims[i] = [len(e["embedding"]) for e in data["data"]]
         except Exception as e:                      # noqa: BLE001
-            dims[i] = f"error: {e}"
+            body = ""
+            if hasattr(e, "read"):
+                try:
+                    body = e.read().decode()[:300]
+                except Exception:                   # noqa: BLE001
+                    pass
+            dims[i] = f"error: {e} :: {body}"
 
     t0 = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(
@@ -155,7 +161,8 @@ def npu_trial(url, model_api, groups):
     capped = t_cut is not None
     t_cut = t_cut or (samples[-1][0] if samples else t_start)
     mJ = xpower.energy_mj(
-        samples, t_start, t_cut) if len(samples) >= 2 else None
+        [(t * 1e6, p) for t, p in samples],          # s -> µs
+        t_start * 1e6, t_cut * 1e6) if len(samples) >= 2 else None
     return {"plane_mJ": mJ, "idle_mw": idle_mw,
             "t_cut_s": round(t_cut - t_start, 1), "capped": capped,
             "dims": dims, "wall_s": round(wall, 3),
@@ -177,7 +184,7 @@ def rapl_trial(url, model_api, groups):
     th.start()
     time.sleep(BASE_S)
     t_start = time.monotonic()
-    dims, wall = burst(url, model, groups)
+    dims, wall = burst(url, model_api, groups)
     t_req_end = time.monotonic() - t_start
     time.sleep(TAIL_S)
     stop.set()
@@ -274,7 +281,9 @@ def main():
                          (" -ngl 99" if args.backend == "igpu" else "")),
                "trials": 1 + args.trials, "cells": []}
     for batch in args.batches:
-        groups = partition(N_DOCS, batch)
+        # partition returns index groups; requests carry the doc text
+        groups = [[docs[i] for i in g]
+                  for g in partition(N_DOCS, batch)]
         cells = []
         # warmup trial 0: run + discarded BEFORE measurement, always
         w = (npu_trial if args.backend == "npu" else rapl_trial)(

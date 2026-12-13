@@ -319,3 +319,80 @@ frozen boundary, amdxdna plane — asymmetric) remains the only offload
 that actually saves energy on this host.** Vulkan IS viable on this
 stack (no fallback, equivalence gate passed) — it just does not win
 the efficiency comparison at ±10% precision.
+
+## Embeddings column (WO-3, 2026-12-13) — PROTOCOL-COMPARISON.md Amendment v0.9.1
+
+Pre-registration commit 5e9bc2f (BEFORE measurement). Harness
+`benchmarks/embed_baseline.py`, raw artifacts `runs/embed-2026-12-13/`
+(gitignored). Corpus: the exact 10 demo transcripts (unmodified);
+model pins repeated here per the amendment: NPU = FLM
+`embed-gemma:300m` (quant unknown); CPU/iGPU =
+`embeddinggemma-300M-Q8_0.gguf` sha256 `b5ce9d77…90d63`, llama.cpp
+1.1.1-dev build 12977 (1579b02545), flags `-c 2048 -b 2048 -ub 2048
+--parallel 1 --embeddings` (+`-ngl 99` iGPU). Equivalence gate
+(pre-registered): mean cosine ≥ 0.99 vs CPU reference. Planes: NPU =
+amdxdna driver (asymmetric); CPU/iGPU = RAPL package-0 (shared).
+
+Invalid runs recorded, not retried into compliance:
+
+- NPU first run: harness bug (doc indices sent as `input` items) →
+  10×400, recorded as INVALID (`embed-npu.invalid-energy-units.json`
+  also captures an earlier 1000× energy-unit bug run — both kept).
+- Fixed harness; all 27 measured trials below are from the valid runs.
+- One leftover llama-server (an untracked `/tmp/igpu-repro` chat
+  server on 13307) was found running at session start and was stopped
+  before measurement (background-load discipline); it belonged to a
+  merged repro, not to this branch.
+
+Cosine spot-check (10 docs, gate 0.99):
+
+- iGPU vs CPU: mean 0.99955 (per-doc 0.9993–0.9997) → **PASS**
+  (identical GGUF; residual = backend numerics only) → COMPARABLE.
+- NPU vs CPU: mean 0.97457 (per-doc 0.9712–0.9783) → **FAIL** of the
+  pre-registered gate. Tightly clustered ~0.975, dim 768 — consistent
+  with FLM's undisclosed quantization/prompt handling differing from
+  Q8_0, not with a wrong model. **NPU figures below are reported but
+  equivalence is NOT demonstrated cross-quant**; the cross-plane
+  headline carries that flag.
+
+### Results — mJ/doc and docs/sec (median + IQR, n=3, warmup discarded)
+
+| backend | batch | mJ/doc | docs/s | plane |
+|---|---|---|---|---|
+| NPU (FLM) | 1 | 654.8 (652.7–659.2) | 1.04 (1.03–1.04) | amdxdna ⚠ not equivalence-gated |
+| NPU (FLM) | 4 | 601.1 (593.8–603.8) | 1.35 (1.33–1.37) | amdxdna ⚠ |
+| NPU (FLM) | 8 | 595.9 (557.6–1005.3)* | 1.39 (1.35–1.43) | amdxdna ⚠ |
+| CPU | 1 | 33636 (33223–34130) | 1.10 (1.10–1.11) | RAPL package-0 |
+| CPU | 4 | 33049 (33014–33582) | 1.08 (1.08–1.10) | RAPL package-0 |
+| CPU | 8 | 33302 (31239–35002) | 1.08 (1.08–1.09) | RAPL package-0 |
+| iGPU (Vulkan) | 1 | 12706 (12343–15237) | 3.23 (3.03–3.57) | RAPL package-0 |
+| iGPU (Vulkan) | 4 | 12701 (12378–13178) | 3.03 (2.94–3.23) | RAPL package-0 |
+| iGPU (Vulkan) | 8 | 11743 (11455–12004) | 3.23 (3.23–3.45) | RAPL package-0 |
+
+\* batch-8 NPU trial 3 = 10053 mJ vs 5576/5959 for trials 1–2 —
+recorded as measured (no post-hoc rejection); median absorbs it, the
+IQR reflects it.
+
+### Serialization re-check (pre-registered in Amendment v0.9.1)
+
+**Verdict: CONFIRMS the summarization-class finding** — concurrent
+requests serialize on FLM; no batch correction belongs in the fleet
+formula. Evidence: NPU batch-1 (10 concurrent 1-doc requests) wall
+9.6 s ≈ 10× the single-request latency; throughput moves 1.04 → 1.39
+docs/s for 8× batch, far below linear. The in-request batching the
+endpoint adds is worth only +34% docs/s (a partial effect the chat
+class lacks — noted, not a refutation). CPU/iGPU are pinned
+`--parallel 1` and are flat by construction.
+
+### Honest headline
+
+- Within the shared package-0 plane: iGPU beats CPU 2.6× on energy
+  per doc (12.7 vs 33.6 J/doc) and ~3× on docs/sec — for embeddings,
+  unlike the summarization class, Vulkan offload IS the efficiency
+  move inside the package budget.
+- Cross-plane (⚠ asymmetric, NPU equivalence gate FAILED at 0.9746):
+  FLM reports ~19–21× less energy per doc than iGPU package-0 and
+  ~51× less than CPU. Direction is credible; magnitude is NOT
+  commensurable and must not enter the fleet formula as-is.
+- Batch scaling buys nothing on any backend (CPU/iGPU flat by pin;
+  NPU +34% max) — pre-registered serialization verdict CONFIRMS.
