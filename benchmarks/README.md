@@ -5,7 +5,7 @@ The scripts that produced the numbers in
 AI 7 350, Lemonade on 127.0.0.1:13305, `gemma3-1b-FLM` and
 `qwen3-it-4b-FLM`, RAPL package-0, and llama.cpp builds at paths
 set in `embed-servers.sh`. Running them elsewhere requires
-editing those paths and re-validating pins — see
+editing those paths and re-validating pins. See
 [PROTOCOL-COMPARISON.md](PROTOCOL-COMPARISON.md) before trusting
 any number you produce.
 

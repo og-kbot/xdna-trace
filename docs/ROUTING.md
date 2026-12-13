@@ -2,7 +2,7 @@
 
 The measured routing table for this instrument. Chat workloads
 route as the summarization (decode-bound) class. Source of truth is
-[benchmarks/RESULTS.md](../benchmarks/RESULTS.md) — every number here
+[benchmarks/RESULTS.md](../benchmarks/RESULTS.md). Every number here
 is **copied verbatim** from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
@@ -29,12 +29,12 @@ direction-only. Details in every section that follows.
   measurements, not fleet-wide laws.
 - **Plane asymmetry.** CPU and iGPU share the same measurement plane
   (RAPL package-0, includes SoC/RAM). The NPU row is the amdxdna
-  driver plane, which excludes CPU orchestration — the comparison is
+  driver plane, which excludes CPU orchestration. The comparison is
   asymmetric, and the *true* system ratio lies **between the (a)
   request-level and (b) frozen-boundary numbers**. This caveat travels
   at full weight with every NPU figure below.
 - FLM serializes concurrent requests on both workload classes
-  (measured, pre-registered verdict) — **no batch correction belongs
+  (measured, pre-registered verdict). **No batch correction belongs
   in fleet formulas**.
 - Measurement context (trace overhead, power overlay validation) is in
   [RESULTS.md](../benchmarks/RESULTS.md); the corpus and how to
@@ -54,13 +54,13 @@ direction-only. Details in every section that follows.
 - Margin: NPU is **8.0× less energy than CPU and 12.5× less than
   iGPU** at the frozen boundary, ~1.7× faster per task.
 - Measurement plane: CPU/iGPU = RAPL package-0 (shared); NPU =
-  amdxdna driver ⚠ asymmetric — the true system ratio lies between the
+  amdxdna driver ⚠ asymmetric; the true system ratio lies between the
   (a) and (b) ratios.
 - Confidence: n=3 trials per cell, medians ± IQR over valid runs;
   reproduced twice independently by fresh eyes (see ledger below).
 - Caveats: single host, single model. Within the shared package-0
   plane the iGPU costs ~56% MORE energy than plain CPU for ~5% less
-  wall time — routing decode-bound work to the iGPU buys nothing.
+  wall time. Routing decode-bound work to the iGPU buys nothing.
 
 ## Embeddings / indexing (prefill-bound; 10 transcripts, batch 1)
 
@@ -77,7 +77,7 @@ direction-only. Details in every section that follows.
   amdxdna driver ⚠ asymmetric.
 - Confidence: n=3 per cell. iGPU-vs-CPU cosine equivalence PASSED
   (0.99955). **The NPU embeddings cross-quant equivalence gate
-  FAILED** (mean cosine 0.9746 < 0.99 pre-registered gate) — the NPU
+  FAILED** (mean cosine 0.9746 < 0.99 pre-registered gate); the NPU
   figure is direction-credible, magnitude-INCOMMENSURABLE (FLM quant
   undisclosed), and must not enter the fleet formula as-is. The NPU
   is cheaper still on paper, but only if that caveat is acceptable for
@@ -95,7 +95,7 @@ Decode-heavy chat workloads route as the summarization
   12.5× less than iGPU, ~1.7× faster. iGPU saves nothing over plain
   CPU on energy and is a slight penalty.
 - **Embeddings/indexing (prefill-bound): iGPU first.** 2.6× less
-  energy than CPU, ~3× faster — the only workload where the iGPU
+  energy than CPU, ~3× faster. It is the only workload where the iGPU
   pays. NPU is cheaper still, but only if the equivalence caveat
   (cosine FAIL cross-quant) is accepted for the use case.
 - **Generalizing (one host, one model per class):**
@@ -107,7 +107,7 @@ Decode-heavy chat workloads route as the summarization
 ## Fleet math (frozen boundary; parametric, labeled placeholders)
 
 Copied verbatim from RESULTS.md's matrix section. These figures are
-**parametric and labeled as such** — placeholder assumptions, not
+**parametric and labeled as such**. They are placeholder assumptions, not
 measurements:
 
 - Summarization: ~(61.1 − 7.6) J × 100 tasks/day ≈ **5.4 kJ/day/seat**
