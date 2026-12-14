@@ -30,8 +30,13 @@ KNOWN_EVENTS = (
 # event NAME but breaks attribution — probe() must catch that even
 # though the event set looks unchanged (the v7.2 amdxdna tracing
 # rework is exactly this case).
+#
+# xdna_job: kernel 7.3.8 renamed the format field `hwctx` to
+# `name` (print fmt unchanged: "%s seq#:%llu"). The text parser
+# keys on the printed string, so either field name satisfies the
+# requirement; a format with neither is real drift.
 REQUIRED_FIELDS = {
-    "xdna_job": ("hwctx",),
+    "xdna_job": ("hwctx", "name"),
 }
 
 
@@ -113,7 +118,20 @@ def check_fields(formats):
     drift = []
     for name, fields in REQUIRED_FIELDS.items():
         text = formats.get(name, "")
-        for field in fields:
-            if not re.search(r"field:%s\b" % re.escape(field), text):
-                drift.append(f"{name}.{field}")
+        # Any-of: at least one acceptable field name must be
+        # present (e.g. xdna_job hwctx pre-7.3.8, name after).
+        # Real format lines look like
+        # "field:__data_loc char[] name;" — the field NAME is
+        # the last token before ';', not the token after
+        # "field:". (Synthetic fixtures write
+        # "field:hwctx u32;"; both shapes must match.)
+        if not any(
+            re.search(
+                r"field:(?:%s\b|[^\n;]*\b%s\s*;)"
+                % (re.escape(f), re.escape(f)),
+                text,
+            )
+            for f in fields
+        ):
+            drift.append(f"{name}.{fields[0]}")
     return drift
