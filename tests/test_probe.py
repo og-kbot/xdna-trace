@@ -68,3 +68,15 @@ def test_check_fields_unit():
     drift = tracepoints.check_fields({"xdna_job": "field:ctx_id u32;\n"})
     assert drift == ["xdna_job.hwctx"]
     assert tracepoints.check_fields({}) == ["xdna_job.hwctx"]
+
+def test_check_fields_matches_real_data_loc_shape():
+    from xdna_trace import tracepoints
+    # Real 7.3.8 format: "field:__data_loc char[] name;" — name is
+    # the last token before ';'. Synthetic fixtures write the
+    # opposite shape; both must be accepted.
+    real = "field:__data_loc char[] name;\nfield:u64 seq;\n"
+    assert tracepoints.check_fields({"xdna_job": real}) == []
+    old_real = "field:__data_loc char[] hwctx;\n"
+    assert tracepoints.check_fields({"xdna_job": old_real}) == []
+    neither = "field:__data_loc char[] other;\n"
+    assert tracepoints.check_fields({"xdna_job": neither}) == ["xdna_job.hwctx"]
