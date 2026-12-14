@@ -509,3 +509,42 @@ finding re-confirmed on embeddings by Amendment v0.9.1).
     real and persists today; it is not the governor.
   - raw artifacts: `benchmarks/runs/state-contrast-20261213/`
     (gitignored)
+
+## Prefill prompt-length ramp (gemma3-1b-FLM, 2026-12-13) — characterization
+
+Not part of the matrix; a prompt-length characterization on the
+summarization model. Measured after the matrix work; recorded here
+because it bears on routing short-segment workloads.
+
+Prefill efficiency (telemetry `prefill_speed_tps`, streamed chat
+requests, 32 completion tokens each):
+
+| Prompt tokens | n | Prefill tok/s (range) |
+|---|---|---|
+| 109 | 3 | 202-207 |
+| 259 | 3 | 367-377 |
+| 609 | 1 | 667 |
+
+TTFT rises 0.55 -> 0.72 s across the first two cells; the job
+stream is invariant (302 `NPU job` events at both 109 and 609
+prompt tokens, and at 259; event totals 3,635-3,643), while total
+job busy time grows (1.66 s at 109 tokens, 1.76 s at 259, 1.87 s
+at 609). The dispatch structure is fixed; per-job work scales with
+prompt length. This disproves the pad-to-256-multiple floor
+hypothesis the measurement was designed to test (`L_MIN = 256`
+in FLM source is present but its runtime effect at these sizes is
+not a job-count change; the tested floor mechanism is unsupported,
+cause OPEN). Short prompts pay a 2-3x per-token prefill penalty
+relative to ~600-token prompts on this host.
+
+Caveats: single host, one model, window-level; the 609-token cell
+is n=1. A 1,009-token measurement was attempted but its result was
+not retained in artifacts and is not recorded here. Raw artifacts:
+npu-campaign `tasks/prefill-quantum/` (exp1, exp2-n100/n250,
+exp3-n600).
+
+Upstream verdict: characterized, not filed. Below the contribution
+threshold for a performance observation with no identified defect:
+no fix recommendation is possible without the mechanism, and the
+affected absolute energies are small. The routing caveat below is
+the retained output.

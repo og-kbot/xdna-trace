@@ -6,8 +6,8 @@ route as the summarization (decode-bound) class. Source of truth is
 is copied verbatim from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
-as of PR #32 (prose pass extended): numbers copied verbatim from
-RESULTS.md, whose sha256 at authoring time is `23d7c3f37a19d7b1f29d31e11226c73455f74e7f1bcf46a99a12be27bdd95dfb`.
+as of the prefill-ramp amendment: numbers copied verbatim from
+RESULTS.md, whose sha256 at authoring time is `d7992f4d33c599faaef35d29ac9e2c706d4a444aa8ecff450b06fe506df8bb3`.
 Verify: sha256sum benchmarks/RESULTS.md — matching hash means this
 file's source content is unchanged; mismatch means RESULTS.md moved
 and this document must be regenerated before trusting it.
@@ -84,6 +84,15 @@ direction-only. Details in every section that follows.
   batch-8 buys only +34% docs/s on NPU; CPU/iGPU flat by pin).
 
 ## Routing verdict
+
+**Short prompts:** prefill efficiency ramps with prompt length on
+the summarization model: 202-207 tok/s at 109 prompt tokens,
+367-377 at 259, 667 at 609 (last cell n=1). Short-segment
+workloads (ASR segments, sentence translation) sit at the bottom
+of that ramp and pay a 2-3x per-token prefill penalty relative to
+~600-token prompts on this host; interactive chat with short
+prompts pays it per request. See RESULTS.md "Prefill prompt-length
+ramp" for the numbers and the open-cause caveat.
 
 Copied verbatim from RESULTS.md's matrix section.
 Decode-heavy chat workloads route as the summarization
