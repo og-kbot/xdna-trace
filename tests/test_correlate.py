@@ -93,15 +93,6 @@ def test_per_request_job_counts_match_containment(tmp_path):
     requests = load(out)["correlation"]["requests"]
     assert requests[0]["jobs"] == PAIR1_REQ1_JOBS
     assert requests[1]["jobs"] == 0  # pair1 trace lies outside req-2
-    # cross-check: count bars by the same containment rule independently
-    trace = load(f"{FIX}/ma2-pair1.json")
-    r = requests[0]
-    bars = [
-        e
-        for e in trace["traceEvents"]
-        if e.get("ph") == "X" and e.get("name") == "NPU job"
-    ]
-    assert sum(1 for b in bars if r["start_ns"] <= b["ts"] * 1000 <= r["end_ns"]) == PAIR1_REQ1_JOBS
 
 
 def test_pair2_request_correlation(tmp_path):

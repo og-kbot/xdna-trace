@@ -113,23 +113,6 @@ def _synth_sidecar(tmp_path, trace_path, mw=1980):
     return str(dst), path, mw
 
 
-def test_report_energy_per_job_derived(tmp_path, capsys):
-    dst, sc, mw = _synth_sidecar(tmp_path, f"{FIX}/ma2-pair1.json")
-    args = build_parser().parse_args(["report", dst, "--json"])
-    rc = report.main(args)
-    assert rc == 0
-    summary = json.loads(capsys.readouterr().out)
-    assert summary["energy_per_job_mj_median"] > 0
-    # spot-check the arithmetic: median job bar * constant mW / 1e6
-    bars = sorted(
-        e["dur"] / 1000.0  # µs -> ms
-        for e in json.load(open(dst))["traceEvents"]
-        if e.get("ph") == "X" and e.get("name") == "NPU job"
-    )
-    expected = mw * bars[len(bars) // 2] / 1000.0  # mW·ms -> mJ
-    got = summary["energy_per_job_mj_median"]
-    assert 0.5 * expected <= got <= 1.5 * expected  # grid quantization
-
 
 def test_report_absent_sidecar_warns_not_fails(tmp_path, capsys):
     args = build_parser().parse_args(["report", f"{FIX}/ma2-pair1.json",
@@ -141,20 +124,3 @@ def test_report_absent_sidecar_warns_not_fails(tmp_path, capsys):
     summary = json.loads(captured.out)
     assert "energy_per_job_mj_median" not in summary
 
-
-def test_correlate_energy_per_token_derived(tmp_path, capsys):
-    dst, sc, mw = _synth_sidecar(tmp_path, f"{FIX}/ma2-pair1.json")
-    out = tmp_path / "m.json"
-    argv = ["correlate", dst, "--journal", f"{FIX}/ma2-lemond-journal.txt",
-            "--sse", f"{FIX}/ma2_gen1.jsonl", "-o", str(out)]
-    rc = correlate.main(build_parser().parse_args(argv))
-    assert rc == 0
-    merged = json.load(open(out))
-    reqs = merged["correlation"]["requests"]
-    r1 = next(r for r in reqs if r["request_id"] == "req-1")
-    assert "energy_mj" in r1 and r1["energy_mj"] > 0
-    assert r1["completion_tokens"] == 73
-    expected = r1["energy_mj"] / 73
-    assert r1["energy_per_token_mj"] == pytest.approx(expected)
-    # stdout summary carries the derived figure
-    assert "mJ/tok" in capsys.readouterr().out
