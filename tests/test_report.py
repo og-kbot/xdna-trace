@@ -155,3 +155,18 @@ def _args(trace, json_flag=False):
     a.trace = trace
     a.json = json_flag
     return a
+
+
+def test_report_text_survives_zero_job_pairs(tmp_path, capsys):
+    """C3: instant events but no complete pairs -> n/a, not TypeError."""
+    from xdna_trace import report as report_mod
+    trace = {
+        "traceEvents": [
+            {"name": "mbox_irq_handle", "ph": "i", "ts": 1.0,
+             "pid": 0, "tid": -3, "args": {"comm": "fw-irq", "cpu": 3}},
+        ],
+        "clock": {},
+    }
+    summary = report_mod.summarize(trace)
+    text = report_mod._fmt(summary)
+    assert "n/a" in text

@@ -29,7 +29,10 @@ def _make_sysfs(tmp_path, formats, extra_events=()):
     for name in names:
         d = base / name
         d.mkdir(parents=True)
-        (d / "format").write_text(formats.get(name, "name: %s\nfield:hwctx u32;\n" % name))
+        text = formats.get(name, "name: %s\nfield:hwctx u32;\n" % name)
+        if "print fmt:" not in text:
+            text += 'print fmt: "%s"\n' % tracepoints.EXPECTED_FMTS.get(name, "")
+        (d / "format").write_text(text)
     return str(root)
 
 
@@ -80,3 +83,23 @@ def test_check_fields_matches_real_data_loc_shape():
     assert tracepoints.check_fields({"xdna_job": old_real}) == []
     neither = "field:__data_loc char[] other;\n"
     assert tracepoints.check_fields({"xdna_job": neither}) == ["xdna_job.hwctx"]
+
+
+def test_print_fmt_drift_raises(tmp_path):
+    """B-01: the parser keys on the print-fmt STRING; a changed string
+    must raise drift even when all field names are intact."""
+    import pytest
+    from xdna_trace import tracepoints
+    fmts = {}
+    for name in tracepoints.KNOWN_EVENTS:
+        fields = "field:__data_loc char[] name;\n" if name == "xdna_job" else ""
+        fmt = ("name: %s\n%s" % (name, fields)
+               + 'print fmt: "%s"\n' % tracepoints.EXPECTED_FMTS[name])
+        fmts[name] = fmt
+    # break xdna_job's fmt in a way fields cannot see
+    fmts["xdna_job"] = fmts["xdna_job"].replace("fence=(context:%llu", "fence=(ctx:%llu")
+    root = _make_sysfs(tmp_path, fmts)
+    with pytest.raises(tracepoints.TracepointDrift) as excinfo:
+        tracepoints.probe(root)
+    assert "print-fmt drift" in str(excinfo.value)
+    assert "xdna_job.print_fmt" in str(excinfo.value)

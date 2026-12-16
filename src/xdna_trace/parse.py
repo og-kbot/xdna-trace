@@ -115,18 +115,14 @@ def parse_report(lines):
                 markers.append((int(mm.group("wall")), int(mm.group("mono")),
                                 int(float(m.group("ts")) * 1e9)))
             continue
-        handled = name in KNOWN_EVENTS
-        if not handled:
-            if name in KNOWN_EVENTS:
-                unhandled_known += 1
-            else:
-                unknown[name] = unknown.get(name, 0) + 1
-                if unknown[name] == 1:
-                    print(
-                        f"warning: unknown tracepoint '{name}' "
-                        "(counted, not parsed)",
-                        file=sys.stderr,
-                    )
+        if name not in KNOWN_EVENTS:
+            unknown[name] = unknown.get(name, 0) + 1
+            if unknown[name] == 1:
+                print(
+                    f"warning: unknown tracepoint '{name}' "
+                    "(counted, not parsed)",
+                    file=sys.stderr,
+                )
             continue
         comm, pid, cpu, ts = (
             m.group("comm"),
@@ -140,15 +136,22 @@ def parse_report(lines):
             tpid, ttid, tcomm = 0, -(cpu + 1), "fw-irq"
         elif name == "xdna_job":
             # attribute job kworkers to the owning hwctx pid (e.g. hwctx.200009.13)
-            owner = int(args.get("hwctx", "0.0").split(".")[1]) if args.get(
-                "hwctx", ""
-            ).count(".") >= 2 else 0
+            try:
+                owner = int(args["hwctx"].split(".")[1])
+            except (KeyError, ValueError, IndexError):
+                owner = 0
             tpid, ttid, tcomm = owner, owner, comm
             args["owner_pid"] = owner
         elif name == "amdxdna_debug_point":
             dp = parse_debug_point(m.group("rest"))
             if dp is None:
                 unknown[name] = unknown.get(name, 0) + 1
+                if unknown[name] == 1:
+                    print(
+                        f"warning: unparseable amdxdna_debug_point line "
+                        "(counted, not parsed)",
+                        file=sys.stderr,
+                    )
                 continue
             debug_points += 1
             args.update(dp)

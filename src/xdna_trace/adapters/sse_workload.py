@@ -40,16 +40,27 @@ def parse_sse(text):
             raise ValueError(
                 "SSE sidecar: non-object JSON line (expected a chat "
                 "completion chunk)")
-        usage = chunk.get("usage") or {}
-        if usage.get("completion_tokens") is not None:
+        usage = chunk.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+        tokens = usage.get("completion_tokens")
+        if tokens is None:
+            pass  # absent/null: fall back to counting content deltas
+        elif isinstance(tokens, bool) or not isinstance(tokens, int):
+            # a wrong-type token count would poison tok/s downstream;
+            # refuse at the edge rather than export garbage
+            raise ValueError(
+                f"SSE sidecar: usage.completion_tokens must be an int, "
+                f"got {tokens!r}")
+        elif tokens >= 0:
             had_usage = True
-            completion_tokens = usage["completion_tokens"]
-        else:
-            choices = chunk.get("choices") or []
-            if choices:
-                content = (choices[0].get("delta") or {}).get("content")
-                if content:
-                    content_deltas += 1
+            completion_tokens = tokens
+        choices = chunk.get("choices")
+        if isinstance(choices, list) and choices:
+            delta = choices[0].get("delta") if isinstance(
+                choices[0], dict) else None
+            if isinstance(delta, dict) and delta.get("content"):
+                content_deltas += 1
     if completion_tokens is None:
         # fixtures/older Lemonade: no usage chunk — count content deltas
         completion_tokens = content_deltas

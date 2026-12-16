@@ -66,7 +66,8 @@ def summarize(trace, samples=None):
     """Compute the summary dict from a Chrome Trace export dict."""
     if not isinstance(trace, dict) or "traceEvents" not in trace:
         raise ValueError("not a Chrome Trace export (missing traceEvents)")
-    events = [e for e in trace["traceEvents"] if e.get("ph") == "i"]
+    events = [e for e in trace["traceEvents"]
+              if isinstance(e, dict) and e.get("ph") == "i"]
     if not events:
         raise ValueError("no instant events in trace")
 
@@ -178,13 +179,19 @@ def _fmt(summary):
         f"  (dispatch {summary['dispatch_per_s']:.1f}/s)"
     )
     lat = summary["latency_ms"]
+    def _num(v, spec=".2f"):
+        # degenerate captures (zero complete job pairs) leave these
+        # None; n/a is honest, a TypeError is not
+        return f"{v:{spec}}" if v is not None else "n/a"
+
     lines.append(
-        f"Latency p50/p95/max {lat['p50']:.2f} / {lat['p95']:.2f} / "
-        f"{lat['max']:.2f} ms"
+        f"Latency p50/p95/max {_num(lat['p50'])} / {_num(lat['p95'])} / "
+        f"{_num(lat['max'])} ms"
     )
+    irqpj = _num(summary["irq_per_job"])
     lines.append(
         f"Mailbox IRQ:        {summary['mailbox_irq']}"
-        f"            ({summary['irq_per_job']:.2f} per job)"
+        f"            ({irqpj} per job)"
     )
     lines.append(f"Trace window:       {summary['window_s']:.3f} s")
     parts = []
@@ -210,7 +217,10 @@ def find_trace(path_arg):
     """Explicit path, or the newest ./xdna-trace-*.json in cwd."""
     if path_arg:
         return path_arg
-    candidates = glob.glob("xdna-trace-*.json")
+    # exclude correlate output: it is newer than the raw trace and
+    # would shadow it (and its sidecar name would not match)
+    candidates = [c for c in glob.glob("xdna-trace-*.json")
+                  if not c.endswith(".correlated.json")]
     if not candidates:
         return None
     # F-06: newest-mtime + name tie-break, the shared rule (paths.newest)
@@ -250,7 +260,7 @@ def main(args):
         if sc:
             try:
                 _, samples = power_mod.load_sidecar(sc)
-            except (ValueError, json.JSONDecodeError) as exc:
+            except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
                 print(f"warning: ignoring power sidecar {sc}: {exc}",
                       file=sys.stderr)
         else:
@@ -258,7 +268,7 @@ def main(args):
                   "energy figures omitted (record with xdna-trace >= 0.6 "
                   "to get them)", file=sys.stderr)
         summary = summarize(trace, samples)
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
         print(f"error: {path}: {exc}", file=sys.stderr)
         return 1
     if args.json:

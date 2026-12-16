@@ -109,7 +109,50 @@ def probe(sysfs_root=SYSFS_ROOT):
             + os.uname().release + " — parser-required fields missing: "
             + "; ".join(field_drift)
         )
+    fmt_drift = check_fmts(formats)
+    if fmt_drift:
+        raise TracepointDrift(
+            "tracepoint print-fmt drift on kernel "
+            + os.uname().release + " — the format strings the text "
+            "parser keys on have changed: " + "; ".join(fmt_drift)
+        )
     return formats, unknown
+
+
+# The print-fmt substrings the TEXT parser keys on (parse.py). Field
+# presence alone does not guard the parser: trace-cmd renders the
+# TP_printk string, and a changed string silently drops every event
+# into the fallback branch. Normalized whitespace on both sides.
+EXPECTED_FMTS = {
+    "xdna_job":
+        'fence=(context:%llu, seqno:%llu), %s seq#:%llu %s, op=%u',
+    "amdxdna_debug_point": "%s:%llu %s",
+    "mbox_irq_handle": "%s.%d id 0x%x opcode 0x%x",
+    "mbox_rx_worker": "%s.%d id 0x%x opcode 0x%x",
+    "mbox_set_head": "%s.%d id 0x%x opcode 0x%x",
+    "mbox_set_tail": "%s.%d id 0x%x opcode 0x%x",
+}
+
+
+def format_text(name, fields="field:hwctx u32;\n"):
+    """A realistic format-file body for one event: name line, field
+    lines, and the print fmt line the text parser keys on. Used by
+    tests to build fixture sysfs trees that mirror the real files."""
+    return ('name: %s\n%s' % (name, fields)
+            + 'print fmt: "%s"\n' % EXPECTED_FMTS[name])
+
+
+def check_fmts(formats):
+    """Return drift messages where a format file's print fmt no longer
+    contains the substring the parser depends on. Empty list = OK."""
+    drift = []
+    for name, expected in EXPECTED_FMTS.items():
+        text = formats.get(name, "")
+        m = re.search(r'print fmt:\s*"(.*)"', text)
+        actual = re.sub(r"\s+", " ", m.group(1)) if m else ""
+        if expected not in actual:
+            drift.append(f"{name}.print_fmt")
+    return drift
 
 
 def check_fields(formats):

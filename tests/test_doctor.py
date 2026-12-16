@@ -13,7 +13,7 @@ import pytest
 
 from xdna_trace import doctor, record
 from xdna_trace.cli import build_parser
-from xdna_trace.tracepoints import KNOWN_EVENTS, SUBSYSTEM
+from xdna_trace.tracepoints import EXPECTED_FMTS, KNOWN_EVENTS, SUBSYSTEM
 
 
 @pytest.fixture
@@ -31,7 +31,8 @@ def healthy(tmp_path, monkeypatch):
         if name == "xdna_job":
             # the parser requires field:hwctx (tracepoints.REQUIRED_FIELDS)
             fmt += "field:hwctx u32;\n"
-        (d / "format").write_text(fmt)
+        (d / "format").write_text(
+            fmt + 'print fmt: "%s"\n' % EXPECTED_FMTS.get(name, ""))
 
     accel = tmp_path / "dev" / "accel"
     accel.mkdir(parents=True)
