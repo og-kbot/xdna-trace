@@ -33,7 +33,7 @@ any number you produce.
   with CPU/iGPU (RAPL package-0); every comparison states which
   boundary and plane it uses.
 
-Note: `bench_matrix.py` reads the system journal
-(`journalctl -t lemond`) while `correlate` documents the user
-journal (`journalctl --user -u lemond`). Pass the right source
-for what you are running.
+`bench_matrix.py` reads the system journal
+(`journalctl -t lemond`). `correlate` documents the user journal
+(`journalctl --user -u lemond`). Pass the right source for what
+you are running.
