@@ -1,7 +1,7 @@
 """Request-span model and the trace-event join layer.
 
 A `RequestSpan` is a protocol-neutral wall-clock window attributed to
-one logical request (pid/tid of the serving process, synthesized
+one logical request (pid of the serving process, synthesized
 request id, free-form label). The join rule is strict containment:
 
     start_ns <= event.ts <= end_ns
@@ -22,7 +22,6 @@ import time
 @dataclass(frozen=True)
 class RequestSpan:
     pid: int
-    tid: int
     start_ns: int  # CLOCK_MONOTONIC ns (or wall ns pre-conversion)
     end_ns: int
     request_id: str
@@ -83,7 +82,6 @@ def span_to_monotonic(span, clock):
     """Return a copy of `span` with start/end converted wall->monotonic."""
     return RequestSpan(
         pid=span.pid,
-        tid=span.tid,
         start_ns=wall_to_monotonic_ns(span.start_ns, clock),
         end_ns=wall_to_monotonic_ns(span.end_ns, clock),
         request_id=span.request_id,

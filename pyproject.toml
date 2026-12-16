@@ -14,7 +14,6 @@ keywords = ["amd", "xdna", "npu", "ryzen-ai", "tracing", "perfetto", "profiler"]
 
 [project.urls]
 Homepage = "https://github.com/og-kbot/xdna-trace"
-Documentation = "https://github.com/og-kbot/xdna-trace/blob/main/docs/POSITIONING.md"
 
 [project.scripts]
 xdna-trace = "xdna_trace.cli:main"

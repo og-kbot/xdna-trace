@@ -44,6 +44,8 @@ Exit codes:
 """
 import fcntl
 import json
+import math
+import re
 import os
 import pwd
 import shlex
@@ -90,7 +92,8 @@ def _acquire_capture_lock(path=None):
         return None, None
     return fh, None
 
-TRACE_CMD = "trace-cmd"
+_TRACE_CMD_NAME = "trace-cmd"
+TRACE_CMD = _TRACE_CMD_NAME  # resolved to absolute per run (S4); reset per run
 
 
 def _require_trace_cmd():
@@ -99,13 +102,17 @@ def _require_trace_cmd():
     Checked BEFORE any state is touched: recover in particular must
     never die with a raw traceback mid-run — it is the rescue tool.
     """
-    if shutil.which(TRACE_CMD) is None:
+    global TRACE_CMD
+    resolved = shutil.which(TRACE_CMD)
+    if resolved is None:
         print(
             f"error: {TRACE_CMD} not found on PATH — install "
             "trace-cmd >= 3.4",
             file=sys.stderr,
         )
         return False
+    # S4: root must not re-resolve PATH on every invocation
+    TRACE_CMD = resolved
     return True
 
 
@@ -130,8 +137,15 @@ def _read_enable(path):
 
 
 def _write_enable(path, value):
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(value + "\n")
+    # O_NOFOLLOW: restore_state writes paths derived from a state
+    # file that may be user-owned (recover reads it as root); a
+    # symlink planted there must not turn this into an arbitrary
+    # root write.
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_TRUNC)
+    try:
+        os.write(fd, (value + "\n").encode())
+    finally:
+        os.close(fd)
 
 
 def _event_dirs(sysfs_root=None):
@@ -173,9 +187,15 @@ def restore_state(state, sysfs_root=None):
     reproduce it.
     """
     sysfs_root = SYSFS_ROOT if sysfs_root is None else sysfs_root
+    live = dict(_event_dirs(sysfs_root))
     failures = []
     for name, value in state.get("events", {}).items():
         path = os.path.join(sysfs_root, "events", SUBSYSTEM, name, "enable")
+        # S3: the state file may be user-owned (record chowns it back);
+        # root must never treat its keys as trusted path components.
+        if not re.fullmatch(r"[A-Za-z0-9_]+", str(name)) or name not in live:
+            failures.append(f"{name}: not a known amdxdna event; refused")
+            continue
         if value not in ("0", "1"):
             failures.append(f"{path}: unrestorable saved value {value!r}")
             continue
@@ -273,36 +293,20 @@ def _workload_env(uid):
     return env
 
 
-def _privilege_drop_preexec():
-    """Drop to the sudo-invoking user for the workload, if applicable.
+def _sudo_target_ids():
+    """(uid, gid) to run the workload as, when invoked via sudo.
 
-    Returns a preexec_fn when running as root with SUDO_UID/SUDO_GID
-    in the environment (i.e. we were invoked via sudo); otherwise
-    None. The tracer stays root; the user's workload command does not
-    run as root.
+    Returns (None, None) otherwise (root console, sudo -i). The tracer
+    itself stays root; the user's workload command does not run as
+    root. Supplementary groups are always dropped (extra_groups=[]).
     """
     uid_s = os.environ.get("SUDO_UID")
     gid_s = os.environ.get("SUDO_GID")
     if os.geteuid() == 0 and uid_s and gid_s:
         uid, gid = int(uid_s), int(gid_s)
         if uid != 0:
-
-            def drop():
-                # Supplementary groups: root's groups (disk, wheel, ...)
-                # must NOT survive the drop. initgroups gives the target
-                # user's real groups; an account with no passwd entry
-                # gets none.
-                try:
-                    os.initgroups(pwd.getpwuid(uid).pw_name, gid)
-                except (KeyError, OSError):
-                    os.setgroups([])  # root can always drop all groups
-                os.umask(0o022)  # not root's umask
-                os.setgid(gid)
-                os.setuid(uid)
-
-            return drop
-    return None
-
+            return uid, gid
+    return None, None
 
 def _chown_to_sudo_user(paths, out_dir=None):
     """Chown output artifacts (and the output directory, when record
@@ -312,8 +316,9 @@ def _chown_to_sudo_user(paths, out_dir=None):
     if os.geteuid() == 0 and uid_s and gid_s:
         for p in list(paths) + ([out_dir] if out_dir else []):
             try:
-                if os.path.exists(p):
-                    os.chown(p, int(uid_s), int(gid_s))
+                if os.path.lexists(p):
+                    os.chown(p, int(uid_s), int(gid_s),
+                             follow_symlinks=False)
             except (OSError, ValueError):
                 pass  # ownership is convenience, never worth failing on
 
@@ -326,9 +331,23 @@ def _run_workload(cmd, duration):
     """
     global _active_child
     if cmd:
-        drop = _privilege_drop_preexec()
-        env = _workload_env(int(os.environ["SUDO_UID"])) if drop else None
-        proc = subprocess.Popen(cmd, env=env, preexec_fn=drop)
+        uid, gid = _sudo_target_ids()
+        env = _workload_env(uid) if uid is not None else None
+        # C-level credential set (Popen user=/group=/extra_groups=),
+        # never preexec_fn: preexec_fn runs Python after fork(), which
+        # is documented unsafe while the power-sampler thread is live
+        # (NSS lookups can take locks the other thread holds).
+        # umask: the child inherits ours; the parent switches to 022 for
+        # the spawn window and restores immediately.
+        old_umask = os.umask(0o022)
+        try:
+            proc = subprocess.Popen(
+                cmd, env=env,
+                user=uid, group=gid,
+                extra_groups=[] if uid is not None else None,
+            )
+        finally:
+            os.umask(old_umask)
         _active_child = proc
         try:
             return proc.wait()
@@ -358,7 +377,9 @@ def _install_signal_handlers():
             except (ProcessLookupError, ValueError):
                 pass
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    # SIGHUP: terminal closed mid-capture (ssh drop, laptop lid) — the
+    # default action would skip restore and leave ftrace modified.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(sig, handler)
 
 
@@ -374,9 +395,12 @@ def _suggest_sudo_command(args, cmd):
 
 
 def main(args):
-    global _interrupted_sig, _active_child
+    global _interrupted_sig, _active_child, TRACE_CMD
     _interrupted_sig = None
     _active_child = None
+    # per-run reset: resolve PATH once at the top of THIS run, then
+    # exec the absolute path for every invocation in the run
+    TRACE_CMD = _TRACE_CMD_NAME
 
     cmd = list(args.cmd or [])
     if cmd and cmd[0] == "--":
@@ -390,10 +414,12 @@ def main(args):
     if not cmd and args.duration is None:
         print("error: specify --duration S or a workload after '--'", file=sys.stderr)
         return 2
-    if args.duration is not None and args.duration <= 0:
+    if args.duration is not None and not (
+        math.isfinite(args.duration) and args.duration > 0
+    ):
         # F-04: a no-op capture would still cycle global ftrace state
         # as root; refuse before anything is touched.
-        print("error: --duration must be > 0", file=sys.stderr)
+        print("error: --duration must be a finite number > 0", file=sys.stderr)
         return 2
 
     if os.geteuid() != 0:
@@ -445,6 +471,7 @@ def main(args):
             file=sys.stderr,
         )
         return 2
+    out_dir_created = not os.path.isdir(out_dir)
     os.makedirs(out_dir, exist_ok=True)
 
     # drift check (live mode only): fail before touching
@@ -592,7 +619,9 @@ def main(args):
             # correlate compares the offset AT THE RECORDED INSTANT
             # (realtime_ns re-derived under the running TZ), which is
             # DST-safe: same zone, different season, offsets agree.
-            local = time.localtime()
+            # stamped at the capture-start instant so a capture
+            # crossing a DST transition compares like with like
+            local = time.localtime(clock["realtime_ns"] / 1e9)
             trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
             trace["clock"]["journal_tz_name"] = list(time.tzname)
             try:
@@ -620,6 +649,10 @@ def main(args):
                 )
                 exit_code = 4
             elif workload_rc != 0:
+                # a workload killed by signal N has wait() rc = -N;
+                # shell convention is 128+N, not two's-complement
+                if workload_rc < 0:
+                    workload_rc = 128 - workload_rc
                 exit_code = workload_rc
     except TraceCmdError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -644,13 +677,15 @@ def main(args):
                 print(f"  {f}", file=sys.stderr)
             if exit_code == 0:
                 exit_code = 3
-        _chown_to_sudo_user([json_path, dat, state_path], out_dir)
+        _chown_to_sudo_user([json_path, dat, state_path],
+                            out_dir if out_dir_created else None)
         # v0.6.0: power sidecar — written with the final clock dict;
         # on early failure (before tracing started) there are no
         # samples, so the file is only written when sampling began.
-        if sampler_started and clock is not None:
+        if sampler_started:
             try:
-                n_ok, n_err = sampler.write_sidecar(power_path, clock)
+                with _safe_open_write(power_path) as fh:
+                    n_ok, n_err = sampler.write_sidecar(fh, clock)
                 if n_err:
                     print(
                         f"warning: {n_err} power sample(s) failed "
@@ -658,7 +693,7 @@ def main(args):
                         file=sys.stderr,
                     )
                 if n_ok:
-                    _chown_to_sudo_user([power_path], out_dir)
+                    _chown_to_sudo_user([power_path])
                 else:
                     os.unlink(power_path)
             except OSError as exc:
@@ -686,6 +721,7 @@ def main(args):
 
 
 def recover(args):
+    global TRACE_CMD
     """xdna-trace recover — escape hatch for wedged tracepoint state.
 
     Restores tracepoint enable state from a saved state file (the
@@ -693,6 +729,7 @@ def recover(args):
     --reset disables all amdxdna tracepoints outright when no state
     file survives (e.g. after SIGKILL).
     """
+    TRACE_CMD = _TRACE_CMD_NAME
     if os.geteuid() != 0:
         print(
             "error: xdna-trace recover requires root; re-run with sudo",
@@ -710,7 +747,7 @@ def recover(args):
     if lock_err is not None:
         print(f"error: {lock_err}", file=sys.stderr)
         return 2
-    if lock_fh is None and not getattr(args, "force", False):
+    if lock_fh is None and not args.force:
         print(
             f"error: a capture appears to be in progress (lock: "
             f"{LOCK_PATH}); recover would disturb its tracepoint "
@@ -767,6 +804,9 @@ def recover(args):
             state = json.load(fh)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"error: cannot read {state_path}: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(state, dict):
+        print(f"error: {state_path}: not a tracepoint-state file", file=sys.stderr)
         return 2
 
     failures = restore_state(state, SYSFS_ROOT)

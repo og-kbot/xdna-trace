@@ -1,6 +1,7 @@
 """xdna-trace — capture and analyze amdxdna NPU kernel tracepoints.
 
 Usage:
+  xdna-trace doctor [--json]
   xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
   xdna-trace report [TRACE.json] [--json] [--correlated M.json]
   xdna-trace correlate TRACE.json --journal F [--sse F ...]
@@ -40,13 +41,14 @@ def build_parser():
     _epilog(
         rec,
         "requires root: run under sudo (tracefs is root-only on most "
-        "distros; the workload itself runs with privileges dropped to "
-        "your user)\n"
+        "distros; under sudo, the workload itself runs with privileges "
+        "dropped to the invoking user)\n"
         "examples:\n"
         "  sudo xdna-trace record --duration 10\n"
         "  sudo xdna-trace record -o demo --duration 5\n"
         "  sudo xdna-trace record -o demo -- my-workload --arg\n"
         "outputs: PREFIX.json (trace), PREFIX.dat (raw), "
+        "PREFIX.power.jsonl (power samples; when a sensor is present), "
         "PREFIX.tracepoint-state.txt (restore point)",
     )
     rec.add_argument(
@@ -145,7 +147,11 @@ def build_parser():
         "(blocking) and sensors (warn-level). Verifies only this "
         "tool's prerequisites — not general NPU health. Some checks "
         "need root: re-run with sudo for the full picture.\n"
-        "  xdna-trace doctor [--json]\n",
+        "nine checks: kernel, tracefs, tracefs readability, "
+        "tracepoint set, accel device, trace-cmd, capture lock, "
+        "sensors, Lemonade reachability (a local TCP connect to the "
+        "configured port)\n"
+        "  xdna-trace doctor [--json]"
     )
     doc.add_argument(
         "--json", action="store_true", help="emit the report as JSON"

@@ -19,10 +19,10 @@ def parse_sse(text):
     """Parse one SSE sidecar -> per-request token record.
 
     Returns {"completion_tokens": int, "chunks": [{"index", "content"}],
-    "usage": bool} where chunks is the per-chunk token timeline in
+    "from_usage": bool} where chunks is the per-chunk token timeline in
     stream order (only chunks carrying content deltas).
     """
-    chunks = []
+    content_deltas = 0
     completion_tokens = None
     had_usage = False
     for line in text.splitlines():
@@ -36,23 +36,25 @@ def parse_sse(text):
             chunk = json.loads(payload)
         except json.JSONDecodeError as exc:
             raise ValueError(f"SSE sidecar: bad JSON line: {exc}") from exc
+        if not isinstance(chunk, dict):
+            raise ValueError(
+                "SSE sidecar: non-object JSON line (expected a chat "
+                "completion chunk)")
         usage = chunk.get("usage") or {}
         if usage.get("completion_tokens") is not None:
             had_usage = True
             completion_tokens = usage["completion_tokens"]
-        choices = chunk.get("choices") or []
-        if choices:
-            content = (choices[0].get("delta") or {}).get("content")
-            if content:
-                chunks.append(
-                    {"index": len(chunks), "content": content}
-                )
+        else:
+            choices = chunk.get("choices") or []
+            if choices:
+                content = (choices[0].get("delta") or {}).get("content")
+                if content:
+                    content_deltas += 1
     if completion_tokens is None:
         # fixtures/older Lemonade: no usage chunk — count content deltas
-        completion_tokens = len(chunks)
+        completion_tokens = content_deltas
     return {
         "completion_tokens": completion_tokens,
-        "chunks": chunks,
         "from_usage": had_usage,
     }
 

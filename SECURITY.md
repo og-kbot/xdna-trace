@@ -19,16 +19,31 @@ test against machines you do not own. Include a reproduction.
 - `record` runs your workload command with privileges dropped to the
   sudo-invoking user (supplementary groups reset, environment
   scrubbed). The tracer itself is root.
-- Output files are opened O_NOFOLLOW|O_CREAT|O_EXCL; record refuses
-  to overwrite existing artifacts.
+- Output files (including the power sidecar) are opened
+  O_NOFOLLOW|O_CREAT|O_EXCL; record refuses to overwrite existing
+  artifacts.
+- The output directory is chowned back to the invoking user only
+  when record created it; a pre-existing directory is left alone
+  (-o /etc/x does not hand /etc to anyone).
+- `recover` treats its state file as untrusted input: event names
+  are validated against the live tracepoint set and enable files
+  are written O_NOFOLLOW.
+- Three environment variables (XDNA_TRACE_SYSFS_ROOT,
+  XDNA_TRACE_LOCK_PATH, XDNA_TRACE_ACCEL_ROOT) are test seams and
+  are IGNORED when running as root.
 - Concurrent `record` captures are refused via an exclusive lock
   (/run/xdna-trace.lock); state save/restore mutates global tracefs
-  state and is restored on exit, including on SIGINT/SIGTERM. The
-  lock serializes record against record only: it does not guard
-  against `recover` or external tracers (perf, bpftrace) mutating
-  tracefs concurrently.
+  state and is restored on exit, including on SIGINT/SIGTERM/
+  SIGHUP/SIGQUIT. The lock serializes record against record only:
+  it does not guard against `recover` or external tracers (perf,
+  bpftrace) mutating tracefs concurrently.
+- doctor's Lemonade check opens a TCP connection to a local port
+  (default 13305). It is a reachability probe only; under sudo it
+  runs as root, so anything listening on that port sees a
+  root-originated connect.
 - Output files are pre-created O_NOFOLLOW|O_EXCL and the .dat inode
   identity is re-verified immediately before trace-cmd writes it.
   Residual risk: the microseconds between that check and trace-cmd's
-  open are a theoretical TOCTOU window. Do not point -o at
-  directories writable by untrusted users.
+  open are a theoretical TOCTOU window. Output directories writable
+  by untrusted users remain a bad idea; record never chowns a
+  directory it did not create.

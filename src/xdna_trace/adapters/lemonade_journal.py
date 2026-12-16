@@ -53,7 +53,7 @@ def parse_journal(text):
 
     Returns a list of RequestSpan whose start_ns/end_ns are
     CLOCK_REALTIME nanoseconds; request ids are req-1, req-2, ... and
-    pid/tid carry the lemond PID from the log line.
+    pid carries the lemond PID from the log line.
     """
     spans = []
     pending = None  # (start_ns, pid, label) awaiting a completion line
@@ -84,7 +84,6 @@ def parse_journal(text):
             spans.append(
                 RequestSpan(
                     pid=pid,
-                    tid=pid,
                     start_ns=start_ns,
                     end_ns=_wall_ns(m.group("date"), m.group("time")),
                     request_id=f"req-{len(spans) + 1}",

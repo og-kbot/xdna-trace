@@ -32,7 +32,7 @@ python -m venv .venv && .venv/bin/pip install -e .
 
 ## Usage
 
-Six commands. Run `doctor` first. It names what is missing on your
+Five commands. Run `doctor` first. It names what is missing on your
 system and how to fix it. `--json` output suits bug reports:
 
 ```bash
@@ -120,6 +120,8 @@ Safety properties (tested):
 - Exit codes: `0` ok, `2` usage/no-root/drift, `3` trace-cmd
   failure, `4` zero amdxdna events (workload had no NPU activity),
   `130` SIGINT (128+signum), `143` SIGTERM, `N` workload's own rc.
+  (`report` and `correlate` exit 1 on bad input; `doctor` exits 2
+  when any check fails.)
 
 ### `report`: summarize
 
@@ -152,6 +154,9 @@ Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.2000
 - Latency is per-job (one decode token is several jobs),
   nearest-rank percentiles.
 - Mailbox IRQ ~1.00/job is the firmware-IPC round trip per job.
+- With a power sidecar present, a derived per-job energy median is
+  appended (`Energy/job (derived) ... mJ`); it integrates only the
+  jobs long enough to contain >= 2 samples, and prints how many.
 
 ### `correlate`: attribute jobs to requests
 
@@ -270,11 +275,12 @@ plane is not like-for-like with the CPU/iGPU plane. See
 
 Traces and reports contain identifiers from your machine: process
 names and PIDs, hwctx instance IDs (which embed the submitting
-process's PID), model names, and kernel version. Request content can
-appear if you attach SSE sidecars (they carry prompts, chunk by
-chunk). The tool itself sends nothing anywhere. Attaching captures to a
-public issue publishes that data. Prefer `report` output (smaller,
-less identifying) over raw traces.
+process's PID), model names, and kernel version. SSE sidecars
+carry model responses (completion deltas), not prompts; the merged
+JSON stores token counts, not content. Nothing is sent anywhere by
+the tool itself, but attaching captures to a public issue
+publishes that data. Prefer `report` output (smaller, less
+identifying) over raw traces.
 
 ## Development
 
@@ -328,8 +334,7 @@ Non-goals:
 - Not a kernel change. Userspace only; reads tracepoints the
   mainline driver already exposes.
 - Not engine-locked. The correlation join layer consumes
-  generic request spans (`pid/tid/start_ns/end_ns/request_id/
-  label`); Lemonade is the first adapter. A second adapter is
+  generic request spans (`pid/start_ns/end_ns/request_id/label`); Lemonade is the first adapter. A second adapter is
   welcome once a second consumer exists. The contract: produce
   CLOCK_REALTIME-nanosecond spans (or carry an explicit UTC
   offset, or refuse). Fail on malformed input with a one-line

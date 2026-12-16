@@ -115,11 +115,7 @@ def parse_report(lines):
                 markers.append((int(mm.group("wall")), int(mm.group("mono")),
                                 int(float(m.group("ts")) * 1e9)))
             continue
-        handled = (
-            name.startswith("mbox_")
-            or name.startswith("xdna_")
-            or name == "amdxdna_debug_point"
-        )
+        handled = name in KNOWN_EVENTS
         if not handled:
             if name in KNOWN_EVENTS:
                 unhandled_known += 1

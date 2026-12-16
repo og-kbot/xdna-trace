@@ -34,7 +34,7 @@ update, and the update must be explicit.
   spans; see `src/xdna_trace/adapters/`). Open an issue first with
   the target runtime's request metadata.
 - Kernel-version fixtures: if you run a different kernel and
-  `sudo xdna-trace probe` shows unknown tracepoints, an issue with
-  the probe output is useful.
-- Docs. POSITIONING.md states the claims the code
-  must back up. Hold docs to that standard.
+  `sudo xdna-trace doctor` shows unknown tracepoints, an issue with
+  the doctor output is useful.
+- Docs. README states the claims the code must back up. Hold
+  docs to that standard.
