@@ -1,4 +1,4 @@
-"""Power/clock sampler (v0.6.0 overlay, D1/D2 of DESIGN-draft.md).
+"""Power/clock sampler (v0.6.0).
 
 A thread inside `record` that samples QUERY_SENSORS + QUERY_CLOCK_
 METADATA every 250 ms (measured ioctl cost p50 1.17 ms — 0.5% duty),

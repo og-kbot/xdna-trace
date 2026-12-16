@@ -59,7 +59,7 @@ from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
 
 # Module-level so tests can inject a fake /sys root. The env override
-# (SPEC doctor v0.5) keeps doctor and the commands reading the same
+# keeps doctor and the commands reading the same
 # roots — they cannot disagree about what "present" means.
 SYSFS_ROOT = os.environ.get("XDNA_TRACE_SYSFS_ROOT", tracepoints.SYSFS_ROOT)
 
@@ -447,7 +447,7 @@ def main(args):
         return 2
     os.makedirs(out_dir, exist_ok=True)
 
-    # SPEC A.1.5 drift check (live mode only): fail before touching
+    # drift check (live mode only): fail before touching
     # state when parser-required events are missing; warn on unknown
     # (kernel newer than parser — captured, counted, reported).
     try:
@@ -512,7 +512,7 @@ def main(args):
     sampler = power.PowerSampler()
     sampler_started = False
     try:
-        # SPEC M-A2: sample the clock pair BEFORE tracing starts so
+        # sample the clock pair BEFORE tracing starts so
         # the realtime<->monotonic offset covers the whole capture.
         clock = sample_clock()
         _run([TRACE_CMD, "start", "-e", SUBSYSTEM])

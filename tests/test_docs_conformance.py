@@ -2,7 +2,7 @@
 command it lists, in order, with a subsection each; referenced
 images must carry a capture-date caption; example outputs with
 implausible-looking numbers (>=100%) must be explained at first
-occurrence. SPEC A.1.5 spirit: never a silent gap."""
+occurrence. Never a silent gap."""
 
 import re
 from pathlib import Path

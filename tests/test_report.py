@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from xdna_trace.parse import load_report_text
+from conftest import load_report_text
 from xdna_trace.report import find_trace, main, summarize
 
 FIXTURE = Path(__file__).parent / "fixtures" / "trace-cmd-report-1b-demo.txt"

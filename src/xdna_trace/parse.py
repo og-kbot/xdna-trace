@@ -22,17 +22,10 @@ import json
 import re
 import sys
 
-# Events known to the parser (mirrors tracepoints.KNOWN_EVENTS).
-KNOWN_EVENTS = frozenset(
-    (
-        "amdxdna_debug_point",
-        "mbox_irq_handle",
-        "mbox_rx_worker",
-        "mbox_set_head",
-        "mbox_set_tail",
-        "xdna_job",
-    )
-)
+from . import tracepoints
+
+# Events known to the parser (single source: tracepoints.py).
+KNOWN_EVENTS = frozenset(tracepoints.KNOWN_EVENTS)
 
 # comm is non-greedy up to the trailing "-PID [CPU]" anchor so kernel
 # comms with brackets, slashes, colons or spaces (e.g. "<idle>-0",
@@ -178,14 +171,15 @@ def parse_report(lines):
             }
         )
     # attach process names so Perfetto renders lane labels
-    # synthesize duration events for xdna_job: submit("sent to device")
-    # until completion("signaling fence"), keyed by fence (ctx,seq)
+    # synthesize duration events for xdna_job: run("job run") until
+    # completion("signaling fence"), keyed by fence (ctx,seq) — the
+    # same pairing semantic report.py uses
     jobs = {}
     for e in events:
         a = e["args"]
         if e["name"] == "xdna_job" and "fence_ctx" in a:
             key = (a["fence_ctx"], a["fence_seqno"])
-            if a["phase"] == "sent to device":
+            if a["phase"] == "job run":
                 jobs[key] = {"start": e["ts"], "args": a}
             elif a["phase"] == "signaling fence" and key in jobs:
                 jobs[key]["end"] = e["ts"]
@@ -246,8 +240,6 @@ def parse_report(lines):
     return {"traceEvents": events + bars + meta}, stats
 
 
-def load_report_text(text):
-    return parse_report(text.splitlines())
 
 
 def dump(trace, fh):

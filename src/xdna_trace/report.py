@@ -1,6 +1,6 @@
 """xdna-trace report — summary statistics from a Chrome Trace export.
 
-Job pairing rule (deliberate, documented per MA1-TASKS Task 3b):
+Job pairing rule:
 jobs are paired from `xdna_job` instant events keyed by fence
 (fence_ctx, fence_seqno); start = phase "job run", end = phase
 "signaling fence" (job completion). Busy % is strictly

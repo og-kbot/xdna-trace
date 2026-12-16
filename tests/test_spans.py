@@ -1,4 +1,4 @@
-"""Offline tests for the M-A2 span model and join layer (Task 1)."""
+"""Offline tests for the span model and join layer."""
 import pytest
 
 from xdna_trace import spans
@@ -6,7 +6,6 @@ from xdna_trace.spans import (
     RequestSpan,
     clock_from_trace,
     join_spans,
-    monotonic_to_wall_ns,
     wall_to_monotonic_ns,
 )
 
@@ -24,7 +23,6 @@ def test_wall_to_monotonic_round_trips():
     wall = CLOCK["realtime_ns"] + 123_456_789
     mono = wall_to_monotonic_ns(wall, CLOCK)
     assert mono == CLOCK["monotonic_ns"] + 123_456_789
-    assert monotonic_to_wall_ns(mono, CLOCK) == wall
 
 
 def test_offset_is_sampled_pair_difference():

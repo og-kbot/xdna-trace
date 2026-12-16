@@ -1,4 +1,4 @@
-"""Offline fixture tests for `xdna-trace doctor` (SPEC doctor v0.5).
+"""Offline fixture tests for `xdna-trace doctor` .
 
 No root, no /sys, no /dev/accel, no trace-cmd, no network: every
 check runs against injected roots via monkeypatched module attributes

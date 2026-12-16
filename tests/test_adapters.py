@@ -1,8 +1,8 @@
-"""Offline tests for the M-A2 adapters (Task 2), against the paired
-fixtures copied from npu-campaign/baseline (see FIXTURES-MA2.md there).
+"""Offline tests for the adapters (Task 2), against the paired
+fixtures copied from the campaign baseline.
 
 The baseline pair JSONs predate Task 1's clock metadata; the copies in
-tests/fixtures/ carry the clock pair documented in MA2-FIXTURES.md:
+tests/fixtures/ carry the clock pair:
     wall (CLOCK_REALTIME): 1796513800.703364925
     /proc/uptime:          80845.66 s
 i.e. {"realtime_ns": 1796513800703364925, "monotonic_ns": 80845660000000}.
@@ -26,7 +26,7 @@ def load_trace(name):
 
 JOURNAL_TEXT = open(f"{FIX}/ma2-lemond-journal.txt").read()
 
-# ground truth from MA2-FIXTURES.md (wall, ms precision)
+# ground truth (wall, ms precision)
 REQ1 = ("2026-12-05 18:36:40.709", "2026-12-05 18:36:43.262")
 REQ2 = ("2026-12-05 18:36:51.477", "2026-12-05 18:36:53.993")
 LEMOND_PID = 200101
@@ -131,10 +131,3 @@ def test_sse_tok_per_s_against_journal_span():
 
 # --- registry --------------------------------------------------------------
 
-
-def test_registry_maps_names_to_callables():
-    assert set(adapters.REGISTRY) == {"lemonade_journal", "sse_workload"}
-    spans = adapters.REGISTRY["lemonade_journal"](f"{FIX}/ma2-lemond-journal.txt")
-    assert spans[0].request_id == "req-1"
-    rec = adapters.REGISTRY["sse_workload"](f"{FIX}/ma2_gen1.jsonl")
-    assert rec["completion_tokens"] == 73

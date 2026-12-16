@@ -7,7 +7,7 @@ Parses lemond journald text lines like:
     Dec 05 18:36:43 host lemond[200101]: 2026-12-05 18:36:43.262 \
         [Info] (Server) Streaming completed - 200 OK
 
-Verified facts (baseline/MA2-FIXTURES.md): Info lines give request
+Verified facts: Info lines give request
 start/end only — wall clock, ms precision, NO request ID, NO token
 count. Request IDs are synthesized sequence numbers (req-1, req-2,
 ... in log order); the lemond PID comes from the log line.
@@ -97,11 +97,6 @@ def parse_journal(text):
     return spans
 
 
-def parse_journal_file(path):
-    with open(path) as fh:
-        return parse_journal(fh.read())
-
-
 def journal_spans_monotonic(trace, journal_text):
     """Journal text -> CLOCK_MONOTONIC spans, joined via trace clock.
 
@@ -112,6 +107,3 @@ def journal_spans_monotonic(trace, journal_text):
     return [span_to_monotonic(s, clock) for s in parse_journal(journal_text)]
 
 
-def journal_spans_monotonic_file(trace, journal_path):
-    with open(journal_path) as fh:
-        return journal_spans_monotonic(trace, fh.read())

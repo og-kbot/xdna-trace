@@ -34,3 +34,9 @@ def _fixed_timezone():
     old = _pin()
     yield
     _restore(old)
+
+
+def load_report_text(text):
+    """Test helper: parse trace-cmd report text (moved out of src)."""
+    from xdna_trace.parse import parse_report
+    return parse_report(text.splitlines())
