@@ -1,4 +1,4 @@
-"""Tracepoint capability probe — SPEC A.1.5.
+"""Tracepoint capability probe
 
 Reads /sys/kernel/tracing/events/amdxdna/*/format (live host only) to
 detect which events exist. Mismatch against the parser's expected set
@@ -9,7 +9,7 @@ probe is drift detection, not a dynamic parser.
 import os
 import re
 
-# Injectable root (SPEC doctor v0.5): tests and doctor's fixture checks
+# Injectable root : tests and doctor's fixture checks
 # override via XDNA_TRACE_SYSFS_ROOT; default is the live tracefs.
 SYSFS_ROOT = os.environ.get(
     "XDNA_TRACE_SYSFS_ROOT", "/sys/kernel/tracing"
@@ -25,7 +25,7 @@ KNOWN_EVENTS = (
     "xdna_job",
 )
 
-# Fields the parser requires per event (SPEC A.1.5: never a silent
+# Fields the parser requires per event (never a silent
 # misparse). A kernel that renames or drops these fields keeps the
 # event NAME but breaks attribution — probe() must catch that even
 # though the event set looks unchanged (the v7.2 amdxdna tracing
@@ -42,7 +42,7 @@ REQUIRED_FIELDS = {
 
 class TracepointDrift(Exception):
     """Tracepoint set on this kernel differs from the parser's
-    expected set (SPEC A.1.5: never a silent misparse)."""
+    expected set (never a silent misparse)."""
 
 
 def list_events(sysfs_root=SYSFS_ROOT):

@@ -3,7 +3,7 @@
 The fakes simulate the package entry points (record.main /
 correlate.main) so the harness logic — cell iteration, five-number
 extraction, failure recording, interrupt semantics, rc — is verified
-without hardware. Per DESIGN-draft.md the harness must call those
+without hardware. The harness must call those
 mains; the fakes assert the argv shape so a regression to private
 imports or subprocess shell-outs fails here.
 """

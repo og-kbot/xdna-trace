@@ -1,4 +1,4 @@
-"""Request-span model and the trace-event join layer (SPEC M-A2).
+"""Request-span model and the trace-event join layer.
 
 A `RequestSpan` is a protocol-neutral wall-clock window attributed to
 one logical request (pid/tid of the serving process, synthesized
@@ -56,10 +56,6 @@ def wall_to_monotonic_ns(wall_ns, clock):
     """CLOCK_REALTIME ns -> CLOCK_MONOTONIC ns via the sampled offset."""
     return wall_ns - clock_offset_ns(clock)
 
-
-def monotonic_to_wall_ns(mono_ns, clock):
-    """CLOCK_MONOTONIC ns -> CLOCK_REALTIME ns (inverse of the above)."""
-    return mono_ns + clock_offset_ns(clock)
 
 
 def clock_from_trace(trace):

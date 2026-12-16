@@ -2,7 +2,7 @@
 against recorded chunk fixtures (no network, no live host).
 
 The live protocol (paired Lemonade runs) is executed by the
-orchestrator, per MA1-TASKS Task 4.
+orchestrator.
 """
 import importlib.util
 import json

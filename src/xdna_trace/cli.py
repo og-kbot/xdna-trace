@@ -4,10 +4,9 @@ Usage:
   xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
   xdna-trace report [TRACE.json] [--json] [--correlated M.json]
   xdna-trace correlate TRACE.json --journal F [--sse F ...]
-  xdna-trace probe
   xdna-trace recover [STATE] [--reset]
 
-See README.md; SPEC A.1/A.2 for the feature set and non-goals
+See README.md for the feature set and non-goals
 (no TUI, no streaming stat, no eBPF, no HTTP proxy correlation).
 """
 import argparse
@@ -29,7 +28,7 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="typical flow: doctor -> record -> report -> correlate\n"
               "(doctor is step zero: run it first, it says what's missing\n"
-              "and how to fix it; probe gives tracepoint detail)\n"
+              "and how to fix it)\n"
               "run each command with --help for examples",
     )
     p.add_argument("--version", action="version", version=__version__)
@@ -152,16 +151,6 @@ def build_parser():
         "--json", action="store_true", help="emit the report as JSON"
     )
 
-    prb = sub.add_parser("probe", help="check tracepoint availability and drift")
-    _epilog(
-        prb,
-        "requires root (tracefs is root-only on most distros):\n"
-        "  sudo xdna-trace probe\n"
-        "healthy output:\n"
-        "  amdxdna tracepoints OK under /sys/kernel/tracing\n"
-        "on drift it prints what differs and exits 2",
-    )
-
     recov = sub.add_parser(
         "recover",
         help="restore tracepoint state from a record state file, or "
@@ -222,21 +211,6 @@ def main(argv=None):
         from . import record
 
         return record.recover(args)
-    if args.command == "probe":
-        from . import tracepoints
-
-        try:
-            _, unknown = tracepoints.probe()
-        except tracepoints.TracepointDrift as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        if unknown:
-            print(
-                "kernel has tracepoints this parser does not know "
-                "(captured but not parsed): " + ", ".join(unknown)
-            )
-        print(f"amdxdna tracepoints OK under {tracepoints.SYSFS_ROOT}")
-        return 0
     return 2
 
 

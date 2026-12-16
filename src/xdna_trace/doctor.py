@@ -5,7 +5,7 @@ fix strings, before the operator runs a privileged capture. Scope
 honesty: doctor validates THIS TOOL's prerequisites; it is not an
 "NPU health check" and says nothing about other vendors' stacks.
 
-Privilege model (SPEC doctor v0.5, review-signed): checks verifiable
+Privilege model: checks verifiable
 unprivileged may FAIL; checks that require root (tracefs readability,
 lock creation, sensor fd) report warn "cannot verify without sudo"
 when run as a normal user — never fail, or doctor would demand sudo
@@ -225,7 +225,7 @@ def _check_tracepoints():
         # probe() wraps the unprivileged-permission case into a drift
         # error (tracepoints.py: PermissionError -> TracepointDrift);
         # that is a needs-sudo, not a kernel mismatch — never FAIL a
-        # healthy machine's unprivileged doctor run (SPEC privilege
+        # healthy machine's unprivileged doctor run (privilege
         # model, review-signed).
         if "permission denied" in str(exc).lower():
             return dict(id="tracepoints", status="warn",
@@ -281,7 +281,7 @@ def _check_lock():
         return dict(id="lock", status="fail",
                     detail=f"cannot create capture lock {record.LOCK_PATH}: {exc}",
                     fix="check /run permissions")
-    # honesty note (SPEC non-goal "read-only diagnostic"): this check
+    # honesty note (non-goal "read-only diagnostic"): this check
     # may create the lock file when absent — a deliberate, benign
     # write, identical to what record does on every capture.
     fh = os.fdopen(fd, "w")

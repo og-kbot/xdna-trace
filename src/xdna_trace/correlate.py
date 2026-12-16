@@ -2,7 +2,7 @@
 
     xdna-trace correlate TRACE.json --journal F [--sse F ...] [-o OUT]
 
-Post-processing only (SPEC A.2): the trace must carry clock metadata
+Post-processing only: the trace must carry clock metadata
 AND the recording host's journal-TZ offset (xdna-trace >= 0.4.1);
 without either the join is refused — never guessed.
 
