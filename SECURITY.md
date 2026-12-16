@@ -6,12 +6,12 @@ Security fixes land on the latest tagged release.
 
 ## Reporting a vulnerability
 
-xdna-trace runs as root and mutates global ftrace state; take that
-seriously when judging impact.
+xdna-trace runs as root and mutates global ftrace state. Keep that
+in mind when judging impact.
 
-Please use GitHub's **private vulnerability reporting**
+Use GitHub's private vulnerability reporting
 (Repository -> Security -> Report a vulnerability on
-github.com/og-kbot/xdna-trace) rather than a public issue. Do not
+github.com/og-kbot/xdna-trace) instead of a public issue. Do not
 test against machines you do not own. Include a reproduction.
 
 ## Known design trade-offs (not vulnerabilities, but read before use)
@@ -23,12 +23,12 @@ test against machines you do not own. Include a reproduction.
   to overwrite existing artifacts.
 - Concurrent `record` captures are refused via an exclusive lock
   (/run/xdna-trace.lock); state save/restore mutates global tracefs
-  state and is restored on exit — including on SIGINT/SIGTERM. The
+  state and is restored on exit, including on SIGINT/SIGTERM. The
   lock serializes record against record only: it does not guard
   against `recover` or external tracers (perf, bpftrace) mutating
   tracefs concurrently.
 - Output files are pre-created O_NOFOLLOW|O_EXCL and the .dat inode
   identity is re-verified immediately before trace-cmd writes it.
   Residual risk: the microseconds between that check and trace-cmd's
-  open are a theoretical TOCTOU window — do not point -o at
+  open are a theoretical TOCTOU window. Do not point -o at
   directories writable by untrusted users.

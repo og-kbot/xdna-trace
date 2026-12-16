@@ -16,7 +16,7 @@ a browser and paste into a bug report.
 - `trace-cmd` >= 3.4 (tested with 3.4.0; `record` works around its
   SIGINT flush bug, see below).
 - Python >= 3.12, stdlib only.
-- Root required for `record` / `probe` / `recover` (tracefs is
+- Root required for `record` / `recover` (tracefs is
   mode 0700 `root:root` on most distros; the tool does NOT
   auto-escalate and fails fast with the command to re-run);
   `report` / `correlate` are post-processing and run unprivileged.
@@ -32,13 +32,12 @@ python -m venv .venv && .venv/bin/pip install -e .
 
 ## Usage
 
-Six commands. Run `doctor` first: it names what is missing on your
-system and how to fix it (`--json` output is good for bug reports):
+Six commands. Run `doctor` first. It names what is missing on your
+system and how to fix it. `--json` output suits bug reports:
 
 ```bash
 .venv/bin/xdna-trace doctor              # unprivileged: partial picture
-sudo .venv/bin/xdna-trace doctor         # full picture incl. sensor probe
-sudo .venv/bin/xdna-trace probe          # tracepoint detail (root-only tracefs)
+sudo .venv/bin/xdna-trace doctor         # full picture (root: sensors + tracepoint fields)
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
 .venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
@@ -60,17 +59,8 @@ sudo xdna-trace recover                # 4. only if something interrupted a capt
 Nine checks: kernel, tracefs, tracefs readability, tracepoint set,
 accel device, trace-cmd, capture lock, sensors, Lemonade
 reachability. It names what is missing and how to fix it. `--json`
-output is good for bug reports. Sensors and Lemonade are warn-level;
-everything else failing means capture cannot work here.
-
-### `probe`: capability check
-
-Run as root (tracefs is root-only on most distros; without root the
-error names the permission problem and suggests sudo). Prints
-available amdxdna tracepoints and their field schemas, and errors
-loudly when the kernel's tracepoints do not match the parser's
-expectations (tracepoint drift between kernel releases, including
-field-level drift).
+output suits bug reports. Sensors and Lemonade are warn-level.
+Any other failing check means capture cannot work here.
 
 ### `record`: capture
 
@@ -79,7 +69,7 @@ waits `--duration` seconds), and writes `PREFIX.dat` (raw) plus
 `PREFIX.json` (Chrome Trace, opens in ui.perfetto.dev). Default
 `PREFIX` is `./xdna-trace-<timestamp>`.
 
-**Power and energy (v0.6+):** `record` samples NPU power and clocks
+Power and energy (v0.6+): `record` samples NPU power and clocks
 every 250 ms via the driver's sensor ioctl, writing
 `PREFIX.power.jsonl` (fixed interval; the file is not written if the
 process is killed with SIGKILL). `correlate` discovers the sidecar
@@ -140,8 +130,8 @@ xdna-trace report mytrace.json --json   # same numbers, one JSON object
 
 Example (real output, 1B model decode on a Ryzen AI 7 350).
 Aggregate busy is the sum of job durations over the trace window and
-can legitimately exceed 100% when hardware contexts overlap; the
-per-lane lines below it are each capped at 100%:
+can exceed 100% when hardware contexts overlap. The per-lane lines
+below it are each capped at 100%:
 
 ```
 NPU busy:           161.3%  (job run->signaling-fence pairs / window; aggregate, lanes below)
@@ -155,7 +145,7 @@ Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.2000
 ```
 
 - Aggregate busy may exceed 100%: it sums job durations over the
-  window; jobs genuinely overlap across hardware contexts. The
+  window, and jobs overlap across hardware contexts. The
   per-lane lines (interval-union per hwctx, each <=100%) are the
   per-context utilization; their sum is the real device utilization
   ceiling.
@@ -213,12 +203,12 @@ unchanged. A refreshed capture is planned.)*
 (1B decode: 667 NPU jobs attributed to one request: request span,
 per-hwctx job lanes, and userspace dispatch events in one view.)
 
-Requests whose span fell outside the trace window report `0 jobs`. This is
-non-coverage and not fabricated attribution.
+Requests whose span fell outside the trace window report `0 jobs`.
+That is non-coverage, not fabricated attribution.
 
 - Wall-clock (journal) to monotonic (trace) conversion uses the clock
   offset `record` embeds in the JSON. Old traces without the offset
-  are refused, never guessed.
+  are refused.
 - Span semantics: lemond logs `POST ... - Streaming` when streaming
   begins (after prompt processing), so a request span covers decode
   only. Prefill jobs run before the span opens and are not attributed
@@ -242,7 +232,6 @@ amdxdna tracepoints when no state file survives (e.g. after SIGKILL).
 you believe is dead. Healthy captures restore their own state; you
 should only need this after a crash.
 
-
 ## The evidence workflow
 
 1. Something is wrong: a generation stalls, "server returned
@@ -264,16 +253,15 @@ in [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 Backend comparison (one host, one model per workload class, planes
 labeled): summarization/decode-bound, the NPU is 8.0x less energy
 than CPU per task at the frozen boundary; the iGPU is a measured
-honest negative (+56% package energy vs CPU). Embeddings/prefill-bound,
+negative (+56% package energy vs CPU). Embeddings/prefill-bound,
 the iGPU is 2.6x less energy than CPU and ~3x faster; the NPU is
 cheapest but equivalence-flagged (cross-quant cosine gate FAIL).
 Full matrix, caveats, and reproducibility ledger:
 [benchmarks/RESULTS.md](benchmarks/RESULTS.md) and
 [docs/ROUTING.md](docs/ROUTING.md). The pre-2026-12-12 "9.6x"
-headline is superseded there (cold-start outlier in its median),
-not hidden.
+headline is superseded there (cold-start outlier in its median).
 
-**Scope of all numbers in this repo:** one host (Ryzen AI 7 350),
+Scope of all numbers in this repo: one host (Ryzen AI 7 350),
 one model per workload class, three trials per cell, and the NPU
 plane is not like-for-like with the CPU/iGPU plane. See
 [docs/ROUTING.md](docs/ROUTING.md) for the full statement.
@@ -284,10 +272,9 @@ Traces and reports contain identifiers from your machine: process
 names and PIDs, hwctx instance IDs (which embed the submitting
 process's PID), model names, and kernel version. Request content can
 appear if you attach SSE sidecars (they carry prompts, chunk by
-chunk). Nothing is sent anywhere by the tool itself, but if you
-attach captures to a public issue, you are publishing that data.
-Summarize with `report` (smaller, less identifying) rather than
-attaching raw traces when possible.
+chunk). The tool itself sends nothing anywhere. Attaching captures to a
+public issue publishes that data. Prefer `report` output (smaller,
+less identifying) over raw traces.
 
 ## Development
 
@@ -299,16 +286,84 @@ python -m venv .venv && .venv/bin/pip install -e .[dev]
 The test suite runs against a fixture corpus (`tests/fixtures/`):
 captured `trace-cmd report` output with regression-anchored event
 counts, so parser and report behavior are verifiable with no root,
-no `/sys/kernel/tracing`, no `/dev/accel*`, and no NPU. That is also
-what CI runs.
+no `/sys/kernel/tracing`, no `/dev/accel*`, and no NPU. CI runs the same suite.
+
+## Background and non-goals
+
+The ecosystem problem. NPUs in laptops are underused for two
+reasons. First, the useful range of the silicon today is narrow:
+small continuous models. This project's measurements show
+decode-bound work winning on the NPU, while its embedding-class
+result fails the equivalence gate, and the NPU runtime serializes
+concurrent requests. Second, the tooling to map even that range
+barely exists. GPUs evolved nsys/ncu/Perfetto workflows over a
+decade, and CPUs have perf. The XDNA NPU has nvtop counters ("is it
+busy?") and nothing that answers "why is it busy, for whom, at what
+cost?" Counter interfaces do not record request-to-job causality.
+That data exists in the driver's tracepoints, and this tool turns it
+into evidence.
+
+Who this is for. People building or debugging NPU workloads on
+Ryzen AI (the Lemonade/FLM ecosystem today), upstream maintainers
+who receive the resulting evidence, and the maintainer of this
+repo, six months from now, when a workload regresses and the
+question is whether it was the workload, the driver, or the
+firmware. Installs are triggered by a maintainer on a
+FastFlowLM/Lemonade or amdxdna issue asking for a trace, by the
+author's own workload regressing, or by a search for amdxdna
+request-level evidence.
+
+The layer map:
+
+| Layer | Question answered | Tool |
+|-------|-------------------|------|
+| Ambient awareness | "Is the NPU busy right now? Hot? Memory?" | **nvtop** (live TUI) |
+| Investigation & evidence | "Which request caused this? What did each job cost?" | **xdna-trace** (this tool) |
+| Regression gates | "Did tok/s regress between commits?" | benchmarks + fixtures in this repo |
+
+Non-goals:
+
+- Not a monitor. No continuous screen, no temperature/fan/clock
+  tiles. Power is per-capture evidence, never a live view.
+- Not a kernel change. Userspace only; reads tracepoints the
+  mainline driver already exposes.
+- Not engine-locked. The correlation join layer consumes
+  generic request spans (`pid/tid/start_ns/end_ns/request_id/
+  label`); Lemonade is the first adapter. A second adapter is
+  welcome once a second consumer exists. The contract: produce
+  CLOCK_REALTIME-nanosecond spans (or carry an explicit UTC
+  offset, or refuse). Fail on malformed input with a one-line
+  actionable error. Document what your parser refuses.
+- Adjacent tools: [xdna-prof](https://github.com/ZhongYic00/xdna-prof)
+  does static-schedule, VLIW and roofline analysis for XDNA2
+  kernels, a kernel/scheduling-level view. It does not tie jobs
+  to inference requests. This tool fills that causality gap.
+- In use: a documentation patch for the amdxdna driver,
+  prepared with evidence this tool generated, is under review on
+  dri-devel (submitted 2026-12-12). Status: under review, not
+  accepted.
+
+Join semantics (the contract the code implements):
+
+- A `xdna_job` event is claimed by a request span when the event's
+  timestamp falls inside the span. There is no pid filter at join
+  time, so a span claims jobs of every process in its window. The
+  span's `pid` is the serving process and becomes the request
+  lane's pid in Perfetto.
+- The timezone policy "refuse, don't guess" is implemented in
+  `record` (embeds the host's UTC offset in the trace) and in
+  `correlate` (refuses a journal/trace clock-offset mismatch).
+  There is no per-adapter refusal API. An adapter that derives
+  spans from naive local timestamps inherits the hazard and must
+  carry an explicit offset itself.
+- A request span covers decode only (lemond logs the start of
+  streaming after prompt processing); prefill jobs stay in
+  `report`'s whole-window numbers.
 
 ## Pointers
 
 - [docs/ROUTING.md](docs/ROUTING.md): the measured answer to
   "should this workload run on the NPU?"
-- [docs/POSITIONING.md](docs/POSITIONING.md): deeper background.
-  Why the tool exists, the layer map, non-goals, adjacent tools,
-  and the adapter contract for a second runtime.
 - [benchmarks/README.md](benchmarks/README.md): the measurement
   harness, script by script.
 - [benchmarks/RESULTS.md](benchmarks/RESULTS.md): measured results
