@@ -7,7 +7,7 @@ is copied verbatim from it, not re-derived. If this file and
 RESULTS.md ever disagree, RESULTS.md wins and this file is regenerated.
 
 as of the prefill-ramp amendment: numbers copied verbatim from
-RESULTS.md, whose sha256 at authoring time is `d7992f4d33c599faaef35d29ac9e2c706d4a444aa8ecff450b06fe506df8bb3`.
+RESULTS.md, whose sha256 at authoring time is `9d7992f4d33c599faaef35d29ac9e2c706d4a444aa8ecff450b06fe506df8bb3`.
 Verify: sha256sum benchmarks/RESULTS.md — matching hash means this
 file's source content is unchanged; mismatch means RESULTS.md moved
 and this document must be regenerated before trusting it.
