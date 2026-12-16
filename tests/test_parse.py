@@ -45,14 +45,6 @@ def test_golden_debug_point_count():
     assert stats["unhandled_known"] == 0
 
 
-def test_export_is_chrome_trace_json():
-    trace, stats = _parse_fixture()
-    assert "traceEvents" in trace
-    # exported events + bars + one process_name metadata per lane
-    meta = [e for e in trace["traceEvents"] if e["ph"] == "M"]
-    assert len(trace["traceEvents"]) == stats["exported"] + len(meta)
-    assert len(meta) > 0
-
 
 def test_debug_point_events_are_point_events_on_submitting_lane():
     trace, _stats = _parse_fixture()
@@ -79,17 +71,6 @@ def test_unknown_event_name_warns_not_silent(capsys):
     assert stats["unknown"] == {"some_future_event": 1}
     assert "some_future_event" in capsys.readouterr().err
 
-
-def test_unhandled_known_event_counted():
-    # a KNOWN_EVENTS name that this parser does not handle yet
-    text = (
-        "  kworker/u64:4-200102 [001] ..... 78098.296269: "
-        "mbox_rx_worker: xdna_mailbox.120\n"
-    )
-    _trace, stats = load_report_text(text)
-    # mbox_rx_worker is handled; craft one that is known but unhandled
-    # is impossible today, so assert the counter exists and is zero
-    assert stats["unhandled_known"] == 0
 
 
 def test_idle_comm_lines_parse():

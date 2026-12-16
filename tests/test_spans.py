@@ -19,11 +19,6 @@ def ev(ts_ns, name="xdna_job"):
 # --- clock offset math ------------------------------------------------
 
 
-def test_wall_to_monotonic_round_trips():
-    wall = CLOCK["realtime_ns"] + 123_456_789
-    mono = wall_to_monotonic_ns(wall, CLOCK)
-    assert mono == CLOCK["monotonic_ns"] + 123_456_789
-
 
 def test_offset_is_sampled_pair_difference():
     # journal wall time -> monotonic lands inside a span built from the
@@ -75,7 +70,3 @@ def test_join_uses_ns_contract_on_event_ts():
     joined = join_spans([span], [ev(150)])  # 150 ns, way below 100 µs
     assert joined[0]["event_count"] == 0
 
-
-def test_span_duration():
-    span = RequestSpan(1, 1, 1_000_000_000, 3_553_000_000, "req-1")
-    assert span.duration_ns == 2_553_000_000

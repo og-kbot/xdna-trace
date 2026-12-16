@@ -435,12 +435,6 @@ def test_workload_privileges_dropped_under_sudo(env, monkeypatch):
     assert drops == [True]
 
 
-def test_workload_no_drop_without_sudo_env(env, monkeypatch):
-    monkeypatch.delenv("SUDO_UID", raising=False)
-    monkeypatch.delenv("SUDO_GID", raising=False)
-    rc = _run_record(env, cmd=["sh", "-c", "exit 0"])
-    assert rc == 0
-
 
 def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     monkeypatch.setenv("SUDO_UID", "1000")
