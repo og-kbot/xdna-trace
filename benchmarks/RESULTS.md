@@ -56,7 +56,7 @@ Repro: npu-campaign experiments/tier1/runs/20261209-f2-repro/.
 
 ## Sensor spike — gate 1(b/c): QUERY_SENSORS validates (2026-12-10)
 
-Pre-stated criteria (npu-campaign/tasks/doctor/SPEC-draft.md); script:
+Pre-stated criteria (campaign ledger, tasks/doctor); script:
 benchmarks/sensor_spike.py. Idle 30 s → gemma3-1b-FLM decode
 (256 tok, 36.2 tok/s) → idle 30 s, 2 Hz sampling via the doctor ioctl
 probe; RAPL core-domain delta as the fabrication check (package-0
