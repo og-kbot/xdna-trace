@@ -13,7 +13,7 @@ import textwrap
 
 import pytest
 
-from xdna_trace import record, spans
+from xdna_trace import record, spans, tracepoints
 from xdna_trace.spans import clock_from_trace
 from xdna_trace.tracepoints import KNOWN_EVENTS, SUBSYSTEM
 
@@ -48,10 +48,8 @@ def env(tmp_path, monkeypatch):
         d = evdir / name
         d.mkdir()
         (d / "enable").write_text("0\n")
-        fmt = "format:fake\n"
-        if name == "xdna_job":
-            fmt += "field:hwctx u32;\n"
-        (d / "format").write_text(fmt)
+        fields = "field:hwctx u32;\n" if name == "xdna_job" else ""
+        (d / "format").write_text(tracepoints.format_text(name, fields))
 
     outdir = tmp_path / "out"
     outdir.mkdir()
@@ -871,3 +869,34 @@ def test_record_embeds_journal_tz_offset(env):
     assert rc == 0
     trace = json.load(open(env.prefix + ".json"))
     assert trace["clock"]["journal_tz_offset_s"] == _time.localtime().tm_gmtoff
+
+
+def test_interrupt_before_workload_spawn_does_not_launch(env, monkeypatch):
+    """B-05: an interrupt during trace-cmd startup must not launch the
+    workload after the user already stopped the run."""
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+    spawned = []
+    real_popen = record.subprocess.Popen
+
+    def fake_popen(cmd, **kw):
+        kw = {k: v for k, v in kw.items()
+              if k not in ("user", "group", "extra_groups")}
+        spawned.append(list(cmd))
+        return real_popen(cmd, **kw)
+
+    monkeypatch.setattr(record.subprocess, "Popen", fake_popen)
+
+    # a trace-cmd stub whose `start` delivers SIGINT to the parent
+    stub = env.tmp / "bin" / "trace-cmd"
+    stub.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in\n'
+        "  start) kill -INT %d ;;\n" % os.getpid() +
+        "esac\nexit 0\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+
+    rc = _run_record(env, cmd=["sh", "-c", "touch did-not-run-marker"])
+    assert rc == 130
+    # trace-cmd start/stop were spawned; the workload was not
+    assert not any(i and i[0].endswith("sh") for i in spawned), spawned
+

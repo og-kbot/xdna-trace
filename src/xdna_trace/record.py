@@ -330,6 +330,10 @@ def _run_workload(cmd, duration):
     long --duration capture promptly instead of at the next syscall.
     """
     global _active_child
+    if cmd and _interrupted_sig is not None:
+        # B-05: the interrupt arrived during trace-cmd startup; do not
+        # launch the workload after the user already stopped the run.
+        return -_interrupted_sig
     if cmd:
         uid, gid = _sudo_target_ids()
         env = _workload_env(uid) if uid is not None else None
@@ -564,7 +568,7 @@ def main(args):
             marker_fh = None
         workload_rc = _run_workload(cmd, args.duration)
 
-        if _interrupted_sig is None:
+        if True:
             if marker_fh is not None:
                 try:
                     marker_fh.write(
@@ -703,9 +707,9 @@ def main(args):
         if marker_fh is not None:
             marker_fh.close()
         lock_fh.close()
-        if dat_created and not started and exit_code == 3 and not os.path.lexists(
-            prefix + JSON_SUFFIX
-        ):
+        if (dat_created and not started
+                and exit_code in (3, 130)
+                and not os.path.lexists(prefix + JSON_SUFFIX)):
             # a failed capture leaves the pre-created empty .dat behind
             # only if nothing replaced it; remove our empty file to
             # avoid confusing recover/refuse logic on re-run
@@ -744,8 +748,15 @@ def recover(args):
     # the limitation; here the operator is warned at the moment of
     # misuse. --force preserves the deliberate wedged-capture escape.
     lock_fh, lock_err = _acquire_capture_lock()
-    if lock_err is not None:
-        print(f"error: {lock_err}", file=sys.stderr)
+    if lock_err is not None and not (args.force or args.reset):
+        # B-02: recover is the rescue tool; a lock-open failure (odd
+        # permissions, a symlink at the lock path) must not lock the
+        # operator out of the escape hatch. --force / --reset bypass.
+        print(
+            f"error: cannot open capture lock {LOCK_PATH}: {lock_err}. "
+            "Re-run with --force (or --reset) to proceed anyway.",
+            file=sys.stderr,
+        )
         return 2
     if lock_fh is None and not args.force:
         print(
@@ -755,8 +766,9 @@ def recover(args):
             file=sys.stderr,
         )
         return 2
-    if lock_fh is not None:
-        lock_fh.close()
+    # the lock (when held) is released at the end of recover: releasing
+    # before the enable writes finish would let a new record snapshot
+    # half-restored state
 
     if args.reset:
         base = os.path.join(SYSFS_ROOT, "events", SUBSYSTEM)

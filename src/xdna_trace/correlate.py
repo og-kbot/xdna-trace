@@ -100,7 +100,9 @@ def build_merged(trace, joined, sse_records, samples=None):
         rec = sse_records.get(span.request_id) if sse_records else None
         if rec is not None:
             stats["completion_tokens"] = rec["completion_tokens"]
-            stats["tok_per_s"] = sse_workload.tok_per_s(rec, span)
+            tok = sse_workload.tok_per_s(rec, span)
+            if tok is not None:
+                stats["tok_per_s"] = tok
             # incoherent combination (fresh-eyes F3): tokens attributed
             # but zero NPU jobs in the span means the SSE/journal order
             # no longer matches the capture — warn, don't silently
@@ -133,7 +135,7 @@ def build_merged(trace, joined, sse_records, samples=None):
                     "jobs": stats["jobs"],
                     **(
                         {"tok_per_s": round(stats["tok_per_s"], 2)}
-                        if "tok_per_s" in stats
+                        if stats.get("tok_per_s") is not None
                         else {}
                     ),
                 },
@@ -155,7 +157,8 @@ def build_merged(trace, joined, sse_records, samples=None):
 def fmt_summary(requests):
     lines = []
     for r in requests:
-        tok = f"  {r['tok_per_s']:.1f} tok/s" if "tok_per_s" in r else ""
+        tok = (f"  {r['tok_per_s']:.1f} tok/s"
+               if r.get("tok_per_s") is not None else "")
         e_tok = (f"  {r['energy_per_token_mj']:.1f} mJ/tok"
                  if "energy_per_token_mj" in r else "")
         tok = tok + e_tok if tok else e_tok
@@ -270,7 +273,7 @@ def main(args):
         for i, path in enumerate(args.sse):
             try:
                 rec = sse_workload.parse_sse_file(path)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
                 print(f"error: cannot read SSE sidecar {path}: {exc}", file=sys.stderr)
                 return 1
             if i >= len(spans):

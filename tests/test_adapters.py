@@ -113,3 +113,20 @@ def test_sse_usage_chunk_is_authoritative():
     assert rec["from_usage"] is True
 
 
+
+
+def test_sse_non_object_json_refused():
+    """B-04: `data: [1]` must raise a one-line ValueError, not crash
+    correlate with an AttributeError traceback."""
+    import pytest
+    with pytest.raises(ValueError, match="non-object JSON"):
+        import xdna_trace.adapters.sse_workload as sse
+        sse.parse_sse('data: [1]\n\ndata: [DONE]\n')
+
+
+def test_sse_wrong_type_tokens_refused():
+    import pytest
+    import xdna_trace.adapters.sse_workload as sse
+    with pytest.raises(ValueError, match="must be an int"):
+        sse.parse_sse(
+            'data: {"usage":{"completion_tokens":"abc"}}\ndata: [DONE]\n')

@@ -69,7 +69,7 @@ class PowerSampler:
             t_pre = time.monotonic_ns()
             try:
                 sensors, clocks = self._probe()
-            except OSError as exc:
+            except (OSError, ValueError, IndexError) as exc:
                 self._errors += 1
                 if self._errors <= 3 or self._errors % 20 == 0:
                     self.samples.append({
@@ -117,7 +117,8 @@ class PowerSampler:
                 line["ts_trace_us"] = to_trace_us(
                     line["t_mono_ns"], clock)
             fh.write(json.dumps(line, separators=(",", ":")) + "\n")
-        return (len(self.samples) - self._errors, self._errors)
+        ok = sum(1 for s in self.samples if "error" not in s)
+        return (ok, len(self.samples) - ok)
 
 
 
