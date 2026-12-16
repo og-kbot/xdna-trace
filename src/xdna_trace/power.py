@@ -80,17 +80,14 @@ class PowerSampler:
                 t_post = time.monotonic_ns()
                 power = next((s["input"] for s in sensors.values()
                               if s["type"] == doctor.SENSOR_TYPE_POWER), None)
-                cols = [s["input"] for s in sensors.values()
-                        if s["type"] == doctor.SENSOR_TYPE_COLUMN_UTILIZATION]
                 self.samples.append({
                     "v": SIDECAR_VERSION,
                     "t_mono_ns": (t_pre + t_post) // 2,
-                    "ioctl_us": (t_post - t_pre) // 1000,
                     "power_mw": power,
-                    "cols": cols,
-                    "npu_clk_mhz": (clocks[0].split()[-1].rstrip("MHz")
+                    # "MP_NPU_CLOCK 1147 MHz" -> 1147
+                    "npu_clk_mhz": (int(clocks[0].split()[-2])
                                     if clocks else None),
-                    "h_clk_mhz": (clocks[1].split()[-1].rstrip("MHz")
+                    "h_clk_mhz": (int(clocks[1].split()[-2])
                                   if len(clocks) > 1 else None),
                 })
             self._stop.wait(self._interval)
@@ -100,22 +97,26 @@ class PowerSampler:
         if self._thread is not None:
             self._thread.join(timeout=2 * self._interval + 1)
 
-    def write_sidecar(self, path, clock):
-        """Write PREFIX.power.jsonl with the FINAL clock dict (drift
-        included) in the header. Returns (n_ok, n_err)."""
-        with open(path, "w") as fh:
-            fh.write(json.dumps({
-                "v": SIDECAR_VERSION,
-                "clock": clock,          # verbatim — F-01 lesson
-                "interval_ms": int(self._interval * 1000),
-                "kernel": os.uname().release,
-            }) + "\n")
-            for s in self.samples:
-                line = dict(s)
-                if "t_mono_ns" in line and "error" not in line:
-                    line["ts_trace_us"] = to_trace_us(
-                        line["t_mono_ns"], clock)
-                fh.write(json.dumps(line, separators=(",", ":")) + "\n")
+    def write_sidecar(self, fh, clock):
+        """Write the sidecar body to an already-opened file object.
+
+        record opens PREFIX.power.jsonl via _safe_open_write (root must
+        not follow a symlink planted by the dropped workload mid-run).
+        Header carries the FINAL clock dict (drift included).
+        Returns (n_ok, n_err).
+        """
+        fh.write(json.dumps({
+            "v": SIDECAR_VERSION,
+            "clock": clock,          # verbatim — F-01 lesson
+            "interval_ms": int(self._interval * 1000),
+            "kernel": os.uname().release,
+        }) + "\n")
+        for s in self.samples:
+            line = dict(s)
+            if "t_mono_ns" in line and "error" not in line:
+                line["ts_trace_us"] = to_trace_us(
+                    line["t_mono_ns"], clock)
+            fh.write(json.dumps(line, separators=(",", ":")) + "\n")
         return (len(self.samples) - self._errors, self._errors)
 
 
@@ -145,10 +146,18 @@ def load_sidecar(path):
             if i == 0 and "clock" in obj:
                 header = obj
                 continue
+            if obj.get("v") != SIDECAR_VERSION:
+                raise ValueError(
+                    f"{path}: sidecar version {obj.get('v')!r} "
+                    f"!= {SIDECAR_VERSION}"
+                )
             if "error" in obj or "power_mw" not in obj:
                 continue
+            # hosts without a power sensor emit null samples; skipping
+            # them is honest (the gap is real), crashing is not
+            if obj.get("power_mw") is None:
+                continue
             if "ts_trace_us" not in obj:
-                # pre-consumer sidecar (shouldn't happen; skip, don't guess)
                 continue
             samples.append((obj["ts_trace_us"], obj["power_mw"]))
     if header is None:

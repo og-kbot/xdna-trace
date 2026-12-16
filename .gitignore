@@ -10,3 +10,6 @@ benchmarks/runs/
 benchmarks/sensor-spike-*.json
 runs/
 server.pid
+
+*.power.jsonl
+*.tracepoint-state.txt

@@ -35,7 +35,7 @@ def test_sampler_records_grid_and_stops(tmp_path):
     s.stop()
     assert s.samples
     ok = [x for x in s.samples if "power_mw" in x]
-    assert all("ioctl_us" in x and "t_mono_ns" in x for x in ok)
+    assert all("t_mono_ns" in x for x in ok)
     assert s._errors == 0
 
 
@@ -64,7 +64,9 @@ def test_sidecar_header_carries_clock(tmp_path):
     time.sleep(0.05)
     s.stop()
     path = tmp_path / "cap.power.jsonl"
-    s.write_sidecar(str(path), clock)
+    
+    with open(path, "w") as fh:
+        s.write_sidecar(fh, clock)
     header = json.loads(open(path).readline())
     assert header["clock"] == clock
     assert header["interval_ms"] == 10

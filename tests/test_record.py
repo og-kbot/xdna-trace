@@ -95,7 +95,7 @@ def _enables(sysfs):
 
 def _run_record(env, monkeypatch=None, **kw):
     from xdna_trace.cli import build_parser
-    argv = ["record", "-o", env.prefix]
+    argv = ["record", "-o", kw.get("prefix", env.prefix)]
     if "duration" in kw:
         argv += ["--duration", str(kw["duration"])]
     if "cmd" in kw:
@@ -415,24 +415,44 @@ def test_restore_state_x_subsystem_never_written(env):
 
 
 def test_restore_state_rejects_garbage_value(env):
-    state = {"subsystem": "0", "events": {"bogus_event": "2"}}
+    state = {"subsystem": "0", "events": {"xdna_job": "2"}}
     failures = record.restore_state(state, str(env.sysfs))
     assert len(failures) == 1
     assert "unrestorable" in failures[0]
 
 
+def test_restore_state_refuses_unknown_event_names(env):
+    """S3: the state file is user-owned after a capture; root must not
+    treat its keys as trusted path components."""
+    state = {"subsystem": "0", "events": {"../../home/u/evil": "0"}}
+    failures = record.restore_state(state, str(env.sysfs))
+    assert failures and "not a known amdxdna event" in failures[0]
+
+
 def test_workload_privileges_dropped_under_sudo(env, monkeypatch):
-    """With SUDO_UID/SUDO_GID set (invoked via sudo), the workload
-    runs with a preexec_fn that drops back to the user."""
+    """With SUDO_UID/SUDO_GID set (invoked via sudo), the workload is
+    spawned with C-level credential drop (user/group, supplementary
+    groups cleared)."""
     monkeypatch.setenv("SUDO_UID", "1000")
     monkeypatch.setenv("SUDO_GID", "1000")
-    drops = []
-    monkeypatch.setattr(
-        record, "_privilege_drop_preexec",
-        lambda: (drops.append(True) or None))
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+    spawns = []
+    real_popen = record.subprocess.Popen
+
+    def fake_popen(cmd, **kw):
+        spawns.append(dict(kw))
+        kw = {k: v for k, v in kw.items()
+              if k not in ("user", "group", "extra_groups")}
+        return real_popen(cmd, **kw)
+
+    monkeypatch.setattr(record.subprocess, "Popen", fake_popen)
     rc = _run_record(env, cmd=["sh", "-c", "exit 0"])
     assert rc == 0
-    assert drops == [True]
+    wl = [k for k in spawns if "user" in k]
+    assert wl, "workload spawn must carry the credential drop"
+    assert wl[0]["user"] == 1000 and wl[0]["group"] == 1000
+    assert wl[0]["extra_groups"] == []
+    assert wl[0].get("preexec_fn") is None
 
 
 
@@ -441,7 +461,8 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     monkeypatch.setenv("SUDO_GID", "1000")
     chowned = []
     monkeypatch.setattr(
-        record.os, "chown", lambda p, u, g: chowned.append((p, u, g)))
+        record.os, "chown",
+        lambda p, u, g, follow_symlinks=True: chowned.append((p, u, g)))
     rc = _run_record(env, duration=0.2)
     assert rc == 0
     # all artifacts are owned by the invoking user — the .dat because
@@ -454,14 +475,30 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
         (env.prefix + ".json", 1000, 1000),
         (env.prefix + ".dat", 1000, 1000),
         (env.prefix + ".tracepoint-state.txt", 1000, 1000),
-        # the output directory too — created root-side by makedirs, and
-        # a root-owned dir blocks the dropped-privilege workload from
-        # writing sidecar files there (walkthrough finding #4)
-        (str(env.outdir), 1000, 1000),
     }
     if os.path.lexists(env.prefix + ".power.jsonl"):
         expected.add((env.prefix + ".power.jsonl", 1000, 1000))
     assert {(p, 1000, 1000) for p, _, _ in chowned} == expected
+    # S2: a directory that already existed before the run is never
+    # chowned — `-o /etc/x` must not hand /etc to the invoking user
+
+
+def test_output_dir_chowned_only_when_record_created_it(env, monkeypatch):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+    chowned = []
+    monkeypatch.setattr(
+        record.os, "chown",
+        lambda p, u, g, follow_symlinks=True: chowned.append((p, u, g)))
+    rc = _run_record(env, prefix=str(env.tmp / "fresh" / "cap"),
+                     duration=0.2)
+    assert rc == 0
+    chowned_dirs = {p for p, _, _ in chowned
+                    if p.endswith("fresh")}
+    assert chowned_dirs, f"record-created output dir must be chowned back; got {chowned}"
+    # and the pre-existing parent directory is untouched
+    assert str(env.tmp) not in {p for p, _, _ in chowned}
 
 
 def test_trace_cmd_error_carries_stderr(env, monkeypatch):
@@ -580,41 +617,21 @@ def test_workload_env_scrubbed(monkeypatch):
     assert env["USER"] == pwdmod.getpwuid(os.getuid()).pw_name
 
 
-def test_drop_resets_groups_umask_then_ids(monkeypatch):
-    """Drop: groups first, umask, then setgid->setuid (order matters:
-    setgroups needs root)."""
-    calls = []
+def test_sudo_target_ids(monkeypatch):
+    """Under sudo (root + SUDO_UID/GID), the workload target is the
+    invoking user; otherwise nothing is dropped."""
     monkeypatch.setenv("SUDO_UID", "12345")
     monkeypatch.setenv("SUDO_GID", "12345")
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(record.os, "initgroups",
-                        lambda name, gid: calls.append(("initgroups", name, gid)))
-    monkeypatch.setattr(record.os, "umask", lambda m: calls.append(("umask", m)))
-    monkeypatch.setattr(record.os, "setgid", lambda g: calls.append(("setgid", g)))
-    monkeypatch.setattr(record.os, "setuid", lambda u: calls.append(("setuid", u)))
-    monkeypatch.setattr(record.pwd, "getpwuid",
-                        lambda u: type("PW", (), {"pw_name": "fakeuser"})())
-    fn = record._privilege_drop_preexec()
-    fn()
-    assert calls == [("initgroups", "fakeuser", 12345), ("umask", 0o022),
-                     ("setgid", 12345), ("setuid", 12345)]
-
-
-def test_drop_without_passwd_entry_falls_back_to_empty_groups(monkeypatch):
-    monkeypatch.setenv("SUDO_UID", "54321")
-    monkeypatch.setenv("SUDO_GID", "54321")
+    assert record._sudo_target_ids() == (12345, 12345)
+    monkeypatch.setattr(record.os, "geteuid", lambda: 1000)
+    assert record._sudo_target_ids() == (None, None)
+    monkeypatch.delenv("SUDO_UID")
+    monkeypatch.delenv("SUDO_GID")
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(record.pwd, "getpwuid",
-                        lambda u: (_ for _ in ()).throw(KeyError(u)))
-    calls = []
-    monkeypatch.setattr(record.os, "setgroups", lambda g: calls.append(g))
-    monkeypatch.setattr(record.os, "initgroups", lambda n, g: calls.append("bad"))
-    monkeypatch.setattr(record.os, "umask", lambda m: None)
-    monkeypatch.setattr(record.os, "setgid", lambda g: None)
-    monkeypatch.setattr(record.os, "setuid", lambda u: None)
-    fn = record._privilege_drop_preexec()
-    fn()
-    assert calls == [[]]  # setgroups([]), initgroups never reached
+    assert record._sudo_target_ids() == (None, None)
+
+
 
 
 def test_concurrent_capture_refused(env):

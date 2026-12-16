@@ -232,7 +232,7 @@ def _check_tracepoints():
                         detail="tracepoint set unreadable without root",
                         fix=f"sudo: {SUDO_HINT}")
         return dict(id="tracepoints", status="fail", detail=str(exc),
-                    fix="kernel tracepoint set differs from this parser; see probe output")
+                    fix="kernel tracepoint set differs from this parser; update xdna-trace")
     detail = "amdxdna tracepoint set matches parser"
     if unknown:
         detail += f"; unknown (kernel newer than parser, captured but not parsed): {', '.join(unknown)}"
@@ -388,8 +388,7 @@ def _unavailable(result, cause):
 def run():
     """Run all checks. Returns ({verdict, checks}, rc)."""
     results = [fn() for fn in CHECKS]
-    # Downstream-dep annotation: tracepoints/lock behind tracefs fails
-    # are unavailable, not independent failures.
+    
     by_id = {r["id"]: r for r in results}
     if by_id["tracefs"]["status"] == "fail":
         by_id["tracepoints"].update(_unavailable(by_id["tracepoints"], "no tracefs"))
