@@ -102,7 +102,15 @@ def parse_report(lines):
     unhandled_known = 0
     unknown = {}
     markers = []
+    lost_events = 0
     for line in lines:
+        # B-09: trace-cmd report surfaces ring overrun as lost-event
+        # lines; the event regex never matches them, so without this
+        # check a silently overwritten buffer head is invisible.
+        if re.search(r"lost events|events were lost|\bLOST\b", line,
+                     re.IGNORECASE):
+            lost_events += 1
+            continue
         m = EVENT_RE.match(line)
         if not m:
             continue
@@ -236,6 +244,14 @@ def parse_report(lines):
             "drift_ns": drifts[n],
             "ft_mono_ns": markers[0][2],
         }
+    if lost_events:
+        stats["lost_events_lines"] = lost_events
+        print(
+            f"warning: {lost_events} lost-event line(s) in this capture "
+            "— the ring buffer overran and the trace head is "
+            "incomplete; treat counts as lower bounds",
+            file=sys.stderr,
+        )
     return {"traceEvents": events + bars + meta}, stats
 
 

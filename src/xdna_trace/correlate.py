@@ -291,6 +291,9 @@ def main(args):
     if out is None:
         stem = args.trace[: -len(".json")] if args.trace.endswith(".json") else args.trace
         out = stem + ".correlated.json"
+    if os.path.abspath(out) == os.path.abspath(args.trace):
+        print("error: -o would overwrite the input trace", file=sys.stderr)
+        return 1
     with open(out, "w") as fh:
         json.dump(merged, fh, separators=(",", ":"))
 

@@ -145,3 +145,20 @@ def test_calibration_drift_detected_when_ft_lags():
     # consumer invariant: wall = ft_ts + offset, so downstream
     # mono = wall - (realtime - monotonic) recovers ft_ts exactly
     assert cal["ft_mono_ns"] + cal["offset_ns"] - cal["offset_ns"] == cal["ft_mono_ns"]
+
+
+def test_lost_events_line_warned_not_silent(tmp_path):
+    """B-09: trace-cmd lost-event lines are counted and warned; the
+    ring-overrun signature must not vanish into an unmatched-line
+    drop."""
+    import sys
+    lines = [
+        "CPU 3 lost events: 42",
+    ]
+    import io
+    from contextlib import redirect_stderr
+    err = io.StringIO()
+    with redirect_stderr(err):
+        _trace, stats = load_report_text(chr(10).join(lines))
+    assert stats.get("lost_events_lines") == 1
+    assert "lost-event" in err.getvalue()

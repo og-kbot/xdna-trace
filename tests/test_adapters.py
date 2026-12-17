@@ -62,12 +62,16 @@ def test_journal_completion_without_start_is_ignored():
     assert spans == []
 
 
-def test_journal_unterminated_request_raises():
-    with pytest.raises(ValueError, match="never completed"):
-        lemonade_journal.parse_journal(
-            "Dec 05 18:36:40 host lemond[200101]: 2026-12-05 18:36:40.709 "
-            "[Info] (Server) POST /api/v1/chat/completions - Streaming\n"
-        )
+def test_journal_unterminated_request_dropped_with_warning(capsys):
+    """C5: a failed request (client disconnect, non-200) never logs a
+    completion; it is dropped with a warning, not fatal."""
+    text = (
+        "Dec 05 18:36:40 host lemond[200101]: 2026-12-05 18:36:40.709 "
+        "[Info] (Server) POST /api/v1/chat/completions - Streaming\n"
+    )
+    spans = lemonade_journal.parse_journal(text)
+    assert spans == []
+    assert "without a completion" in capsys.readouterr().err
 
 
 def test_journal_to_monotonic_via_trace_clock():

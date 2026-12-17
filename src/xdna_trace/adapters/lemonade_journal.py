@@ -18,6 +18,7 @@ whose CLOCK_REALTIME the trace clock metadata sampled). Convert to
 CLOCK_MONOTONIC via the trace's clock metadata before joining.
 """
 import re
+import sys
 from datetime import datetime, timezone
 
 from ..spans import (
@@ -64,13 +65,16 @@ def parse_journal(text):
         msg = m.group("msg")
         if msg.endswith(START_SUFFIX) and msg.startswith("POST "):
             if pending is not None:
-                raise ValueError(
-                    "journal: start without a completion between requests "
-                    f"('{pending[2]}') — a request in the journal has no "
-                    "completion (broken session, e.g. a client "
-                    "disconnect). Narrow the --journal slice to start "
-                    "after the last completed request before your "
-                    "capture."
+                # C5: a failed request (non-200, disconnect) never logs
+                # the completion line; the NEXT start closes it at the
+                # new request's start with a warning, instead of
+                # aborting the whole correlate.
+                print(
+                    "warning: journal request without a completion "
+                    f"line dropped ('{pending[2]}') — a failed request "
+                    "(client disconnect or non-200) leaves no "
+                    "completion; span omitted",
+                    file=sys.stderr,
                 )
             pending = (
                 _wall_ns(m.group("date"), m.group("time")),
@@ -92,7 +96,12 @@ def parse_journal(text):
             )
             pending = None
     if pending is not None:
-        raise ValueError(f"journal: request '{pending[2]}' never completed")
+        print(
+            "warning: journal request without a completion line dropped "
+            f"('{pending[2]}') — a failed request leaves no completion; "
+            "span omitted",
+            file=sys.stderr,
+        )
     return spans
 
 

@@ -178,6 +178,23 @@ def energy_mj(samples, start_us, end_us):
     pts = [(ts, mw) for ts, mw in samples if start_us <= ts <= end_us]
     if len(pts) < 2:
         return None
+    # B-10: clamp the window edges to interpolated boundary power so a
+    # request not aligned to the sample grid does not silently lose up
+    # to one interval per edge (up to 20% of a 2.5 s request).
+    before = [s for s in samples if s[0] < start_us]
+    after = [s for s in samples if s[0] > end_us]
+    if before and (not pts or pts[0][0] > start_us):
+        t0, p0 = before[-1]
+        t1, p1 = pts[0] if pts else (end_us, before[-1][1])
+        if t1 > t0:
+            frac = (start_us - t0) / (t1 - t0)
+            pts.insert(0, (start_us, p0 + (p1 - p0) * frac))
+    if after and (not pts or pts[-1][0] < end_us):
+        t0, p0 = pts[-1] if pts else (start_us, after[0][1])
+        t1, p1 = after[0]
+        if t1 > t0:
+            frac = (end_us - t0) / (t1 - t0)
+            pts.append((end_us, p0 + (p1 - p0) * frac))
     area = 0.0
     for (t0, p0), (t1, p1) in zip(pts, pts[1:]):
         area += (p0 + p1) / 2.0 * (t1 - t0)
