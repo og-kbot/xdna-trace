@@ -156,9 +156,17 @@ def summarize(trace, samples=None):
                 energies.append(e)
         if energies:
             energies.sort()
-            summary["energy_per_job_mj_median"] = energies[len(energies)//2]
-            summary["energy_total_mj"] = sum(energies)
-            summary["energy_jobs_integrated"] = len(energies)
+            n = len(energies)
+            # true median (even counts: mean of the middle pair), not
+            # the upper element
+            mid = n // 2
+            summary["energy_per_job_mj_median"] = (
+                energies[mid] if n % 2 else (energies[mid-1] + energies[mid]) / 2)
+            # sum of per-job integrations: overlapping hwctx lanes share
+            # power, so concurrent jobs double-count it — disclosed, not
+            # a device-total
+            summary["energy_per_job_sum_mj"] = sum(energies)
+            summary["energy_jobs_integrated"] = n
     return summary
 
 
@@ -207,8 +215,9 @@ def _fmt(summary):
     if summary.get("energy_per_job_mj_median") is not None:
         lines.append(
             f"Energy/job (derived): {summary['energy_per_job_mj_median']:.3f} mJ "
-            f"median ({summary['energy_jobs_integrated']} jobs integrated, "
-            f"{summary['energy_total_mj']:.1f} mJ total)"
+            f"median ({summary['energy_jobs_integrated']} jobs integrated; "
+            f"per-job sum {summary['energy_per_job_sum_mj']:.1f} mJ — "
+            "overlapping lanes share power, not a device total)"
         )
     return "\n".join(lines)
 

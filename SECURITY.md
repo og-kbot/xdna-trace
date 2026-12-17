@@ -44,6 +44,17 @@ test against machines you do not own. Include a reproduction.
 - Output files are pre-created O_NOFOLLOW|O_EXCL and the .dat inode
   identity is re-verified immediately before trace-cmd writes it.
   Residual risk: the microseconds between that check and trace-cmd's
-  open are a theoretical TOCTOU window. Output directories writable
-  by untrusted users remain a bad idea; record never chowns a
+  open are a theoretical TOCTOU window; a directory-level swap after
+  the dropped workload starts is a second residual (O_NOFOLLOW
+  guards the final path component only). Both require the invoking
+  user's own account to be adversarial, or sudoers granted narrowly
+  (NOPASSWD for this binary); under full-sudo delegation they are
+  hardening, not escalation. Output directories writable by
+  untrusted users remain a bad idea; record never chowns a
   directory it did not create.
+- `trace-cmd` is resolved to an absolute path once per run; before
+  that resolution the invoking user's PATH is trusted. sudoers with
+  `secure_path` set (the distribution default) closes this.
+- Ring-buffer overruns on long captures are detected from
+  trace-cmd's lost-event report lines and warned on stderr; counts
+  from an overrun capture are lower bounds.

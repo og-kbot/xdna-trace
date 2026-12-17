@@ -332,9 +332,9 @@ def test_tz_refuses_different_zone_same_season(tmp_path, capsys):
     assert "recording host zone" in capsys.readouterr().err
 
 
-def test_unbalanced_journal_error_names_the_cause(tmp_path, capsys):
-    """fresh-eyes F2: the error must point at the cause, not just
-    refuse — a broken session means the slice starts too early."""
+def test_unbalanced_journal_warns_and_continues(tmp_path, capsys):
+    """C5: a failed request (no completion line) is dropped with a
+    warning naming the cause — not fatal to the whole correlate."""
     j = tmp_path / "j.txt"
     j.write_text(
         "Dec 05 18:36:40 host lemond[1]: 2026-12-05 18:36:40.000 [Info] "
@@ -344,9 +344,12 @@ def test_unbalanced_journal_error_names_the_cause(tmp_path, capsys):
     out = tmp_path / "m.json"
     argv = ["correlate", f"{FIX}/ma2-pair1.json", "--journal", str(j),
             "-o", str(out)]
-    rc = correlate.main(build_parser().parse_args(argv))
-    assert rc == 1
-    assert "Narrow the --journal slice" in capsys.readouterr().err
+    args = build_parser().parse_args(argv)
+    rc = correlate.main(args)
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "without a completion" in err
+    assert "Traceback" not in err
 
 
 def test_zero_jobs_with_tps_warns(tmp_path, capsys):
