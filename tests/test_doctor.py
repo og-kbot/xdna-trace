@@ -32,7 +32,7 @@ def healthy(tmp_path, monkeypatch):
             # the parser requires field:hwctx (tracepoints.REQUIRED_FIELDS)
             fmt += "field:hwctx u32;\n"
         (d / "format").write_text(
-            fmt + 'print fmt: "%s"\n' % EXPECTED_FMTS.get(name, ""))
+            fmt + 'print fmt: "%s"\n' % EXPECTED_FMTS[name][0])
 
     accel = tmp_path / "dev" / "accel"
     accel.mkdir(parents=True)
