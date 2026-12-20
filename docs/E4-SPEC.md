@@ -40,6 +40,29 @@ upstream report and filing a vibes-based one.
 - Q4. Given Q1–Q3, which upstream venue owns the fix: FLM runtime
   (batching/spec-decode) or driver/firmware?
 
+## Traceability — vision to routing (anti-divergence)
+
+```
+VISION Goal 3 (xdna-trace capability set)
+  └─ Problem: counters (busy%, nvtop) cannot distinguish H1 vs H2
+       └─ Capability: `report --phases` per-token decomposition (E4)
+            └─ Evidence: Q1–Q4 answered on real gemma3-1b/qwen3-4b traces
+                 └─ Routing: Goal 1 upstream venue chosen by data
+                      (FLM runtime batching/spec-decode  vs  driver/firmware)
+```
+
+Feature rationale, in one sentence (the through-line — quote this
+in PR descriptions and test reports): **we are building `--phases`
+because it adds the capability to address the problem of counters
+not distinguishing H1 from H2, which lets us run the tests to
+gather data that helps us choose the correct FOSS routing.**
+
+Anti-divergence rule: any scope addition during implementation must
+map to Q1–Q4 / H1–H2 above or it is out of scope for E4. Ideas that
+serve a different goal (e.g. per-token energy, decode optimization,
+new capture paths) are already Non-goals (§Non-goals) and belong in
+separate specs — the through-line above is the arbiter.
+
 ## Problem
 
 Decode on the XDNA NPU via FLM issues ~**3.03 jobs/token**
@@ -248,3 +271,39 @@ Explicitly NOT done criteria: a dominance verdict asserted from a
 single model, from synthetic data only, or with ambiguous firmware
 pairing glossed over — any of those is a failed implementation,
 however green the tests.
+
+## Post-build capability test plan
+
+Run in order after implementation; each stage gates the next.
+
+1. **Unit/fixture gate (offline, CI-safe):** full §Tests fixture
+   suite + existing test suite. Must show: known-cycle dominance
+   recovered, firmware dominance recovered, drift/ambiguity/degenerate
+   cases behave per contract, default `report` output unchanged.
+   *Fail = stop, fix, re-run. No real-trace claims before this passes.*
+2. **Real-trace gate (operator machine):**
+   ```bash
+   xdna-trace report <gemma3-1b decode trace>.json --phases \
+       --correlated <merged>.json --json > e4-gemma3.json
+   xdna-trace report <qwen3-4b decode trace>.json --phases \
+       --correlated <merged>.json --json > e4-qwen3.json
+   ```
+   Check Q1/Q2 from each output (positions table + firmware bracket
+   + pairing mode + ambiguous count). Record mode
+   (`sse-token-boundaries` preferred; ordinal fallback labeled).
+3. **Scaling gate (Q3):** weigh FLM blobs (`du -b`, sha256 recorded);
+   compare dominant-position duration vs weight bytes across the two
+   models. H1 predicts scaling; H2 predicts invariance. Quant-format
+   caveat (FLM undisclosed) stated beside any conclusion.
+4. **Routing gate (Q4):** apply the pre-registered §Decision rule
+   unchanged; write the verdict + evidence summary into
+   `benchmarks/RESULTS.md` (protocol, n, caveats) and update this
+   spec's status. `inconclusive` is a valid, recordable outcome.
+5. **Independent review:** read-only reviewer (separate agent/human)
+   re-derives the verdict from the two `--json` outputs + RESULTS
+   entry before any upstream filing. Disagreement = unresolved,
+   not shipped.
+
+Capability is considered *tested* only when stages 1–5 are recorded
+in the repo (commands, outputs, verdict) — "it ran on my machine"
+without artifacts does not count.
