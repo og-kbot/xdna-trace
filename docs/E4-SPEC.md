@@ -8,6 +8,38 @@ decisive next measurement. Goal mapping: **Goal 3** (durable tool
 capability), serving **Goal 1** (upstream FOSS contribution — the
 measurement decides which upstream venue the evidence targets).*
 
+## What we're building (and for whom)
+
+**What:** an opt-in post-processing analysis in `xdna-trace report`
+(`--phases`) that decomposes decode-phase jobs into per-token
+cycles and reports each cycle position's share of time, plus the
+firmware mailbox bracket share. No new capture, no new tracepoints,
+no model/runtime changes — E4 reads traces the tool already
+produces.
+
+**For whom:** (1) the xdna-trace operator investigating "why is
+NPU decode slow" on their own machine; (2) an upstream maintainer
+(driver or FLM/Lemonade) receiving a trace-backed report instead of
+a vague "tokens are slow" complaint.
+
+**End-user gain:** today `report` answers *how busy* the NPU was
+(aggregate busy%, jobs, p50 latency). E4 answers *where the time
+goes inside each token* — which job species, or the firmware
+round-trip, eats the cycle — in one command over an existing
+trace. That attribution is the difference between filing a useful
+upstream report and filing a vibes-based one.
+
+**Questions E4 must answer** (restating H1/H2 as explicit questions):
+
+- Q1. Within one decode token's ~3 jobs, which position(s) dominate
+  duration, and by how much?
+- Q2. How much of the cycle is the firmware mailbox bracket
+  (`set_tail` → IRQ → `rx_worker`) vs kernel-visible job run time?
+- Q3. Does the dominant cost scale with model weight bytes
+  (gemma3-1b vs qwen3-4b cross-check) or is it size-invariant?
+- Q4. Given Q1–Q3, which upstream venue owns the fix: FLM runtime
+  (batching/spec-decode) or driver/firmware?
+
 ## Problem
 
 Decode on the XDNA NPU via FLM issues ~**3.03 jobs/token**
@@ -188,13 +220,31 @@ Synthetic Chrome-Trace fixtures (no hardware in CI):
 3. Does `op` vary within a cycle (prefill uses distinct ops)?
    *Check against existing fixtures before finalizing grouping.*
 
-## Acceptance
+## Definition of Done
 
-- [ ] `phases.py` + `report --phases` implemented per contract.
-- [ ] Fixture tests above pass; default output unchanged.
-- [ ] E4 run on existing gemma3-1b/qwen3-4b decode traces;
-      dominance verdict recorded with protocol + caveats in
-      `benchmarks/RESULTS.md` style.
-- [ ] FLM blob weights recorded (bytes/token denominator closed
-      or explicitly still-open).
-- [ ] CHANGELOG entry; docs updated (`README.md` usage section).
+E4 is done when ALL of the following hold — partially done is not
+done, and each item is verifiable from the repo alone:
+
+1. **Built:** `src/xdna_trace/phases.py` + `report --phases`
+   implemented per the output contract; default `report` output
+   byte-identical (existing suite green, no capture-path changes).
+2. **Proven in fixtures:** every §Tests case passes offline,
+   including the dominance-recovery and ambiguity-counting cases
+   (no hardware required to re-run).
+3. **Run on real evidence:** E4 executed on existing gemma3-1b-FLM
+   and qwen3-4b decode traces; dominance verdict (or honest
+   `inconclusive`) recorded with protocol, n, and caveats in
+   `benchmarks/RESULTS.md` style.
+4. **Denominator closed or waived:** FLM blob weights weighed and
+   recorded (bytes/token), OR explicitly carried as still-open
+   with the upstream ask stated — never silently assumed.
+5. **Upstream-ready:** the evidence package (traces + methodology +
+   verdict) is reproducible from this repo alone, so an upstream
+   maintainer could act on it without private context (Goal 1).
+6. **Documented:** CHANGELOG entry; `README.md` usage section;
+   this spec's status updated to implemented with the verdict.
+
+Explicitly NOT done criteria: a dominance verdict asserted from a
+single model, from synthetic data only, or with ambiguous firmware
+pairing glossed over — any of those is a failed implementation,
+however green the tests.
