@@ -53,27 +53,72 @@ def git_log(n=30):
         return f"(git log unavailable: {e})"
 
 
+def _excerpt(path, start_marker, end_marker, label):
+    """Slice [start_marker, end_marker) from path. FAIL LOUD if the
+    start marker is absent — a silently-shrinking packet is how the
+    Ember blind arm came to assert (falsely) that the BACKLOG
+    section was missing from the packet."""
+    if not path.exists():
+        raise SystemExit(f"packet build FAILED: {label} source missing: {path}")
+    text = path.read_text()
+    start = text.find(start_marker)
+    if start == -1:
+        raise SystemExit(
+            f"packet build FAILED: {label} start marker not found "
+            f"in {path}: {start_marker!r} — fix the marker or the "
+            f"source doc; refusing to emit a silently truncated packet"
+        )
+    end = text.find(end_marker, start + len(start_marker)) if end_marker else -1
+    section = text[start:end] if end != -1 else text[start:]
+    return section.strip()
+
+
 def mail_agent_excerpts():
-    parts = []
-    backlog = MAIL_AGENT / "BACKLOG.md"
-    if backlog.exists():
-        text = backlog.read_text()
-        # Perf/characterization section only — the NPU-relevant part.
-        start = text.find("## Performance / characterization")
-        end = text.find("## This repo", start + 10)
-        section = text[start:end] if start != -1 else text
-        parts.append(("mail-agent BACKLOG (performance section)",
-                      section.strip()))
-    vision = MAIL_AGENT / "VISION.md"
-    if vision.exists():
-        text = vision.read_text()
-        # Lane-policy + privacy invariant only.
-        start = text.find("## Privacy invariant")
-        end = text.find("## Surfaces", start + 10)
-        section = text[start:end] if start != -1 else text[:3000]
-        parts.append(("mail-agent VISION (privacy invariant + lane policy)",
-                      section.strip()))
-    return parts
+    return [
+        ("mail-agent BACKLOG (performance section)",
+         _excerpt(MAIL_AGENT / "BACKLOG.md",
+                  "## Performance / characterization",
+                  "## This repo", "mail-agent BACKLOG")),
+        ("mail-agent VISION (privacy invariant + lane policy)",
+         _excerpt(MAIL_AGENT / "VISION.md",
+                  "## Privacy invariant", "## Surfaces",
+                  "mail-agent VISION")),
+    ]
+
+
+# Anchors that MUST appear verbatim in the emitted packet. The blind
+# test (2026-12-20) showed a worker-tier arm grep-asserting the
+# BACKLOG excerpt absent while it sat at packet line 4842 — a
+# truncated read the model then reported as verified fact. The
+# builder now proves presence at build time so no arm has to take
+# the packet's contents on faith (or on a broken grep).
+REQUIRED_ANCHORS = (
+    "git log --oneline -30:",
+    "## mail-agent BACKLOG (performance section)",
+    "14.3",            # qwen3.5-4b tok/s from BACKLOG perf section
+    "jobs/token",      # 3.03 jobs/token derivation anchor
+    "## mail-agent VISION (privacy invariant + lane policy)",
+    "never leaves the host",  # VISION lane-policy RAW invariant
+)
+
+
+def verify_packet(text, section_titles):
+    """Raise SystemExit if any required section/anchor is missing
+    from the packet about to be written."""
+    problems = []
+    for title in section_titles:
+        if f"## {title}" not in text:
+            problems.append(f"missing section heading: {title}")
+    for anchor in REQUIRED_ANCHORS:
+        if anchor not in text:
+            problems.append(f"missing required anchor: {anchor!r}")
+    if "(git log unavailable" in text:
+        problems.append("git log unavailable inside packet")
+    if problems:
+        for p in problems:
+            print(f"packet verify FAILED: {p}", file=sys.stderr)
+        raise SystemExit("packet build FAILED: verification (see above); "
+                         "packet NOT written")
 
 
 def main():
@@ -116,7 +161,9 @@ def main():
         lines.append(body.rstrip())
         lines.append("")
 
-    OUT.write_text("\n".join(lines))
+    packet = "\n".join(lines)
+    verify_packet(packet, [t for t, _r, _b in sections])
+    OUT.write_text(packet)
     est_tokens = int(total_chars / cpt)
     print(f"wrote {OUT} ({OUT.stat().st_size} bytes, "
           f"~{est_tokens} tokens @ {cpt} chars/token, "
