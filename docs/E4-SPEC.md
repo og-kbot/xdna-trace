@@ -307,16 +307,34 @@ Run in order after implementation; each stage gates the next.
    recovered, firmware dominance recovered, drift/ambiguity/degenerate
    cases behave per contract, default `report` output unchanged.
    *Fail = stop, fix, re-run. No real-trace claims before this passes.*
-2. **Real-trace gate (operator machine):**
+2. **Real-trace gate (operator machine) — two legs, not one:**
+   - **Goal 1 leg (controlled):** gemma3-1b-FLM vs qwen3-4b decode
+     traces with known completion tokens (existing bench_matrix
+     pattern). Answers Q1–Q3 for upstream routing.
+   - **Goal 2 leg (reference case):** the mail-agent bounded-proton
+     sanitized set (30 hash-named files, operator-local state dir —
+     referenced by hash/count only in this repo, never committed)
+     replayed through lemond under `record` + `correlate`.
+     Answers Q1/Q2 on the real T4-shaped workload.
    ```bash
-   xdna-trace report <gemma3-1b decode trace>.json --phases \
-       --correlated <merged>.json --json > e4-gemma3.json
-   xdna-trace report <qwen3-4b decode trace>.json --phases \
-       --correlated <merged>.json --json > e4-qwen3.json
+   xdna-trace report <decode trace>.json --phases \
+       --correlated <merged>.json --json > e4-<leg>.json
    ```
    Check Q1/Q2 from each output (positions table + firmware bracket
    + pairing mode + ambiguous count). Record mode
    (`sse-token-boundaries` preferred; ordinal fallback labeled).
+
+   *Provenance status (2026-12-20, metadata-only check):* a Dec 19
+   capture in mail-agent (`xdna-trace-20261219-061301`, window
+   06:13–06:49) envelops that run's output production (06:25–06:44,
+   30 files) — strong circumstantial linkage, but NO correlated
+   JSON and NO journal/SSE was found for it, so it cannot yet feed
+   E4 (no completion tokens → no decode window). Its mbox events do
+   carry `id`/`opcode`. The 05:37 capture is empty; the 05:41
+   capture ends before the sanitized set existed (different
+   workload). Stage 2 therefore starts with provenance recovery
+   (locate the lemond journal) or a fresh operator capture with
+   correlate inputs saved — not with `--phases` on faith.
 3. **Scaling gate (Q3):** weigh FLM blobs (`du -b`, sha256 recorded);
    compare dominant-position duration vs weight bytes across the two
    models. H1 predicts scaling; H2 predicts invariance. Quant-format
