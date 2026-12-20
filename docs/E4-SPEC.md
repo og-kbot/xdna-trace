@@ -1,6 +1,13 @@
 # E4 spec — per-token job-phase decomposition
 
-*Status: SPEC (2026-12-20), not yet implemented. Origin: xdna-trace
+*Status: implemented (2026-12-20) — stage 2 done (real gemma3-1b +
+qwen3.5-4b traces, verdicts recorded in `benchmarks/RESULTS.md`);
+stage-5 corrections applied (per-request `cycle_ms` bug fixed +
+speed root cause corrected to server concurrency, see RESULTS.md
+correction note). DoD items still open: DoD 4 (FLM blob
+denominator — not weighed, carried as open with the upstream ask
+pending) and stage-5 re-review of the corrected record (DoD 3/5
+sign-off). Origin: xdna-trace
 strategist test — blind arm D (GLM tier) proposed E4 as its top
 mechanism-level experiment (`docs/SPARK-PACKET/arm-d-glm-blind.md`,
 §1/§4); all five test arms converged on phase decomposition as the
@@ -345,6 +352,22 @@ Result (pre-registered thresholds applied unchanged):
   at 3.35, near the independently known ~3.03, is the supporting
   evidence, not proof); stage 3 (blob weighing) and stage 5
   (independent review) not started.
+
+Stage-5 corrections (2026-12-20, from the independent reviewer):
+(1) `decompose` computed `cycle_ms` over the whole multi-request
+wall-clock window, so inter-request idle gaps diluted
+`bracket_share_pct` (qwen 10.0%, gemma 14.5% as first recorded).
+Fixed: cycle time is the sum of per-request decode spans divided by
+tokens; single-window inputs are arithmetically unchanged; a
+regression fixture (two requests with a long idle gap) pins it.
+Post-fix shares: qwen 12.0%, gemma 23.4%; dominance verdicts
+unchanged. (2) The recorded decode-speed root cause was corrected:
+the Dec 19 slowdown was two concurrent drive runs queueing on the
+serialized flm-server (overlap 47.5-59.1 s/msg vs solo tail
+10.6-12.2 s/msg at the same 585-586 jobs/msg), NOT prompt length;
+see `benchmarks/RESULTS.md`. Firmware pairing LIFO/ambiguity
+behavior is unchanged (documented limitation stands: temporal-
+nearest on channel cannot disambiguate a contested rx_worker).
 
 ## Definition of Done
 

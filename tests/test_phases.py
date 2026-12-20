@@ -495,3 +495,31 @@ def test_lane_purity_gate_excludes_leading_minority_lane_burst():
     assert section["decode_jobs"] == 30
     assert section["jobs_per_token"] == pytest.approx(3.0)
     assert section["k"] == 3
+
+
+# --- stage-5 regression: inter-request idle gap must NOT dilute ------
+#     bracket_share_pct. cycle_ms is the SUM of per-request decode
+#     spans, never the whole multi-request wall-clock window.
+
+def test_idle_gap_between_requests_does_not_collapse_bracket_share():
+    ev1, end1 = decode_jobs(1_000_000, tokens=10, durs_ms=[1, 10, 1],
+                            seq0=0)
+    ev2, end2 = decode_jobs(6_000_000, tokens=10, durs_ms=[1, 10, 1],
+                            seq0=30)
+    # one 2 ms firmware bracket per request, inside each request span
+    events = bracket(bracket(ev1 + ev2, 1_000_000), 6_000_000)
+    # 5-second idle gap between the two request spans
+    section, note = decompose(job_pairs(events), events,
+                              completion_tokens=20,
+                              request_spans_us=[(1_000_000, end1),
+                                                (6_000_000, end2)])
+    assert note is None
+    assert section["dominance"] == "position-1"
+    fw = section["firmware"]
+    assert fw["bracket_ms_median"] == pytest.approx(2.0)
+    # cycle_ms = sum of spans / tokens ~= 12.1 ms (12 ms of decode per
+    # token); a 2 ms bracket is ~16% of the cycle. Under the old
+    # whole-window form the 5 s idle gap would push cycle_ms to
+    # ~256 ms and the share would collapse to <1%.
+    assert fw["bracket_share_pct"] == pytest.approx(16.5, abs=2.0)
+    assert fw["bracket_share_pct"] > 10.0

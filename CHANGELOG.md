@@ -14,9 +14,26 @@
   (kernel >= 7.3.9 channel-only mbox fmts) counted, `firmware`
   verdict withheld. Open questions Q1–Q3 resolved by fixture
   (90% purity gate; prefill burst excluded below it; op constant
-  within decode cycles) and recorded in the spec. 13 offline
-  fixture tests; real-trace capability stages 2–5 of the spec's
-  post-build plan intentionally not run yet.
+  within decode cycles) and recorded in the spec. 21 `test_phases`
+  fixture tests; the real-trace stages of the spec's post-build
+  plan subsequently ran on operator captures (stage 2: gemma3-1b +
+  qwen3.5-4b, recorded in benchmarks/RESULTS.md).
+- phases: stage-5 correction — `decompose` computed `cycle_ms`
+  over the whole multi-request wall-clock window, diluting
+  `bracket_share_pct` with inter-request idle gaps. Cycle time is
+  now the sum of per-request decode spans divided by tokens
+  (single-window inputs arithmetically unchanged); regression
+  fixture pins that a long idle gap between requests cannot
+  collapse the bracket share. Both operator captures re-run:
+  qwen bracket share 10.0% -> 12.0%, gemma 14.5% -> 23.4%;
+  dominance verdicts unchanged (qwen position-2, gemma uniform).
+  Firmware pairing behavior untouched. Companion doc corrections:
+  benchmarks/RESULTS.md speed root cause corrected to concurrent
+  drive runs queueing on the serialized flm-server (overlap
+  47.5-59.1 s/msg vs solo tail 10.6-12.2 s/msg at the same
+  585-586 jobs/msg), not prompt length; E4-SPEC status updated to
+  implemented with open DoD items listed (blob denominator,
+  stage-5 re-review).
 
 ## v0.10.0 (2026-12-14)
 

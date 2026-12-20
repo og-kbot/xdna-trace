@@ -172,15 +172,17 @@ xdna-trace report gate.json --phases --correlated gate.correlated.json
 xdna-trace report gate.json --phases --correlated gate.correlated.json --json
 ```
 
+Example (abbreviated; numbers from the operator's qwen3.5-4b
+30-request capture, shown as an illustration of the format):
+
 ```
-Phase decomposition (E4):
-  mode ordinal-mod, k=3, 776 jobs / 256 tokens  (jobs/token 3.03, residual 8, purity 1.00)
-  pos 0: 259 jobs, median 1.102 ms, 12.1% of cycle
-  pos 1: 259 jobs, median 7.881 ms, 86.4% of cycle
-  pos 2: 258 jobs, median 0.101 ms, 1.1% of cycle
-  firmware bracket: median 0.950 ms, 12.0% of cycle  (temporal-nearest (channel), 0 ambiguous)
-  incomplete pairs: 0
-  dominance: position-1
+Phase decomposition: mode ordinal-mod, k=3, jobs/token 3.35, 3523 tokens, 11802 decode jobs, purity 1.00
+  pos 0: 3942 jobs, median 9.284 ms, 8.7% of cycle
+  pos 1: 3930 jobs, median 41.194 ms, 38.3% of cycle
+  pos 2: 3930 jobs, median 57.118 ms, 53.0% of cycle
+  firmware bracket: median 9.259 ms, 12.0% of cycle, pairing temporal-nearest (channel), ambiguous 3930
+  prefill rule: prefill burst exclusion per request span, gates in order: (1) op-purity gate (leading non-modal-op run, purity < 0.90); (2) lane-purity gate (leading non-modal-hwctx run when modal-lane fraction < 0.90 — real-capture shape: prefill on its own hwctx lane); (3) duration-cadence gate (leading jobs below half the window median). Failure modes, disclosed as mode label span-inclusive-ordinal when nothing is excluded: prefill sharing the decode lane and op is not detected; per-job duration scatter defeats gate 3
+  dominance: position-2
 ```
 
 - `mode` states how the window was cut: `ordinal-mod` (clean, or

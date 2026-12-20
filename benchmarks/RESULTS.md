@@ -549,30 +549,54 @@ no fix recommendation is possible without the mechanism, and the
 affected absolute energies are small. The routing caveat below is
 the retained output.
 
-## E4 phase decomposition + decode-speed root cause (2026-12-20)
+## E4 phase decomposition + decode-speed root cause (2026-12-20; stage-5 correction 2026-12-20)
 
 Spec: `docs/E4-SPEC.md` (Goal 3 capability serving Goal 1 routing;
 through-line: counters cannot distinguish H1 weight-streaming from
 H2 firmware pacing — E4 decomposes per-token cycles so the upstream
 venue can be chosen by data). Stages 1–2 + scaling subset executed;
-stage 5 (independent review) pending. Artifacts operator-local
-(mail-agent state dir, gitignored here): captures `e4capture3`
-(qwen3.5-4b-FLM, 30 sanitized bounded-proton texts) and `e4gemma`
-(gemma3-1b-FLM, first-5 subset), correlated + token-injected copies,
-`report --phases --json` output. Token counts are SSE delta-chunk
-counts (1 chunk/token proxy on FLM) because this lemond build's
-journal lines carry no token counts — method recorded in artifacts.
+stage 5 (independent review) in progress: the reviewer found two
+defects — a factual error in the speed root cause (fixed below: the
+Dec 19 slowdown was concurrency on the serialized flm-server, not
+prompt length) and a `cycle_ms` bug that diluted `bracket_share_pct`
+across inter-request idle gaps (fixed: cycle time is now the sum of
+per-request decode spans; a regression fixture pins it). Both
+captures were re-run after the fix; the numbers below are the
+corrected outputs. Artifacts operator-local (mail-agent state dir,
+never committed here — aggregate numbers only): captures
+`e4capture3` (qwen3.5-4b-FLM, 30 sanitized bounded-proton texts) and
+`e4gemma` (gemma3-1b-FLM, first-5 subset), correlated +
+token-injected copies, `report --phases --json` output. The replay
+drive scripts are operator-local in that state dir, NOT this repo's
+`scripts/`. Token counts are SSE delta-chunk counts (1 chunk/token
+proxy on FLM) because this lemond build's journal lines carry no
+token counts — method recorded in artifacts.
 
 ### Q1/Q2 — where decode time goes (pre-registered rule, unchanged)
 
+Post-fix values (`cycle_ms` = sum of per-request decode spans):
+
 | Model | Decode jobs | Jobs/tok | Pos medians (ms) | Shares % | Dominance | FW bracket |
 |---|---|---|---|---|---|---|
-| qwen3.5-4b (30 req) | 11,802 | 3.35 | 9.28 / 41.19 / 57.12 | 8.7 / 38.3 / 53.0 | **position-2** | 9.26 ms, 10.0% |
-| gemma3-1b (5 req) | 1,904 | 3.40 | 17.40 / 18.62 / 7.26 | 40.2 / 43.0 / 16.8 | uniform | 7.24 ms, 14.5% |
+| qwen3.5-4b (30 req) | 11,802 | 3.35 | 9.28 / 41.19 / 57.12 | 8.7 / 38.3 / 53.0 | **position-2** | 9.26 ms, 12.0% |
+| gemma3-1b (5 req) | 1,904 | 3.40 | 17.40 / 18.62 / 7.26 | 40.2 / 43.0 / 16.8 | uniform | 7.24 ms, 23.4% |
 
-Firmware ambiguous pairings counted (qwen 3,930/17,580; gemma 635):
-would withhold an H2 verdict; does not affect H1 branch. Prefill
-excluded by documented lane/cadence gates (spec); mode ordinal-mod.
+Dominance verdicts are UNCHANGED by the correction (position-2 and
+uniform as first recorded); only the firmware bracket share moved
+(qwen 10.0% → 12.0%, gemma 14.5% → 23.4%) because inter-request
+idle no longer inflates the cycle denominator. Gemma at 23.4% is
+still well below the pre-registered H2 bar (50% share, or bracket
+median >= position median 17.40 ms — 7.24 < 17.40), so the verdicts
+stand.
+
+Firmware ambiguous pairings, both bases stated: the pairing rule is
+temporal-nearest on channel, and a set_tail→rx pair counts as
+ambiguous when more than one set_tail was pending on the channel.
+qwen: 3,930 of 13,650 paired brackets ambiguous (17,580 mailbox
+events in the bracket window). gemma: 635 of 2,315 paired brackets
+ambiguous (2,950 mailbox events). Ambiguity would withhold an H2
+verdict; it does not affect the H1 branch. Prefill excluded by the
+documented lane/cadence gates (spec); mode ordinal-mod.
 
 ### Q3 — scaling direction (partial)
 
@@ -586,22 +610,53 @@ denominator is STILL OPEN. Verdicts differ by rule application
 
 ### Speed root cause: Dec 19 ~38 s/item vs Dec 20 ~11 s/item
 
-Dec 19 bounded window (trace-clock restricted): 47,081 jobs /
-30 outputs = 1,569 jobs/msg, median job 17.5 ms. Dec 20 tuned:
-586 jobs/msg. The Dec 19 drive code comment records the cause:
-24k-char prompts gave 8.6 s TTFT + 26 s decode per msg; the 8k-char
-cap gives ~8-10 s/msg. Induction A/B on a 5-msg subset, Dec 20:
+Stage-5 correction: the first record attributed the slowdown to
+prompt length. That was wrong. Reviewer-verified from capture
+timestamps (facts restated, not re-derived from mail content):
+
+- The Dec 19 run overlapped a concurrent bounded-chunk1 drive on
+  the SAME serialized flm-server (06:15–06:37). During the overlap,
+  tuned messages took 47.5–59.1 s/msg — two drives queueing on one
+  server.
+- After chunk1 finished (06:37:26), tuned outputs #16–27 and #29–30
+  ran SOLO at 10.6–12.2 s/msg at 585–586 jobs/msg — today's shape,
+  and within noise of the Dec 20 tuned figure. Same prompt-length
+  regime, ~5x faster per message: prompt length is ruled out as the
+  primary cause.
+- 3,807 extra jobs ran in the 06:40:02→06:44:14 gap (chunk1 tail
+  draining after the tuned stream's last message) — the concurrent
+  run's residue, consistent with shared-server queueing.
+- The 24k→8k-char and 512→128 max_tokens tuning is correctly
+  attributed to an EARLIER sample, not this run: the drive.py
+  comment that first recorded the prompt-length hypothesis refers
+  to a previous capture, and the tuned parameters predate the Dec 19
+  run. Prompt length is a property of the workload, not the cause
+  of the Dec 19 vs Dec 20 difference.
+
+**Root cause: concurrent drive runs queueing on the serialized
+flm-server.** The host runs one server; two concurrent drives
+interleave requests and each pays the other's queue time.
+
+Induction (A/B on a 5-msg subset, operator-run 2026-12-20), scope
+stated honestly — NOT reproduced under memory pressure:
 
 | Condition | s/item | Swap used |
 |---|---|---|
 | Baseline | ~11.3 | 27 MiB |
 | +gemma loaded, +5 GiB hog (avail 7.0->0.6 GiB) | ~11.3 (no change) | 2.4 GiB |
-| +16 CPU-saturating threads | ~17 (1.55x) | — |
+| +16 CPU-saturating threads | ~17 (~1.5x) | — |
 
-Verdict: prompt length primary; host CPU contention secondary;
-swap/memory pressure excluded (no degradation under induction);
-streaming excluded (non-streaming capture also ~11 s/item).
-700-mail projection at tuned shape: ~2.1 h.
+Memory/swap pressure excluded on this evidence (no degradation with
++5 GiB anonymous hog / 2.4 GiB zram swap; single 5-msg subset, one
+operator run — not an independent reproduction). CPU contention
+degrades throughput ~1.5x, secondary to the concurrency effect
+(which produced ~5x). Streaming excluded (non-streaming capture
+also ~11 s/item). 700-mail projection restated on SOLO-tail
+numbers: 700 x 10.6–12.2 s ≈ 2.1–2.4 h; the earlier ~2.1 h figure
+was right by luck (it used the tuned shape, not the overlapped
+47–59 s/msg shape, which would project ~10–12 h under concurrency).
+Serialization (no batch correction) remains the operative fleet
+assumption, unchanged from the main matrix.
 
 ### Quality proxy (gemma vs qwen, same 5 prompts)
 
@@ -614,7 +669,9 @@ adjudication or constrained-label classification on the full set.
 
 Not filed. E4 capability + Goal-2 reference numbers recorded;
 Goal-1 routing awaits blob weighing (denominator), full-set gemma
-run if pursued, and stage-5 review. Repro: `scripts/` capture
-replay (operator-local), `xdna-trace report --phases --correlated`.
-Caveats: single host (11 GiB, zram swap), kernel 7.3.9, heuristic
-prefill exclusion, chunk-proxy token counts.
+run if pursued, and stage-5 re-review of this corrected record.
+Repro: the replay drive scripts are operator-local (mail-agent
+state dir, not this repo's `scripts/`); analysis is
+`xdna-trace report --phases --correlated`. Caveats: single host
+(11 GiB, zram swap), kernel 7.3.9, heuristic prefill exclusion,
+chunk-proxy token counts.

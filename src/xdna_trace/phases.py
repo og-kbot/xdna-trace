@@ -358,8 +358,15 @@ def decompose(pairs, events, completion_tokens=None, span_us=None,
     bracket_median = _median(bracket_ms)
     cycle_ms = None
     if tokens:
-        cycle_ms = (max(d["end"] for d in window)
-                    - min(d["run"] for d in window)) / 1000.0 / tokens
+        # stage-5 correction: cycle time is the SUM of per-request decode
+        # spans, not the whole multi-request wall-clock window. The old
+        # (max end - min run) form divided by tokens across inter-request
+        # idle gaps, diluting bracket_share_pct. The single-window path
+        # (groups == [window]) is arithmetically unchanged.
+        span_ms = sum(
+            (max(d["end"] for d in g) - min(d["run"] for d in g)) / 1000.0
+            for g in groups if g)
+        cycle_ms = span_ms / tokens
     bracket_share = (
         100.0 * bracket_median / cycle_ms
         if bracket_median is not None and cycle_ms else None)
