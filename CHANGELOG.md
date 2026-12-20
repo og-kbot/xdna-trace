@@ -14,7 +14,7 @@
   (kernel >= 7.3.9 channel-only mbox fmts) counted, `firmware`
   verdict withheld. Open questions Q1–Q3 resolved by fixture
   (90% purity gate; prefill burst excluded below it; op constant
-  within decode cycles) and recorded in the spec. 21 `test_phases`
+  within decode cycles) and recorded in the spec. 22 `test_phases`
   fixture tests; the real-trace stages of the spec's post-build
   plan subsequently ran on operator captures (stage 2: gemma3-1b +
   qwen3.5-4b, recorded in benchmarks/RESULTS.md).

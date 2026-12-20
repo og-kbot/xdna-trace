@@ -593,20 +593,34 @@ Firmware ambiguous pairings, both bases stated: the pairing rule is
 temporal-nearest on channel, and a set_tail→rx pair counts as
 ambiguous when more than one set_tail was pending on the channel.
 qwen: 3,930 of 13,650 paired brackets ambiguous (17,580 mailbox
-events in the bracket window). gemma: 635 of 2,315 paired brackets
-ambiguous (2,950 mailbox events). Ambiguity would withhold an H2
+set_tail submissions (uncollapsed; 4x fewer than raw mbox events). gemma: 635 of 2,315 paired brackets
+ambiguous (2,950 set_tail submissions, uncollapsed). Ambiguity would withhold an H2
 verdict; it does not affect the H1 branch. Prefill excluded by the
 documented lane/cadence gates (spec); mode ordinal-mod.
 
-### Q3 — scaling direction (partial)
+### Q3 — scaling + bytes/token denominator (closed 2026-12-20)
 
 Dominant-position duration falls 57.12 ms (4B) -> ~18.6 ms (1B),
-~3.1x for ~4x parameters — direction supports H1, but FLM quant
-formats undisclosed and blob weights not yet located (weights not
-held as open fds; cache layout opaque), so the bytes/token
-denominator is STILL OPEN. Verdicts differ by rule application
-(qwen position-2 vs gemma uniform: two heavy positions, none
->= 50%); no routing conclusion drawn yet.
+~3.1x for ~4x parameters — direction supports H1. Verdicts differ
+by rule application (qwen position-2 vs gemma uniform: two heavy
+positions, none >= 50%); routing conclusion still withheld below.
+
+Blob weights located in the FLM model store (operator-local;
+paths/sizes only recorded here): qwen3.5-4B text `model.q4nx`
+2,750,560,152 B (+ vision 667,061,544 B; dir 3.18 GiB — matches
+the Lemonade API `size: 3.2` field, GiB on disk), gemma3-1b
+`model.q4nx` 1,229,131,768 B (1.14 GiB; API `size: 1.2`).
+Effective streamed bandwidth, text weights once per token over
+the position-median cycle (ESTIMATE — assumes full weight stream
+per token, excludes KV/dequant copies): qwen 2.75 GB / 107.6 ms =
+**25.6 GB/s**; gemma 1.23 GB / 43.3 ms = **28.4 GB/s**. Both models
+land at the same effective bandwidth — the shared-ceiling signature
+of #629 Hypothesis B (~23 GB/s there vs ~47 GB/s official), and
+inconsistent with Hypothesis A fixed host cost. If only the
+dominant qwen position streams the weights, its rate is 48 GB/s
+(official-class) — which species streams what is NOT established.
+Host differs from #629 (11 GiB, speed unverified here, vs their
+2x32 GB DDR5-5600 at bus ceiling): comparison is directional.
 
 ### Speed root cause: Dec 19 ~38 s/item vs Dec 20 ~11 s/item
 
@@ -668,7 +682,8 @@ adjudication or constrained-label classification on the full set.
 ### Upstream verdict
 
 Not filed. E4 capability + Goal-2 reference numbers recorded;
-Goal-1 routing awaits blob weighing (denominator), full-set gemma
+Goal-1 routing: denominator closed above (estimate-labeled);
+full-set gemma
 run if pursued, and stage-5 re-review of this corrected record.
 Repro: the replay drive scripts are operator-local (mail-agent
 state dir, not this repo's `scripts/`); analysis is
