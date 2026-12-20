@@ -548,3 +548,73 @@ threshold for a performance observation with no identified defect:
 no fix recommendation is possible without the mechanism, and the
 affected absolute energies are small. The routing caveat below is
 the retained output.
+
+## E4 phase decomposition + decode-speed root cause (2026-12-20)
+
+Spec: `docs/E4-SPEC.md` (Goal 3 capability serving Goal 1 routing;
+through-line: counters cannot distinguish H1 weight-streaming from
+H2 firmware pacing — E4 decomposes per-token cycles so the upstream
+venue can be chosen by data). Stages 1–2 + scaling subset executed;
+stage 5 (independent review) pending. Artifacts operator-local
+(mail-agent state dir, gitignored here): captures `e4capture3`
+(qwen3.5-4b-FLM, 30 sanitized bounded-proton texts) and `e4gemma`
+(gemma3-1b-FLM, first-5 subset), correlated + token-injected copies,
+`report --phases --json` output. Token counts are SSE delta-chunk
+counts (1 chunk/token proxy on FLM) because this lemond build's
+journal lines carry no token counts — method recorded in artifacts.
+
+### Q1/Q2 — where decode time goes (pre-registered rule, unchanged)
+
+| Model | Decode jobs | Jobs/tok | Pos medians (ms) | Shares % | Dominance | FW bracket |
+|---|---|---|---|---|---|---|
+| qwen3.5-4b (30 req) | 11,802 | 3.35 | 9.28 / 41.19 / 57.12 | 8.7 / 38.3 / 53.0 | **position-2** | 9.26 ms, 10.0% |
+| gemma3-1b (5 req) | 1,904 | 3.40 | 17.40 / 18.62 / 7.26 | 40.2 / 43.0 / 16.8 | uniform | 7.24 ms, 14.5% |
+
+Firmware ambiguous pairings counted (qwen 3,930/17,580; gemma 635):
+would withhold an H2 verdict; does not affect H1 branch. Prefill
+excluded by documented lane/cadence gates (spec); mode ordinal-mod.
+
+### Q3 — scaling direction (partial)
+
+Dominant-position duration falls 57.12 ms (4B) -> ~18.6 ms (1B),
+~3.1x for ~4x parameters — direction supports H1, but FLM quant
+formats undisclosed and blob weights not yet located (weights not
+held as open fds; cache layout opaque), so the bytes/token
+denominator is STILL OPEN. Verdicts differ by rule application
+(qwen position-2 vs gemma uniform: two heavy positions, none
+>= 50%); no routing conclusion drawn yet.
+
+### Speed root cause: Dec 19 ~38 s/item vs Dec 20 ~11 s/item
+
+Dec 19 bounded window (trace-clock restricted): 47,081 jobs /
+30 outputs = 1,569 jobs/msg, median job 17.5 ms. Dec 20 tuned:
+586 jobs/msg. The Dec 19 drive code comment records the cause:
+24k-char prompts gave 8.6 s TTFT + 26 s decode per msg; the 8k-char
+cap gives ~8-10 s/msg. Induction A/B on a 5-msg subset, Dec 20:
+
+| Condition | s/item | Swap used |
+|---|---|---|
+| Baseline | ~11.3 | 27 MiB |
+| +gemma loaded, +5 GiB hog (avail 7.0->0.6 GiB) | ~11.3 (no change) | 2.4 GiB |
+| +16 CPU-saturating threads | ~17 (1.55x) | — |
+
+Verdict: prompt length primary; host CPU contention secondary;
+swap/memory pressure excluded (no degradation under induction);
+streaming excluded (non-streaming capture also ~11 s/item).
+700-mail projection at tuned shape: ~2.1 h.
+
+### Quality proxy (gemma vs qwen, same 5 prompts)
+
+Output lengths comparable (373-574 vs 437-536 chars); word-overlap
+(Jaccard) 0.14-0.45 — free-form paraphrase makes this a weak proxy,
+NOT a classifier-quality verdict. Quality gate remains operator
+adjudication or constrained-label classification on the full set.
+
+### Upstream verdict
+
+Not filed. E4 capability + Goal-2 reference numbers recorded;
+Goal-1 routing awaits blob weighing (denominator), full-set gemma
+run if pursued, and stage-5 review. Repro: `scripts/` capture
+replay (operator-local), `xdna-trace report --phases --correlated`.
+Caveats: single host (11 GiB, zram swap), kernel 7.3.9, heuristic
+prefill exclusion, chunk-proxy token counts.
