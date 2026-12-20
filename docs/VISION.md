@@ -1,0 +1,137 @@
+# Vision — xdna-trace: from profiler to FOSS vector
+
+*Grounding document. This file states what the project IS and where it
+is going; `README.md` states how to use it, `CHANGELOG.md` what changed.
+Where code or tooling disagrees with this file, change the code.
+Created 2026-12-20.*
+
+## Why this project exists
+
+The AMD Ryzen AI (XDNA2) NPU is broadly unused silicon. The small
+community of developers building on it — Lemonade/FLM and similar
+runtimes — has no profiler that can answer *why* a workload is slow.
+Counters show "NPU busy"; nobody can show the causal mechanism.
+xdna-trace exists to be that instrument: it captures kernel jobs and
+firmware IPC events with microsecond timestamps, correlates them to
+requests, and produces evidence a human can act on.
+
+Proven by measurement, not assertion:
+
+- **Tracing is free.** Paired A/B under a real workload: traced vs
+  untraced decode within noise (−0.36%, `benchmarks/RESULTS.md`).
+- **Causality a counter cannot give.** FLM prefill executes in chunks
+  of exactly 208 jobs with an identical lane mix regardless of prompt
+  fill — the reason shorter prompts didn't get faster. Invisible to
+  nvtop, visible only in the trace.
+
+## The 3-part vision
+
+1. **A FOSS contribution.** xdna-trace is a vector into the open-source
+   ecosystem around AMD XDNA — upstream driver, runtime, or Lemonade.
+   The tool's findings should land as bug fixes, PRs, or design
+   proposals in the projects it profiles, backed by data gathered
+   under proper software-engineering rigor (pre-stated criteria,
+   paired runs, reproducible harnesses — the `benchmarks/PROTOCOL.md`
+   standard this repo already follows).
+2. **An NPU reference case / local app.** A live use-case that
+   exercises the NPU as a local safety sink and classifier builder
+   (mail-agent's T4 lane: batch-first, prefill-bound work on-device,
+   frontier models see sanitized views only). This is a **nice-to-have**,
+  not a hard requirement — but it is the proving ground that keeps
+   the tool honest about real workloads.
+3. **A growing xdna-trace capability set.** Each investigation that
+   produces a finding also produces a tool capability: a new
+   correlation, a new benchmark class, a new report view. The tool
+   compounds; the ecosystem's tooling gap is the opportunity.
+
+## Goals and acceptance criteria
+
+### Goal 1 — FOSS contribution (primary)
+
+A contribution lands in one of: upstream `amdxdna` driver, Lemonade /
+FLM runtime, or an adjacent project, in one of these forms:
+
+- **Bug fix** — a defect identified by trace evidence, fixed and
+  regression-tested upstream.
+- **PR** — a measurement, benchmark, or tooling improvement merged
+  upstream, with methodology documented to this repo's PROTOCOL
+  standard.
+- **Design proposal** — a written proposal (e.g. batching /
+  spec-decode venue for the decode bandwidth ceiling) whose claims are
+  trace-backed and falsifiable.
+
+*Acceptance:* the contribution is merged, or formally acknowledged
+with a concrete next step, by the upstream maintainers. Evidence
+packages (raw traces, parsed JSON, methodology) are reproducible from
+this repo alone.
+
+*Current lead candidate:* decode is bandwidth/memory-bound
+(mail-agent BACKLOG, 2026-12-19: 14.3–14.8 tok/s, 3.03 jobs/token,
+lanes ~96% occupied, no dispatch gaps; ~50 GB/s effective
+weight-stream estimate — LABELED estimate, not proven; upstream
+issue #629 Hypothesis B). The contribution is to **prove or refute**
+that estimate rigorously and hand upstream the batching/spec-decode
+case — or whatever the data actually supports.
+
+### Goal 2 — Live reference case (nice-to-have)
+
+mail-agent (or a successor local app) running a real NPU workload as
+its local safety sink: classifier building, OCR spike, or batch
+triage on-device, with xdna-trace measuring every stage.
+
+*Acceptance:* one end-to-end local workload measured by xdna-trace
+with a published result (throughput, energy/token, quality gate).
+*Not* required: interactive decode performance — that is the
+bandwidth-bound case this vision explicitly does not promise.
+
+### Goal 3 — Tool growth
+
+Each goal-1/goal-2 investigation ships a durable capability in
+xdna-trace (correlation, benchmark class, report view, or adapter),
+with tests and docs, following the existing `doctor → record →
+report → correlate → recover` shape.
+
+*Acceptance:* capabilities are additive, stdlib-only, and covered by
+the offline fixture suite. No capability that requires hardware to
+*test in CI* is accepted without an offline replay path.
+
+## Non-goals (square-peg guardrails)
+
+- **Host-side decode optimization.** The bandwidth ceiling is in the
+  memory subsystem. No host-side change in this repo will make
+  autoregressive decode faster; optimization effort belongs upstream
+  (batching, spec-decode, quantization-aware runtimes). We measure,
+  we do not pretend.
+- **Interactive NPU serving as a product goal.** T4 interactive use is
+  a revisit trigger, not a target.
+- **Benchmark theater.** Every number shipped with this tool carries
+  its protocol, n, and caveats (see `benchmarks/RESULTS.md` style).
+  A finding without a repro is a hypothesis, labeled as such.
+
+## Strategist brief (Spark / frontier tier)
+
+For a high-level architect review (Muse Spark 1.3 on OpenRouter,
+`meta/muse-spark-1.3`, or equivalent), the context packet is
+PUBLIC/SYNTHETIC only — repo code, benchmark results, BACKLOG perf
+section, upstream issue references. No mail content, no operator
+identifiers, ever. Precedent: mail-agent backlog #14 (~35–40k token
+review bundle).
+
+Questions for the strategist, in priority order:
+
+1. Design the experiment that proves or refutes the ~50 GB/s
+   weight-stream estimate. What varies, what is measured, what
+   falsifies Hypothesis B?
+2. Audit the evidential chain: is the bandwidth-bound conclusion
+   airtight from current data, or is there a competing explanation
+   the traces haven't excluded?
+3. Given the ceiling, architect the batch-first T4 reference case
+   (Goal 2): which tasks, what batching shape, what quality gates?
+4. Roadmap for xdna-trace (Goal 3): which next capability most
+   unlocks upstream contributions?
+
+Grading rubric (Ember-on-Go vs Spark-on-OpenRouter, same brief):
+(a) correctly identifies the bandwidth ceiling; (b) proposes
+something upstream-actionable; (c) fits the T4 lane. If the frontier
+tier doesn't beat the worker tier on this rubric, the tier isn't
+justified for this work — record that honestly and move on.

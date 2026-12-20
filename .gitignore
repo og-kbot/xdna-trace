@@ -13,3 +13,4 @@ server.pid
 
 *.power.jsonl
 *.tracepoint-state.txt
+docs/SPARK-PACKET.md
