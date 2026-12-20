@@ -233,15 +233,41 @@ Synthetic Chrome-Trace fixtures (no hardware in CI):
 
 ## Open questions for implementation
 
-1. Prefill/decode separation precision: is the span-inclusive
-   v1 acceptable for the two-model cross-check, or does the
-   prefill burst (208-job quanta) contaminate position 0?
-   *Resolve by fixture: prefill burst + decode cycles → check
-   position purity; exclude burst if purity < 90%.*
-2. Cycle-purity gate threshold: per-position hwctx/op mix
-   consistency ≥ 90% to trust ordinal grouping? *Fixture-driven.*
-3. Does `op` vary within a cycle (prefill uses distinct ops)?
-   *Check against existing fixtures before finalizing grouping.*
+Resolved by fixture during implementation (stage 1 of the
+capability test plan); the thresholds below are the implemented
+decisions and are asserted in `tests/test_phases.py` — they were
+NOT tuned to make a fixture pass:
+
+1. **Prefill/decode separation:** the span-inclusive v1 is NOT
+   acceptable — a 208-job prefill burst drops position purity to
+   ~59% (< the 90% gate), so the burst is excluded operationally:
+   leading jobs whose `op` differs from the window's modal op are
+   dropped before ordinal grouping when purity-with-burst < 90%
+   (`decode_window`). Mode label discloses the path: `ordinal-mod`
+   (clean or burst-excluded) vs `span-inclusive-ordinal` (burst
+   present but retained). A correlate-supplied prefill estimate,
+   when one exists, takes precedence.
+2. **Cycle-purity gate:** 90% (`phases.PURITY_GATE`), matching the
+   spec's suggested threshold; fixture shows a pure 3-job cycle at
+   1.00 and burst-contaminated window at 0.59 -> excluded.
+3. **`op` variance within a cycle:** in the fixtures, decode-cycle
+   ops are constant per position and distinct from prefill ops —
+   `op` is used as the purity signal only, never as a grouping key.
+   Grouping stays ordinal (pos = index mod k).
+
+Additionally resolved: SSE per-token boundaries are not implementable
+in v1 — `correlate`'s merged JSON carries `completion_tokens` but no
+per-chunk timestamps, and E4 adds no capture. The reported mode is
+therefore always an ordinal variant in v1; `sse-token-boundaries`
+remains a documented future mode. Fixture evidence: the fixture
+suite recovers position dominance (median 10x, share ~83%), firmware
+dominance (2 ms bracket vs 1 ms jobs, 66% of cycle), drift
+(607/200 tokens -> k=3, residual 7, unequal position counts), and
+ambiguity blocking (contested rx_worker -> `inconclusive`, H2
+withheld). Status: **implemented (stage 1)**; stages 2–5 (real
+gemma3-1b/qwen3-4b traces, blob weighing, routing verdict, review)
+are pending and gated on this stage — no dominance verdict is
+recorded from synthetic data alone (explicit NOT-done criterion).
 
 ## Definition of Done
 

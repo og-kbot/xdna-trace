@@ -62,18 +62,12 @@ def _union_duration_us(intervals):
     return total + cur_e - cur_s
 
 
-def summarize(trace, samples=None):
-    """Compute the summary dict from a Chrome Trace export dict."""
-    if not isinstance(trace, dict) or "traceEvents" not in trace:
-        raise ValueError("not a Chrome Trace export (missing traceEvents)")
-    events = [e for e in trace["traceEvents"]
-              if isinstance(e, dict) and e.get("ph") == "i"]
-    if not events:
-        raise ValueError("no instant events in trace")
-
-    ts_all = [e["ts"] for e in events]
-    window_us = max(ts_all) - min(ts_all)
-
+def job_pairs(events):
+    """Fence pairing shared by summarize() and phases.py (E4) — one
+    definition of the rule everywhere, never a fork: xdna_job instant
+    events keyed by (fence_ctx, fence_seqno); run = phase "job run",
+    end = phase "signaling fence". Pairs carry op for the E4
+    cycle-purity check; default summarize output is unchanged."""
     jobs = {}
     for e in events:
         if e["name"] != "xdna_job":
@@ -84,10 +78,32 @@ def summarize(trace, samples=None):
         key = (a["fence_ctx"], a["fence_seqno"])
         d = jobs.setdefault(key, {})
         if a["phase"] == "job run":
-            d.update(run=e["ts"], hwctx=a.get("hwctx"), hseq=a.get("hseq"))
+            d.update(run=e["ts"], hwctx=a.get("hwctx"), hseq=a.get("hseq"),
+                     op=a.get("op"), args=a)
         elif a["phase"] == "signaling fence":
             d["end"] = e["ts"]
-    pairs = [d for d in jobs.values() if "run" in d and "end" in d]
+    return [d for d in jobs.values() if "run" in d and "end" in d]
+
+
+def summarize(trace, samples=None, phases=False, completion_tokens=None,
+              decode_span_us=None):
+    """Compute the summary dict from a Chrome Trace export dict.
+
+    phases=True (E4) adds the optional "phase_decomposition" section
+    (or a "phase_decomposition_note" when the input is degenerate —
+    omitted with a note, never invented). Default output (phases off)
+    is byte-identical to pre-E4."""
+    if not isinstance(trace, dict) or "traceEvents" not in trace:
+        raise ValueError("not a Chrome Trace export (missing traceEvents)")
+    events = [e for e in trace["traceEvents"]
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    if not events:
+        raise ValueError("no instant events in trace")
+
+    ts_all = [e["ts"] for e in events]
+    window_us = max(ts_all) - min(ts_all)
+
+    pairs = job_pairs(events)
 
     durations_ms = sorted((d["end"] - d["run"]) / 1000.0 for d in pairs)
     busy_us = sum(d["end"] - d["run"] for d in pairs)
@@ -167,6 +183,18 @@ def summarize(trace, samples=None):
             # a device-total
             summary["energy_per_job_sum_mj"] = sum(energies)
             summary["energy_jobs_integrated"] = n
+    # E4 (--phases): per-token job-phase decomposition — pure
+    # post-processing in phases.py, imported lazily so the default
+    # path never loads it
+    if phases:
+        from . import phases as phases_mod
+        section, note = phases_mod.decompose(
+            pairs, events, completion_tokens=completion_tokens,
+            span_us=decode_span_us)
+        if section is not None:
+            summary["phase_decomposition"] = section
+        else:
+            summary["phase_decomposition_note"] = note
     return summary
 
 
@@ -219,6 +247,10 @@ def _fmt(summary):
             f"per-job sum {summary['energy_per_job_sum_mj']:.1f} mJ — "
             "overlapping lanes share power, not a device total)"
         )
+    if summary.get("phase_decomposition_note"):
+        lines.append(f"note: {summary['phase_decomposition_note']}")
+    if "phase_decomposition" in summary:
+        lines.extend(fmt_phases(summary["phase_decomposition"]))
     return "\n".join(lines)
 
 
@@ -276,7 +308,44 @@ def main(args):
             print("note: no power sidecar next to this trace — "
                   "energy figures omitted (record with xdna-trace >= 0.6 "
                   "to get them)", file=sys.stderr)
-        summary = summarize(trace, samples)
+        # --phases (E4): completion_tokens and the decode span come from
+        # the correlate output (E3 prerequisite) — read it up front so
+        # summarize can compute the decomposition; the request section
+        # below is unchanged
+        correlation = None
+        if getattr(args, "phases", False) and args.correlated:
+            try:
+                with open(args.correlated) as fh:
+                    correlation = json.load(fh).get("correlation")
+            except (OSError, json.JSONDecodeError, AttributeError) as exc:
+                print(f"error: cannot read {args.correlated}: {exc}",
+                      file=sys.stderr)
+                return 1
+            if correlation is None:
+                print(
+                    f"error: {args.correlated} has no correlation section "
+                    "(not a correlate output)",
+                    file=sys.stderr,
+                )
+                return 1
+        completion_tokens = None
+        decode_span_us = None
+        if correlation is not None:
+            reqs = correlation.get("requests", [])
+            total_tokens = sum(
+                r.get("completion_tokens", 0) or 0 for r in reqs)
+            completion_tokens = total_tokens or None
+            if reqs and all(
+                "start_ns" in r and "end_ns" in r for r in reqs
+            ):
+                decode_span_us = (
+                    min(r["start_ns"] for r in reqs) / 1000.0,
+                    max(r["end_ns"] for r in reqs) / 1000.0,
+                )
+        summary = summarize(
+            trace, samples, phases=getattr(args, "phases", False),
+            completion_tokens=completion_tokens,
+            decode_span_us=decode_span_us)
     except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
         print(f"error: {path}: {exc}", file=sys.stderr)
         return 1
@@ -285,18 +354,20 @@ def main(args):
     else:
         print(_fmt(summary))
     if getattr(args, "correlated", None):
-        try:
-            with open(args.correlated) as fh:
-                correlation = json.load(fh).get("correlation")
-        except (OSError, json.JSONDecodeError, AttributeError) as exc:
-            print(f"error: cannot read {args.correlated}: {exc}", file=sys.stderr)
-            return 1
         if correlation is None:
-            print(
-                f"error: {args.correlated} has no correlation section "
-                "(not a correlate output)",
-                file=sys.stderr,
-            )
-            return 1
+            try:
+                with open(args.correlated) as fh:
+                    correlation = json.load(fh).get("correlation")
+            except (OSError, json.JSONDecodeError, AttributeError) as exc:
+                print(f"error: cannot read {args.correlated}: {exc}",
+                      file=sys.stderr)
+                return 1
+            if correlation is None:
+                print(
+                    f"error: {args.correlated} has no correlation section "
+                    "(not a correlate output)",
+                    file=sys.stderr,
+                )
+                return 1
         print(fmt_request_sections(correlation))
     return 0

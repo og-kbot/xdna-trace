@@ -96,6 +96,13 @@ def build_parser():
         metavar="MERGED.json",
         help="per-request sections from a correlate output",
     )
+    rep.add_argument(
+        "--phases",
+        action="store_true",
+        help="E4: per-token job-phase decomposition (requires "
+        "--correlated; adds a phase_decomposition section — spec: "
+        "docs/E4-SPEC.md)",
+    )
 
     cor = sub.add_parser(
         "correlate",

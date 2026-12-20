@@ -39,7 +39,7 @@ system and how to fix it. `--json` output suits bug reports:
 .venv/bin/xdna-trace doctor              # unprivileged: partial picture
 sudo .venv/bin/xdna-trace doctor         # full picture (root: sensors + tracepoint fields)
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
-.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
+.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json] [--phases]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
 sudo .venv/bin/xdna-trace recover [STATE] [--reset] [--force]
 ```
@@ -157,6 +157,43 @@ Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.2000
 - With a power sidecar present, a derived per-job energy median is
   appended (`Energy/job (derived) ... mJ`); it integrates only the
   jobs long enough to contain >= 2 samples, and prints how many.
+
+#### `--phases`: per-token job-phase decomposition (E4)
+
+Opt-in analysis over the existing trace: decomposes decode-phase
+jobs into per-token cycles and reports each cycle position's share
+of time plus the firmware mailbox bracket share — where the time
+inside a token goes (spec: `docs/E4-SPEC.md`). Requires
+`--correlated` (jobs/token is the E3 prerequisite); without it the
+section is omitted with a note, exit code unchanged.
+
+```bash
+xdna-trace report gate.json --phases --correlated gate.correlated.json
+xdna-trace report gate.json --phases --correlated gate.correlated.json --json
+```
+
+```
+Phase decomposition (E4):
+  mode ordinal-mod, k=3, 776 jobs / 256 tokens  (jobs/token 3.03, residual 8, purity 1.00)
+  pos 0: 259 jobs, median 1.102 ms, 12.1% of cycle
+  pos 1: 259 jobs, median 7.881 ms, 86.4% of cycle
+  pos 2: 258 jobs, median 0.101 ms, 1.1% of cycle
+  firmware bracket: median 0.950 ms, 12.0% of cycle  (temporal-nearest (channel), 0 ambiguous)
+  incomplete pairs: 0
+  dominance: position-1
+```
+
+- `mode` states how the window was cut: `ordinal-mod` (clean, or
+  prefill burst excluded by the 90% purity gate) or
+  `span-inclusive-ordinal` (a prefill burst was present but not
+  excluded — disclosed, never hidden).
+- Firmware pairing is temporal-nearest on channel (kernels >= 7.3.9
+  dropped mbox id/opcode); an `ambiguous` count > 0 means the
+  bracket share is contested and the `firmware` dominance verdict
+  is withheld (`inconclusive`).
+- `dominance` applies the pre-registered decision rule
+  (spec §Decision rule): `position-N`, `firmware`, `uniform`, or
+  `inconclusive`. E4 measures; it does not optimize.
 
 ### `correlate`: attribute jobs to requests
 

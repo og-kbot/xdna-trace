@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- report: E4 `--phases` — per-token job-phase decomposition over an
+  existing trace (spec: docs/E4-SPEC.md). New pure module
+  `src/xdna_trace/phases.py` (decode_window, cycle_positions,
+  firmware_brackets, decompose; stdlib only, no I/O); report's
+  fence pairing factored into `job_pairs()` and shared, never forked.
+  Section added only when `--phases` given and computable; default
+  report output byte-identical (verified against pre-change output
+  on the seed fixture). Pre-registered decision thresholds
+  unchanged (spec §Decision rule); ambiguous firmware pairing
+  (kernel >= 7.3.9 channel-only mbox fmts) counted, `firmware`
+  verdict withheld. Open questions Q1–Q3 resolved by fixture
+  (90% purity gate; prefill burst excluded below it; op constant
+  within decode cycles) and recorded in the spec. 13 offline
+  fixture tests; real-trace capability stages 2–5 of the spec's
+  post-build plan intentionally not run yet.
+
 ## v0.10.0 (2026-12-14)
 
 - upstream: a documentation patch for the amdxdna driver, prepared
