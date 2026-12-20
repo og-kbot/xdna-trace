@@ -13,7 +13,7 @@ import pytest
 
 from conftest import load_report_text  # noqa: F401  (suite convention)
 from xdna_trace import cli
-from xdna_trace.phases import decompose, firmware_brackets
+from xdna_trace.phases import decompose, decode_window, firmware_brackets
 from xdna_trace.report import job_pairs, summarize
 
 HWCTX = "hwctx.200001.14"
@@ -292,3 +292,206 @@ def test_summarize_phases_via_correlate_inputs():
     sec = s["phase_decomposition"]
     assert sec["dominance"] == "position-1"
     assert sec["mode"] == "ordinal-mod"
+
+
+# --- kernel 7.3.9 real event shapes: detail-borne channel -------------
+# On 7.3.9 the mbox_irq_handle / mbox_rx_worker print fmts carry only
+# the bare channel ("xdna_mailbox.118") — captures parsed before the
+# parse.py normalization store it as args["detail"]. firmware_brackets
+# must pair those with set_tail's args["channel"]. Shapes below mirror
+# the real capture (no captured content): irq has comm 'fw-irq' + cpu,
+# rx_worker runs on a kworker lane; set_tail keeps id/opcode.
+
+def _irq(ts_us, ch):
+    return _ev("mbox_irq_handle", ts_us, comm="fw-irq", cpu=5, detail=ch)
+
+
+def _rx(ts_us, ch):
+    return _ev("mbox_rx_worker", ts_us, comm="kworker/u64:16", cpu=1,
+               detail=ch)
+
+
+def _tail(ts_us, ch):
+    return _ev("mbox_set_tail", ts_us, channel=ch, id="0x1d000081",
+               opcode="0x18")
+
+
+def test_739_channel_only_irq_rx_pairing_recovered():
+    events = [
+        _tail(1_000_000, CHANNEL),
+        _irq(1_000_500, CHANNEL),
+        _rx(1_001_000, CHANNEL),
+    ]
+    brackets, ambiguous = firmware_brackets(events, span_of(events))
+    assert ambiguous == 0
+    assert brackets == [(1_000_000, 1_001_000, CHANNEL)]
+
+
+def test_739_shape_pairs_into_decompose_and_can_assert_h2():
+    # full decompose with detail-borne irq/rx: firmware bracket visible,
+    # long enough to assert firmware per the pre-registered rule
+    events = []
+    t = 1_000_000
+    for tok in range(20):
+        events += [_tail(t - 1000, CHANNEL), _irq(t - 500, CHANNEL),
+                   _rx(t + 1000, CHANNEL)]
+        ev, t = decode_jobs(t + 1100, tokens=1, durs_ms=[1, 1, 1],
+                            gap_us=0, seq0=3 * tok)
+        events += ev
+    section, note = run_phases(events, completion_tokens=20)
+    assert note is None
+    fw = section["firmware"]
+    assert fw["ambiguous"] == 0
+    assert fw["bracket_ms_median"] == pytest.approx(2.0)
+    assert section["dominance"] == "firmware"
+
+
+def test_739_ambiguous_detail_shape_verdict_withheld():
+    # same contested-rx fixture as above but with the 7.3.9 detail shape
+    events = []
+    t = 1_000_000
+    for tok in range(20):
+        if tok == 10:
+            events += [_tail(t - 1000, CHANNEL), _tail(t - 900, CHANNEL),
+                       _irq(t - 400, CHANNEL), _rx(t + 7000, CHANNEL)]
+        else:
+            events += [_tail(t - 1000, CHANNEL), _irq(t - 500, CHANNEL),
+                       _rx(t + 1000, CHANNEL)]
+        ev, t = decode_jobs(t + 1100, tokens=1, durs_ms=[1, 1, 1],
+                            gap_us=0, seq0=3 * tok)
+        events += ev
+    _brackets, ambiguous = firmware_brackets(events, span_of(events))
+    assert ambiguous == 1
+    section, note = run_phases(events, completion_tokens=20)
+    assert note is None
+    assert section["firmware"]["ambiguous"] == 1
+    assert section["dominance"] == "inconclusive"
+
+
+# --- duration-cadence prefill gate (real-capture shape) ---------------
+# On the real 7.3.9 capture prefill and decode jobs share ONE op, so the
+# op gate sees nothing; the prefill burst is a leading run of SHORT jobs
+# followed by steady decode jobs. Fixtures use that duration signature.
+
+def test_cadence_gate_excludes_leading_short_prefill_same_op():
+    # 30 prefill jobs at 1 ms, then 10 tokens of 5 ms decode jobs —
+    # all op 0 (indistinguishable by op, as observed on the capture)
+    burst, _ = prefill_burst(0, jobs=25, dur_ms=1.0)
+    events = list(burst)
+    # prefill_burst uses op 99; force the same-op capture shape
+    for e in events:
+        e["args"]["op"] = 0
+    ev, _end = decode_jobs(events[-1]["ts"] + 1000, tokens=10,
+                           durs_ms=[5, 5, 5])
+    events += ev
+    window, mode, excluded = decode_window(job_pairs(events))
+    assert excluded is True
+    assert mode == "ordinal-mod"
+    assert len(window) == 30
+    assert all((d["end"] - d["run"]) == 5000 for d in window)
+
+
+def test_cadence_gate_failure_mode_long_prefill_not_excluded():
+    # failure mode, documented in PREFILL_RULE: prefill jobs LONGER than
+    # decode jobs are not detected by the cadence gate; on per-request
+    # correlate spans (where prefill is known to exist inside each span)
+    # that must surface as the span-inclusive label, never silently
+    burst, _ = prefill_burst(0, jobs=25, dur_ms=10.0)
+    events = list(burst)
+    for e in events:
+        e["args"]["op"] = 0
+    ev, end = decode_jobs(events[-1]["ts"] + 1000, tokens=10,
+                          durs_ms=[5, 5, 5])
+    events += ev
+    section, note = decompose(job_pairs(events), events,
+                              completion_tokens=10,
+                              request_spans_us=[(0, end)])
+    assert note is None
+    assert section.get("prefill_excluded") is None
+    assert section["mode"] == "span-inclusive-ordinal"
+    assert section["decode_jobs"] == 55
+
+
+def test_per_request_spans_prefill_excluded_and_ordinal_reset():
+    # two sequential requests, each with its own prefill burst + decode
+    # stream; per-request spans must exclude each burst and reset the
+    # cycle ordinal at each request boundary
+    all_events = []
+    spans = []
+    t = 0
+    for req in range(2):
+        t += 1_000_000
+        burst, t2 = prefill_burst(t, jobs=20, dur_ms=1.0)
+        burst = list(burst)
+        for e in burst:
+            e["args"]["op"] = 0
+        all_events += burst
+        ev, t2 = decode_jobs(t2 + 1000, tokens=10, durs_ms=[5, 5, 5],
+                             seq0=100 * req)
+        all_events += ev
+        spans.append((t, t2))
+    section, note = decompose(job_pairs(all_events), all_events,
+                              completion_tokens=20,
+                              request_spans_us=spans)
+    assert note is None
+    assert section["prefill_excluded"] is True
+    assert section["decode_jobs"] == 60  # 2 x 30 decode jobs
+    assert section["jobs_per_token"] == pytest.approx(3.0)
+    # ordinal reset: both requests contribute equal counts per position
+    counts = [p["jobs"] for p in section["positions"]]
+    assert counts == [20, 20, 20]
+    assert "lane-purity gate" in section["prefill_rule"]
+    assert "Failure modes" in section["prefill_rule"]
+
+
+def test_prefill_rule_always_disclosed():
+    events, _end = decode_jobs(0, tokens=5, durs_ms=[1, 1, 1])
+    section, note = run_phases(events, completion_tokens=5)
+    assert note is None
+    assert "Failure modes" in section["prefill_rule"]
+
+
+# --- human output (fmt_phases) ----------------------------------------
+
+def test_fmt_phases_human_output_smoke():
+    from xdna_trace.report import fmt_phases
+    events, _end = decode_jobs(0, tokens=5, durs_ms=[1, 1, 1])
+    section, _ = run_phases(events, completion_tokens=5)
+    lines = fmt_phases(section)
+    assert any(line.startswith("  pos 0:") for line in lines)
+    assert any("dominance:" in line for line in lines)
+    assert any("firmware bracket:" in line for line in lines)
+
+
+def test_lane_purity_gate_excludes_leading_minority_lane_burst():
+    # real 7.3.9 capture shape: prefill runs on its OWN hwctx lane, op
+    # is constant, and per-job durations scatter (defeating a pure
+    # duration leading-run test); decode runs on the modal lane
+    events = []
+    t = 0
+    for seq in range(20):  # prefill lane: 20 jobs, scattered durations
+        d = (1 + (seq % 5)) * 1000
+        events.append(_ev("xdna_job", t, fence_ctx=3, fence_seqno=seq,
+                          hwctx="hwctx.200001.13", hseq=seq,
+                          phase="job run", op=0))
+        events.append(_ev("xdna_job", t + d, fence_ctx=3, fence_seqno=seq,
+                          hwctx="hwctx.200001.13", hseq=seq,
+                          phase="signaling fence", op=0))
+        t += d
+    ev, _end = decode_jobs(t + 1000, tokens=10, durs_ms=[9, 40, 55],
+                           seq0=100)
+    events += ev
+    window, mode, excluded = decode_window(job_pairs(events))
+    assert excluded is True
+    assert mode == "ordinal-mod"
+    assert len(window) == 30
+    assert all(d["hwctx"] == HWCTX for d in window)
+    # decompose over the request span: decode-only jobs/token recovered
+    section, note = decompose(job_pairs(events), events,
+                              completion_tokens=10,
+                              request_spans_us=[(0, _end)])
+    assert note is None
+    assert section["prefill_excluded"] is True
+    assert section["decode_jobs"] == 30
+    assert section["jobs_per_token"] == pytest.approx(3.0)
+    assert section["k"] == 3

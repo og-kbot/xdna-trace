@@ -77,10 +77,15 @@ def parse_fields(rest):
             "op": int(m.group("op")),
         }
     args = {}
-    m = re.match(r"^(xdna_mailbox\.\d+)\s+(.*)$", rest)
+    # kernel >= 7.3.9: mbox_irq_handle / mbox_rx_worker print the bare
+    # channel ("%s.%d" fmt, e.g. 'xdna_mailbox.118') with no trailing
+    # id/opcode — normalize to args["channel"] like the keyed fmts so
+    # phases.firmware_brackets() can pair on channel. The channel-only
+    # and channel+id/opcode shapes differ only in trailing content.
+    m = re.match(r"^(xdna_mailbox\.\d+)(?:\s+(.*))?$", rest.strip())
     if m:
         args["channel"] = m.group(1)
-        for key, val in re.findall(r"\b(id|opcode)\s+(\S+)", m.group(2)):
+        for key, val in re.findall(r"\b(id|opcode)\s+(\S+)", m.group(2) or ""):
             args[key] = val
     else:
         args["detail"] = rest.strip()

@@ -269,6 +269,83 @@ gemma3-1b/qwen3-4b traces, blob weighing, routing verdict, review)
 are pending and gated on this stage — no dominance verdict is
 recorded from synthetic data alone (explicit NOT-done criterion).
 
+Stage-2 revisions (2026-12-20, from the first real capture — fixtures
+updated to the real event shapes, thresholds NOT touched):
+
+1. **7.3.9 mbox channel pairing fixed at both layers.** Real
+   7.3.9 `mbox_irq_handle`/`mbox_rx_worker` lines carry ONLY the bare
+   channel (`"%s.%d"` fmt); parse.py had filed them under
+   `args.detail`, so `firmware_brackets()` found zero candidates and
+   the bracket was null. `parse_fields` now normalizes the channel-only
+   fmt to `args.channel`; `firmware_brackets` ALSO accepts the bare
+   channel from `args.detail`, because capture JSON is already parsed
+   — `report` never re-runs `parse_fields` on it, so the normalization
+   at the bracket layer is what makes existing captures runnable
+   without a re-capture. Fixture tests cover both shapes plus
+   ambiguity-withheld under the 7.3.9 shape.
+2. **Decode window is per-request, with a three-gate prefill rule.**
+   The global min/max span mixed every request's prefill into one
+   window (jobs/token 4.99, uniform verdict). `decompose` now takes
+   per-request correlate spans (`request_spans_us`), runs the prefill
+   exclusion inside each request, and resets the cycle ordinal at each
+   request boundary. Gates, in order (PREFILL_RULE, disclosed in the
+   output): op-purity (unchanged), lane-purity (NEW: leading
+   non-modal-hwctx run when the modal-lane fraction < PURITY_GATE —
+   the real capture runs prefill on its own hwctx lane with op
+   constant and per-job durations scattered), duration-cadence
+   (leading sub-median-duration run). Failure modes are disclosed as
+   the `span-inclusive-ordinal` mode label when nothing is excluded;
+   unexcluded per-request windows are ALWAYS labeled span-inclusive
+   (each request span contains a prompt, so prefill is present even
+   if undetected). `incomplete_pairs` counts runs with no signaling
+   fence at all — window-excluded complete pairs are deliberate
+   omissions, not incomplete.
+3. **`fmt_phases` implemented.** The human-format renderer was
+   referenced by `report.py` but never defined (committed stage-1
+   latent bug); any human `--phases` run would have NameError'd.
+
+## Stage 2 record — Goal 2 leg (reference case), 2026-12-20
+
+Command (operator-local state dir, referenced by name only, never
+committed):
+
+```bash
+xdna-trace report e4capture3.json --phases \
+    --correlated e4capture3.correlated-tokens.json
+```
+
+Capture: 210,960 events; 30 correlated requests; 3,523 completion
+tokens (SSE chunk-count proxy, input as-is); 17,580 job pairs on two
+hwctx lanes; kernel 7.3.9 mailbox fmts.
+
+Result (pre-registered thresholds applied unchanged):
+
+- Decode window: 11,802 jobs after per-request prefill exclusion
+  (5,778 leading minority-lane jobs excluded; modal-lane purity 1.0);
+  k=3; jobs/token 3.35 (decode-only; the pre-window figure was 4.99);
+  residual 1,233 reported, positions not equalized; incomplete pairs 0.
+- Q1: positions are strongly unequal — pos 0 median 9.28 ms (8.7% of
+  cycle), pos 1 median 41.19 ms (38.3%), pos 2 median 57.12 ms
+  (53.0%). Per the pre-registered rule (median >= 2x the others'
+  median AND share >= 50%): **dominance = position-2** (57.12 >=
+  2 x 25.24; 53.0% >= 50%).
+- Q2: firmware bracket (set_tail -> IRQ -> rx_worker, temporal-nearest
+  on channel) median 9.26 ms = 10.0% of the cycle — below both H2
+  conditions (bracket median < 9.28 ms position median is marginal:
+  9.26 < 9.28; share 10.0% << 50%). Firmware is NOT the dominant cost
+  on this workload. ambiguous = 3,930 of 17,580 brackets (two pending
+  set_tails on one channel when the rx arrives) — counted, and it
+  would have withheld an H2 verdict had H2 fired; it does not affect
+  the H1 branch.
+- Caveats, stated rather than resolved: single workload/model (the
+  Goal 1 controlled gemma3-1b/qwen3-4b leg is still pending, so this
+  is NOT the Q3/Q4 routing verdict); completion_tokens are an SSE
+  chunk-count proxy; the lane-purity gate interprets the leading
+  minority-lane burst as prefill (the decode-only jobs/token landing
+  at 3.35, near the independently known ~3.03, is the supporting
+  evidence, not proof); stage 3 (blob weighing) and stage 5
+  (independent review) not started.
+
 ## Definition of Done
 
 E4 is done when ALL of the following hold — partially done is not

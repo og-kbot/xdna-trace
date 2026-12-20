@@ -25,7 +25,14 @@ a decode window whose op mix purity is below PURITY_GATE with the
 leading prefill burst included has that burst excluded before
 ordinal grouping; the mode label discloses which path was taken.
 """
+import re
+
 from .report import _nearest_rank, job_pairs
+
+# kernel >= 7.3.9 channel-only mbox shape, seen both as args["detail"]
+# (captures parsed before the parse.py normalization) and — after the
+# parse fix — as args["channel"]
+_MAILBOX_CHANNEL_RE = re.compile(r"^xdna_mailbox\.\d+$")
 
 # pre-registered thresholds (docs/E4-SPEC.md §Decision rule) —
 # do not tune these to make a fixture pass
@@ -55,6 +62,25 @@ def decode_window(pairs, span_us=None, prefill_estimate_us=None):
     otherwise detect the burst operationally (leading jobs whose `op`
     differs from the window's modal op) and apply the purity gate.
 
+    The op gate cannot see a prefill burst whose jobs share the decode
+    op (observed on real 7.3.9 captures: op constant across the whole
+    request). Two fallbacks, in order:
+
+    1. Lane-purity gate: when the window's modal-hwctx fraction is below
+       PURITY_GATE, the leading run of jobs on NON-modal lanes is a
+       prefill burst (real-capture shape: prefill runs on its own hwctx
+       lane, decode on the modal lane; decode-only jobs/token lands near
+       the known value only after that burst is excluded). Failure
+       modes, disclosed via the mode label: prefill interleaved on the
+       decode lane is not detected; a decode window that genuinely uses
+       two lanes concurrently would misclassify the minority lane's
+       lead-in — the burst must be a minority of the window.
+    2. Duration-cadence gate: a leading run of jobs whose run→fence
+       duration is below half the window's median job duration.
+       Failure mode: per-job duration scatter at the window head
+       (observed on the real capture) defeats a leading-run test, so
+       this gate only fires on cleanly bimodal single-lane windows.
+
     Returns (window_pairs, mode, prefill_excluded).
     mode is "ordinal-mod" (clean or burst-excluded window) or
     "span-inclusive-ordinal" (burst present but not excluded —
@@ -83,11 +109,47 @@ def decode_window(pairs, span_us=None, prefill_estimate_us=None):
         kept = [d for d in ordered if d["run"] >= cutoff]
         return kept, "ordinal-mod", True
     if burst == 0:
+        # op gate saw nothing — try the lane-purity gate, then cadence
+        lanes = [d.get("hwctx") for d in ordered]
+        modal_lane = max(set(lanes), key=lanes.count)
+        lane_purity = lanes.count(modal_lane) / len(ordered)
+        lburst = 0
+        for d in ordered:
+            if d.get("hwctx") != modal_lane:
+                lburst += 1
+            else:
+                break
+        if (lburst and lane_purity < PURITY_GATE
+                and lburst < len(ordered) // 2):
+            return ordered[lburst:], "ordinal-mod", True
+        c = _cadence_burst([
+            (d["end"] - d["run"]) / 1000.0 for d in ordered])
+        # a burst must be a minority of the window; a single slow lead-in
+        # job is noise, not prefill
+        if c and c < len(ordered) // 2:
+            return ordered[c:], "ordinal-mod", True
         return ordered, "ordinal-mod", False
     purity = sum(1 for d in ordered if d.get("op") == modal_op) / len(ordered)
     if purity < PURITY_GATE:
         return ordered[burst:], "ordinal-mod", True
     return ordered, "span-inclusive-ordinal", False
+
+
+def _cadence_burst(durs_ms):
+    """Length of the leading run of jobs strictly below half the window's
+    median job duration — the duration-cadence prefill signature. 0 when
+    the window opens at or above that bar (no sub-median lead-in)."""
+    med = _median(sorted(durs_ms))
+    if not med:
+        return 0
+    thresh = med / 2.0
+    n = 0
+    for d in durs_ms:
+        if d < thresh:
+            n += 1
+        else:
+            break
+    return n
 
 
 def cycle_positions(pairs, k):
@@ -99,10 +161,23 @@ def cycle_positions(pairs, k):
     purity is the minimum across positions of the modal-op fraction —
     the cycle-purity check (spec §Open questions Q2).
     """
+    return _positions_from_groups([pairs], k)
+
+
+def _positions_from_groups(groups, k):
+    """Position grouping over per-request windows: the ordinal counter
+    resets at each request boundary so cycle position stays aligned when
+    a request's decode job count is not a multiple of k. "groups" is a
+    list of chronologically ordered pair lists."""
+    buckets = [[] for _ in range(k)]
+    for g in groups:
+        for i, d in enumerate(g):
+            buckets[i % k].append(d)
+    pairs = [d for g in groups for d in g]
     total_ms = sum((d["end"] - d["run"]) / 1000.0 for d in pairs)
     positions = []
     for pos in range(k):
-        group = [d for i, d in enumerate(pairs) if i % k == pos]
+        group = buckets[pos]
         if not group:
             positions.append({
                 "pos": pos, "jobs": 0, "dur_ms_median": None,
@@ -135,6 +210,15 @@ def firmware_brackets(events, span_us=None):
     """Firmware mailbox brackets: set_tail -> (IRQ) -> rx_worker on the
     same channel.
 
+    Channel normalization: kernel >= 7.3.9 irq/rx events carry the
+    channel in args["detail"] (bare 'xdna_mailbox.N' fmt, no id/opcode),
+    while set_tail/set_head keep channel+id+opcode. Captures parsed
+    before the parse.py normalization store that bare channel as
+    args["detail"], so firmware_brackets accepts both shapes — this is
+    what makes E4 runnable on existing capture JSON without a re-parse
+    (the JSON already contains parsed args; report never re-runs
+    parse_fields on it).
+
     Pairing rule (spec): the temporally NEAREST unmatched set_tail on
     the same channel before the rx_worker (equivalently: the nearest
     rx_worker after the set_tail). Kernel >= 7.3.9 dropped id/opcode
@@ -159,7 +243,12 @@ def firmware_brackets(events, span_us=None):
         ts = e["ts"]
         if span_us is not None and not (span_us[0] <= ts <= span_us[1]):
             continue
-        ch = e.get("args", {}).get("channel")
+        a = e.get("args", {})
+        ch = a.get("channel")
+        if ch is None:
+            d = a.get("detail")
+            if d and _MAILBOX_CHANNEL_RE.match(d.strip()):
+                ch = d.strip()
         if name == "mbox_set_tail":
             pending.setdefault(ch, []).append(ts)
         else:
@@ -174,13 +263,52 @@ def firmware_brackets(events, span_us=None):
     return brackets, ambiguous
 
 
+PREFILL_RULE = (
+    "prefill burst exclusion per request span, gates in order: "
+    "(1) op-purity gate (leading non-modal-op run, purity < 0.90); "
+    "(2) lane-purity gate (leading non-modal-hwctx run when modal-lane "
+    "fraction < 0.90 — real-capture shape: prefill on its own hwctx "
+    "lane); (3) duration-cadence gate (leading jobs below half the "
+    "window median). Failure modes, disclosed as mode label "
+    "span-inclusive-ordinal when nothing is excluded: prefill sharing "
+    "the decode lane and op is not detected; per-job duration scatter "
+    "defeats gate 3"
+)
+
+
 def decompose(pairs, events, completion_tokens=None, span_us=None,
-              prefill_estimate_us=None):
+              prefill_estimate_us=None, request_spans_us=None):
     """Full phase_decomposition section, or (None, note) when the
     input is degenerate — the section is omitted with a note, never
-    invented (the v0.6+ energy precedent)."""
-    window, mode, prefill_excluded = decode_window(
-        pairs, span_us, prefill_estimate_us)
+    invented (the v0.6+ energy precedent).
+
+    request_spans_us: per-request correlate spans [(start_us, end_us)]
+    (E3 output). When present, the decode window is computed PER REQUEST
+    — the prefill exclusion runs inside each request, and the cycle
+    ordinal resets at each request boundary — instead of one global
+    min/max span that mixes every request's prefill burst into the
+    window.
+    """
+    if request_spans_us:
+        windows = []
+        prefill_excluded = False
+        for sp in request_spans_us:
+            in_span = [d for d in pairs
+                       if sp[0] <= d["run"] and d["end"] <= sp[1]]
+            w, _m, exc = decode_window(in_span)
+            windows.append(w)
+            prefill_excluded = prefill_excluded or exc
+        window = [d for w in windows for d in w]
+        # per-request spans imply prefill exists inside each span (each
+        # request carries a prompt), so an unexcluded window must be
+        # labeled span-inclusive — the gate failing to detect the burst
+        # (e.g. prefill longer than decode) is disclosed, never silent
+        mode = "ordinal-mod" if prefill_excluded else "span-inclusive-ordinal"
+        groups = windows
+    else:
+        window, mode, prefill_excluded = decode_window(
+            pairs, span_us, prefill_estimate_us)
+        groups = [window]
     if len(window) < 2:
         return None, "phase decomposition omitted: no complete job pairs " \
             "in the decode window"
@@ -197,10 +325,12 @@ def decompose(pairs, events, completion_tokens=None, span_us=None,
         return None, "phase decomposition omitted: fewer than 2 " \
             "completion tokens in the correlated span"
 
-    # incomplete pairs: fence starts in the window with no signaling
-    # fence — counted, never invented
+    # incomplete pairs: fence starts in a span with no signaling fence
+    # at all — counted, never invented. Complete pairs EXCLUDED from the
+    # decode window (prefill burst) are deliberately omitted, not
+    # incomplete, so completeness is judged against all fence pairs.
     complete = {(d["args"]["fence_ctx"], d["args"]["fence_seqno"])
-                for d in window}
+                for d in pairs}
     incomplete = 0
     for e in events:
         if e.get("name") != "xdna_job":
@@ -208,15 +338,22 @@ def decompose(pairs, events, completion_tokens=None, span_us=None,
         a = e.get("args", {})
         if a.get("phase") != "job run":
             continue
-        if span_us is not None and not (span_us[0] <= e["ts"] <= span_us[1]):
+        if request_spans_us:
+            if not any(s[0] <= e["ts"] <= s[1] for s in request_spans_us):
+                continue
+        elif span_us is not None and not (span_us[0] <= e["ts"] <= span_us[1]):
             continue
         if (a.get("fence_ctx"), a.get("fence_seqno")) not in complete:
             incomplete += 1
 
-    positions, purity = cycle_positions(window, k)
+    positions, purity = _positions_from_groups(groups, k)
     meds = [p["dur_ms_median"] for p in positions if p["dur_ms_median"]]
 
-    brackets, ambiguous = firmware_brackets(events, span_us)
+    bracket_span = span_us
+    if request_spans_us:
+        bracket_span = (min(s[0] for s in request_spans_us),
+                        max(s[1] for s in request_spans_us))
+    brackets, ambiguous = firmware_brackets(events, bracket_span)
     bracket_ms = sorted((rx - st) / 1000.0 for st, rx, _ch in brackets)
     bracket_median = _median(bracket_ms)
     cycle_ms = None
@@ -292,6 +429,7 @@ def decompose(pairs, events, completion_tokens=None, span_us=None,
         "incomplete_pairs": incomplete,
         "dominance": dominance,
     }
+    section["prefill_rule"] = PREFILL_RULE
     if prefill_excluded:
         section["prefill_excluded"] = True
     return section, None

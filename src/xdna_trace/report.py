@@ -86,7 +86,7 @@ def job_pairs(events):
 
 
 def summarize(trace, samples=None, phases=False, completion_tokens=None,
-              decode_span_us=None):
+              decode_span_us=None, request_spans_us=None):
     """Compute the summary dict from a Chrome Trace export dict.
 
     phases=True (E4) adds the optional "phase_decomposition" section
@@ -190,7 +190,7 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
         from . import phases as phases_mod
         section, note = phases_mod.decompose(
             pairs, events, completion_tokens=completion_tokens,
-            span_us=decode_span_us)
+            span_us=decode_span_us, request_spans_us=request_spans_us)
         if section is not None:
             summary["phase_decomposition"] = section
         else:
@@ -269,6 +269,38 @@ def find_trace(path_arg):
     return paths.newest(candidates)
 
 
+def fmt_phases(pd):
+    """Human format for the E4 phase_decomposition section (spec §Output
+    contract): one line per cycle position plus a firmware line and the
+    dominance flag."""
+    lines = [
+        "Phase decomposition: mode {}, k={}, jobs/token {:.2f}, "
+        "{} tokens, {} decode jobs, purity {:.2f}".format(
+            pd["mode"], pd["k"], pd["jobs_per_token"], pd["tokens"],
+            pd["decode_jobs"], pd["cycle_purity"])
+    ]
+    for p in pd["positions"]:
+        med = ("n/a" if p["dur_ms_median"] is None
+               else f"{p['dur_ms_median']:.3f}")
+        lines.append(
+            f"  pos {p['pos']}: {p['jobs']} jobs, median {med} ms, "
+            f"{p['share_pct']:.1f}% of cycle")
+    fw = pd["firmware"]
+    bmed = ("n/a" if fw["bracket_ms_median"] is None
+            else f"{fw['bracket_ms_median']:.3f}")
+    bshare = ("n/a" if fw["bracket_share_pct"] is None
+              else f"{fw['bracket_share_pct']:.1f}")
+    lines.append(
+        f"  firmware bracket: median {bmed} ms, {bshare}% of cycle, "
+        f"pairing {fw['pairing']}, ambiguous {fw['ambiguous']}")
+    if pd.get("prefill_rule"):
+        lines.append(f"  prefill rule: {pd['prefill_rule']}")
+    if pd.get("incomplete_pairs"):
+        lines.append(f"  incomplete pairs: {pd['incomplete_pairs']} (counted, never invented)")
+    lines.append(f"  dominance: {pd['dominance']}")
+    return lines
+
+
 def fmt_request_sections(correlation):
     """Per-request sections from a correlate merged JSON."""
     lines = ["Requests (correlated):"]
@@ -330,22 +362,28 @@ def main(args):
                 return 1
         completion_tokens = None
         decode_span_us = None
+        request_spans_us = None
         if correlation is not None:
             reqs = correlation.get("requests", [])
             total_tokens = sum(
                 r.get("completion_tokens", 0) or 0 for r in reqs)
             completion_tokens = total_tokens or None
-            if reqs and all(
-                "start_ns" in r and "end_ns" in r for r in reqs
-            ):
-                decode_span_us = (
-                    min(r["start_ns"] for r in reqs) / 1000.0,
-                    max(r["end_ns"] for r in reqs) / 1000.0,
-                )
+            spans = [
+                (r["start_ns"] / 1000.0, r["end_ns"] / 1000.0)
+                for r in reqs if "start_ns" in r and "end_ns" in r
+            ]
+            if spans:
+                # per-request spans drive the E4 decode window (prefill
+                # excluded inside each request); the aggregate min/max
+                # span only bounds the firmware bracket search
+                request_spans_us = spans
+                decode_span_us = (min(s[0] for s in spans),
+                                  max(s[1] for s in spans))
         summary = summarize(
             trace, samples, phases=getattr(args, "phases", False),
             completion_tokens=completion_tokens,
-            decode_span_us=decode_span_us)
+            decode_span_us=decode_span_us,
+            request_spans_us=request_spans_us)
     except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
         print(f"error: {path}: {exc}", file=sys.stderr)
         return 1

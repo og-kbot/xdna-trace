@@ -162,3 +162,40 @@ def test_lost_events_line_warned_not_silent(tmp_path):
         _trace, stats = load_report_text(chr(10).join(lines))
     assert stats.get("lost_events_lines") == 1
     assert "lost-event" in err.getvalue()
+
+
+# --- kernel 7.3.9 mbox fmt shapes (parse_fields normalization) --------
+
+def test_parse_fields_channel_only_bare_channel_normalized():
+    # 7.3.9 mbox_irq_handle / mbox_rx_worker print the bare channel
+    # ("%s.%d", no id/opcode): must land in args["channel"], not detail
+    from xdna_trace.parse import parse_fields
+    args = parse_fields("xdna_mailbox.118")
+    assert args == {"channel": "xdna_mailbox.118"}
+
+
+def test_parse_fields_channel_with_id_opcode_unchanged():
+    from xdna_trace.parse import parse_fields
+    args = parse_fields("xdna_mailbox.120 id 0x1d000035 opcode 0x18")
+    assert args["channel"] == "xdna_mailbox.120"
+    assert args["id"] == "0x1d000035"
+    assert args["opcode"] == "0x18"
+
+
+def test_parse_fields_non_mailbox_detail_fallback_kept():
+    from xdna_trace.parse import parse_fields
+    args = parse_fields("some other detail text")
+    assert args == {"detail": "some other detail text"}
+
+
+def test_demo_fixture_irq_rx_events_carry_channel_not_detail():
+    # the seed fixture already contains channel-only irq/rx lines; after
+    # the normalization they must pair with set_tail on channel
+    trace, _stats = _parse_fixture()
+    shapes = set()
+    for e in trace["traceEvents"]:
+        if e.get("name") in ("mbox_irq_handle", "mbox_rx_worker"):
+            a = e.get("args", {})
+            shapes.add("channel" if "channel" in a else
+                       "detail" if "detail" in a else "neither")
+    assert shapes == {"channel"}
