@@ -157,6 +157,13 @@ sessions do not re-litigate:
   unverified here). Already-submitted concrete deliverable:
   shepherd only if review feedback arrives; one polite ping if
   silent by mid-January 2027, then close. No proactive chasing.
+- **Performance thread: CLOSED (2026-12-21, operator).** Decode
+  latency root-caused (queueing on serialized server + prompt
+  length, both fixed; swap/CPU/tracing exonerated by induction).
+  Remaining per-token cost is weight-streaming physics
+  (~36–40 GB/s effective, no host-side lever). Do not reopen as
+  NPU-throughput work; reopen only as workload-shape change
+  (structured short-output classification) inside mail-agent.
 - **Redirected effort:** mail-agent classifier quality gate
   (`mail-agent/NEXT-SESSION-CLASSIFIER-BRIEF.md`) and xdna-trace
   user traction (releases, external issues) — greener pastures
