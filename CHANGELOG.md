@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- upstream: amdxdna tracepoint documentation patch v4 sent
+  2026-12-21 (reply to Sashiko review of v3; corrects job-lifecycle
+  execution contexts/ordering). Thread:
+  https://lore.kernel.org/dri-devel/sashiko-outbox-273738@kernel.org/
+  Shepherding per VISION.md triage: light-touch, one ping
+  mid-January 2027 if silent, then close.
+
 - report: E4 `--phases` — per-token job-phase decomposition over an
   existing trace (spec: docs/E4-SPEC.md). New pure module
   `src/xdna_trace/phases.py` (decode_window, cycle_positions,
