@@ -1,121 +1,105 @@
 # Draft comment for ROCm/FastFlowLM#629 — DO NOT POST without operator approval
 
-*v2 (2026-12-20): rewritten plain-language after operator review.
-Hypotheses defined from #629; maintainer questions limited to what
-we could not answer from public sources (#743, #636, open code).*
+*v3 (2026-12-20): source-spike informed. Version-pinned, hypotheses
+defined, questions limited to what source alone cannot answer.*
 
 ---
 
-## Linux/Kraken token-level trace evidence for the A vs B question in #629
+## Linux/Kraken trace evidence on the Hypothesis A vs B question
 
-**Context from this issue:** on a Ryzen AI 7 350 (Kraken Point),
-decode runs at ~50% of the official published benchmarks for the
-same silicon, for both a dense 1B and a 35B MoE, while prefill is
-near official speed. Two explanations fit, and the reporter notes
-they cannot be distinguished from user space [1]:
+**Context from this issue [1]:** decode at ~50% of official
+benchmarks on Ryzen AI 7 350 (FLM v0.9.45, Ubuntu 26.04, kernel
+7.0 DKMS), prefill near-par, host DRAM verified at bus ceiling.
+Two candidate explanations, indistinguishable from user space per
+the reporter:
 
-- **Hypothesis A — fixed host-side cost per token:** each token
-  pays a roughly constant orchestration/synchronisation cost
-  (~1 ms per layer), which prefill amortises but decode pays
-  repeatedly.
-- **Hypothesis B — effective NPU memory bandwidth roughly halved:**
-  back-computing from the 1B gives ~23 GB/s effective NPU read
-  bandwidth vs ~47 GB/s implied by the official figures, even
-  though host-visible DRAM bandwidth is at the bus ceiling.
+- **Hypothesis A:** fixed per-token host-side cost (~1 ms/layer),
+  amortised by prefill, paid every decode token.
+- **Hypothesis B:** effective NPU-side DRAM bandwidth roughly
+  halved (~23 GB/s back-computed vs ~47 GB/s official), specific
+  to the NPU DMA path since host-visible bandwidth is at ceiling.
 
-**Our setup:** same SoC class (Ryzen AI 7 350, NPU 0x17F0), Arch
-Linux kernel 7.3.9 with in-tree amdxdna, Lemonade serving
-qwen3.5-4b-FLM and gemma3-1b-FLM. We profiled with xdna-trace
-(https://github.com/og-kbot/xdna-trace, MIT), which records the
-driver's per-job tracepoints — each job's start ("job run") and
-completion ("signaling fence"), plus the mailbox messages between
-host and firmware — then groups jobs into per-token cycles using
-the correlated request stream. Note this avoids the hook-wrapper
-contamination flagged in #636: tracepoints are kernel-side events,
-and our tracing overhead measured indistinguishable from zero on
-this workload [MY MEASUREMENT]. We also note `xrt-smi validate`
-passes at ~51 TOPS GEMM on comparable systems [3], so synthetic
-compute throughput is healthy; the deficit is in the LLM decode
-path specifically, which is what per-token tracing can see and
-aggregate utilisation counters (e.g. nvtop busy %) cannot.
+**Our environment** [MY MEASUREMENT]: Ryzen AI 7 350 (0x17F0),
+Arch Linux kernel 7.3.9 in-tree amdxdna, Lemonade serving
+FLM v1.0.15 / XRT 2.25.00, qwen3.5-4b-FLM and gemma3-1b-FLM,
+11 GiB RAM (speed unverified — differs from reporter's host).
+Profiling: xdna-trace (MIT, github.com/og-kbot/xdna-trace)
+records amdxdna job + mailbox tracepoints and correlates them to
+requests; per-token token counts here are SSE chunk counts
+(one chunk per token on FLM — lemond's journal carries no token
+counts in this build). Tracing overhead measured
+indistinguishable from zero (paired A/B, ≤0.4%).
 
-**What we measured** [MY MEASUREMENT, single host, kernel 7.3.9]:
+**Decode structure (source, FastFlowLM main):** both engines
+decode as embedding → one fused all-layers `layers_run`
+submission → lm_head (`gemma_text_npu.cpp:forward()`,
+`qwen3_5vl_npu.cpp:forward()`; qwen lm_head shares the layer
+context via `qwen3_5_decode.switches`). There is **no per-token
+dequantisation staging in decode**: gemma's separate dequant
+kernels run only in prefill (once per layer per chunk into bf16
+buffers); qwen prefill fuses dequant into its matmul kernels.
+Decode layer kernels receive packed weights directly. So the
+"second full read for dequant staging" variant of B does not
+apply to stock decode on current source [SOURCE, main branch;
+installed v1.0.15 binaries assumed equivalent — please correct
+if the release differs].
 
-1. Decode issues ~3.35–3.40 jobs per token on both models. The
-   jobs in a token are not equal: on qwen3.5-4b one job type takes
-   a median 57 ms of the ~108 ms token cycle (53%); on gemma3-1b
-   two job types take ~17–19 ms each. Unequal jobs are not by
-   themselves a defect — they are the diagnostic: a fixed host
-   cost (A) would not scale this way, a weight-streaming job (B)
-   would.
-2. The host↔firmware mailbox round trip (submit → IRQ → worker;
-   median 9.3 ms qwen = 12% of cycle, 7.2 ms gemma = 23%) is a
-   minority cost on both models, below what Hypothesis A needs
-   to explain a 2× deficit.
-3. The dominant job's duration scales with model size
-   (57 ms at 4B → ~19 ms at 1B). With on-disk q4nx text weights
-   weighed directly (qwen 2.75 GB, gemma 1.23 GB), streaming them
-   once per token over the measured cycle gives 25.6 GB/s (4B)
-   and 28.4 GB/s (1B) — the same effective bandwidth on both
-   models [ESTIMATE]. Cross-model constancy is the signature
-   Hypothesis B predicts; Hypothesis A predicts the opposite.
+**Measurements** [MY MEASUREMENT]:
 
-**What we cannot tell from tracepoints** [NOT PROVEN]: whether
-all weights are read from DRAM once per token spread across the
-token's jobs (→ ~26–28 GB/s, half of official), or whether the
-one dominant job reads them all (→ ~48 GB/s for that job,
-official-class, with the remaining cycle time spent elsewhere).
-Estimates also exclude KV-cache traffic and any dequantisation
-copies (unpacking 4-bit weights into 16-bit values). Our host
-also differs from the report (11 GiB RAM, DRAM speed unverified).
+1. ~3.35–3.40 jobs/token decode on both models — consistent in
+   count with the ~3 host submissions (embed, layers_run,
+   lm_head); exact runlist→fence-job mapping is driver-internal
+   and we do not claim it.
+2. Per-token cost is concentrated: qwen dominant job median
+   57.1 ms (53% of summed position medians); gemma two heavy
+   positions ~17–19 ms. Dominant duration scales with model
+   size (57 → ~19 ms, 4B → 1B).
+3. Host↔firmware mailbox bracket is a minority cost under
+   temporal-nearest pairing (median 9.3 ms qwen, 7.2 ms gemma),
+   but pairing is ambiguous on kernel ≥7.3.9 (id/opcode dropped
+   from IRQ/worker formats; 22–27% ambiguous) and the bracket
+   value is pairing-sensitive — we do not rest conclusions on
+   its precise value.
+4. Effective bandwidth, text `model.q4nx` bytes streamed once
+   per token (weighed on disk: qwen 2,750,560,152 B; gemma
+   1,229,131,768 B) over measured per-request decode span:
+   **~36 GB/s (qwen), ~40 GB/s (gemma)** [ESTIMATE — excludes
+   KV traffic; assumes one full weight stream per token]. Both
+   models land in the same range, below the ~47 GB/s official
+   figure but above the ~23 GB/s back-computed in this issue;
+   host memory differs, so treat as directional.
 
-**What we could not answer ourselves, after reading #636 and
-#743:** PR #743's `decode.layer` hook (one dispatch per layer per
-token, fused attention+MLP) and its Gemma4 result — moving
-dequantisation onto the NPU cut staging from ~1.94 GiB to ~75 MiB
-and improved prefill measurably [2] — suggest the stock path's
-per-token job sequence is knowable from the design. Specifically:
+**Reading:** size-scaling dominant job + minority mailbox cost +
+similar effective bandwidth across a 4× size range is the
+pattern Hypothesis B predicts and Hypothesis A does not.
+Remaining gap to official figures on this host may be memory
+configuration (ours unverified) rather than runtime structure.
 
-1. For the stock (non-override) Linux decode path, what is the
-   expected job sequence per token, and which job(s) stream the
-   full weight set? Is there a second full read for
-   dequantisation staging on qwen3.5/gemma3, as older paths had?
-2. If weights are streamed once per token, is there a known
-   Linux DMA/BO configuration (buffer allocation/chunking)
-   expected to reach the official ~47 GB/s, beyond the factors
-   already ruled out in this issue (IOMMU, power mode, context
-   length, DRAM configuration)?
-3. Minor driver point: kernel ≥7.3.9 dropped id/opcode from the
-   mailbox IRQ/worker tracepoint formats, which makes firmware
-   bracket pairing ambiguous (22–27% of our brackets). Restoring
-   a sequence id there would make this class of measurement
-   exact rather than probabilistic.
+**Questions only a maintainer can answer:**
 
-**Suggestions this evidence supports testing** (not conclusions):
+1. Is the runlist→job mapping above (embed / layers_run /
+   lm_head ≈ our ~3 jobs/token) correct, and does the layer
+   kernel stream packed weights in-kernel as the source implies?
+2. On Linux/Kraken at bus-ceiling DRAM, is ~36–40 GB/s effective
+   within expected range, or is there a DMA/BO configuration
+   (allocation/chunking) expected to reach ~47 GB/s beyond the
+   factors already ruled out here?
+3. (Driver, for awareness) kernel ≥7.3.9 mailbox tracepoints
+   dropped id/opcode, forcing probabilistic pairing in external
+   profilers. A sequence field would make this measurement exact.
 
-- Use the #743 operator-override boundary to A/B stock vs
-  dequant-on-NPU decode on Kraken/Linux, measuring per-token
-  cycle decomposition — our tooling can supply the before/after
-  job breakdown.
-- If a single weight-streaming job is confirmed, profile the
-  Linux DMA/BO path for that job specifically (buffer sizes,
-  pinned vs pageable, chunking), since host-visible DRAM is
-  already at ceiling.
-
-Happy to share Perfetto traces, run debug builds, or bisect
-FLM/driver/XRT versions on this machine.
+**Offer:** raw Perfetto traces and correlated JSONs available;
+happy to run debug builds or bisect FLM/XRT versions on this
+machine, and to A/B stock vs #743-style on-NPU dequant decode
+with before/after per-token breakdowns if useful.
 
 **References**
 
-[1] ROCm/FastFlowLM#629 — decode ~50% of official; Hypotheses A/B;
-    ruled-out factors and environment.
-    https://github.com/ROCm/FastFlowLM/issues/629
-[2] ROCm/FastFlowLM#636 — performance roadmap, evidence labels,
-    Q4NX/dequant measurements; and PR #743 (decode.layer hook,
-    on-NPU dequant staging results).
+[1] ROCm/FastFlowLM#629 — deficit, Hypotheses A/B, ruled-out
+    factors. https://github.com/ROCm/FastFlowLM/issues/629
+[2] ROCm/FastFlowLM#636 — roadmap/evidence conventions; PR #743 —
+    decode.layer hook, dequant staging results.
     https://github.com/ROCm/FastFlowLM/issues/636
     https://github.com/ROCm/FastFlowLM/pull/743
-[3] `xrt-smi validate` ~51 TOPS GEMM results reported in #636
-    comments (device healthy at synthetic GEMM).
-[4] xdna-trace measurements: benchmarks/RESULTS.md (E4 section,
-    2026-12-20) in https://github.com/og-kbot/xdna-trace
+[3] xdna-trace E4 measurements: benchmarks/RESULTs.md (E4 section,
+    2026-12-20), https://github.com/og-kbot/xdna-trace
