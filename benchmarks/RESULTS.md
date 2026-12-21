@@ -690,3 +690,34 @@ state dir, not this repo's `scripts/`); analysis is
 `xdna-trace report --phases --correlated`. Caveats: single host
 (11 GiB, zram swap), kernel 7.3.9, heuristic prefill exclusion,
 chunk-proxy token counts.
+
+### Source spike (FastFlowLM main, shallow clone 2026-12-20)
+
+FLM backend is fully MIT-open (dev-kit open-sourced 2026-12-04):
+engines in `flm-dev-kit/FLM_DLL/detail/`, kernels in
+`FLM_Xclbin/`, assignment in `kernel_assignment.md`. Installed
+runtime here is FLM v1.0.15 / XRT 2.25.00 (main-vs-release skew
+noted; structure below is main).
+
+Decode findings [SOURCE-VERIFIED, `gemma_text_npu.cpp` forward(),
+`qwen3_5vl_npu.cpp` forward()]:
+- Both models decode as: embedding -> ONE fused `layers_run`
+  runlist (all layers, single submission when preemption off) ->
+  separate lm_head (qwen shares the layer hwctx via
+  `qwen3_5_decode.switches` when present). Matches `decode.layer`
+  hook design in #743.
+- **No per-token dequantisation staging in decode.** Gemma's
+  separate `dequant.xclbin` apps run only in prefill (per layer
+  per chunk into bf16 BOs, reused across chunk tokens); qwen
+  prefill fuses dequant into `dequant_mm` kernels. Decode layer
+  kernels receive packed `proj_weights` directly.
+- ~3.35 jobs/token in traces vs ~3 host submissions (embed,
+  layers_run, lm_head): consistent in count; exact runlist ->
+  fence/job mapping is driver-internal [NOT PROVEN from source].
+
+Consequence for #629: Hypothesis B's "second full read" variant
+(dequant staging per token) is eliminated for decode by source;
+remaining B mechanism is the single weight stream itself at
+~26-28 GB/s effective. Maintainer questions narrow to: expected
+runlist->job mapping, and whether Linux DMA/BO path for the
+layer kernel is expected to beat that rate.
