@@ -678,6 +678,10 @@ Output lengths comparable (373-574 vs 437-536 chars); word-overlap
 (Jaccard) 0.14-0.45 — free-form paraphrase makes this a weak proxy,
 NOT a classifier-quality verdict. Quality gate remains operator
 adjudication or constrained-label classification on the full set.
+Operator adjudication (2026-12-21): gemma3-1b is a no-go for the
+classifier task (not smart enough); recorded in mail-agent
+DOCTRINE.md. The 1b-vs-4b scaling data above stands as perf
+characterization only.
 
 ### Upstream verdict
 
