@@ -384,8 +384,11 @@ Non-goals:
   to inference requests. This tool fills that causality gap.
 - In use: a documentation patch for the amdxdna driver,
   prepared with evidence this tool generated, is under review on
-  dri-devel (submitted 2026-12-12). Status: under review, not
-  accepted.
+  dri-devel (submitted 2026-12-12; thread:
+  https://lore.kernel.org/dri-devel/sashiko-outbox-273738@kernel.org/).
+  Status: under review, not accepted. Shepherding per
+  `docs/VISION.md` triage (2026-12-21): light-touch, one ping
+  mid-January if silent, then close.
 
 Join semantics (the contract the code implements):
 

@@ -135,3 +135,30 @@ Grading rubric (Ember-on-Go vs Spark-on-OpenRouter, same brief):
 something upstream-actionable; (c) fits the T4 lane. If the frontier
 tier doesn't beat the worker tier on this rubric, the tier isn't
 justified for this work — record that honestly and move on.
+
+## Triage decision (2026-12-21, operator)
+
+Reviewed end-to-end after the E4 spike; recorded here so future
+sessions do not re-litigate:
+
+- **#629 evidence comment: SHELVED.** Draft v3
+  (`docs/ISSUE-629-COMMENT-DRAFT.md`, commit `0be5e80`) is banked
+  in-repo, NOT posted. Rationale: no identified defect in open
+  code (dominant cost is device-side weight streaming inside
+  the fused layer kernel); maintainer uptake speculative;
+  minimal-value activity for a 1-dev/1-architect/1-tester team.
+  Revisit only if maintainers request trace data or a related
+  PR opens the door.
+- **amdxdna tracepoint documentation patch: LIGHT-TOUCH CONTINUE.**
+  Submitted to dri-devel 2026-12-12 (commit `946aff4a9` in the
+  local kernel tree; thread:
+  https://lore.kernel.org/dri-devel/sashiko-outbox-273738@kernel.org/
+  — operator-supplied 2026-12-21, bot-walled from agent network,
+  unverified here). Already-submitted concrete deliverable:
+  shepherd only if review feedback arrives; one polite ping if
+  silent by mid-January 2027, then close. No proactive chasing.
+- **Redirected effort:** mail-agent classifier quality gate
+  (`mail-agent/NEXT-SESSION-CLASSIFIER-BRIEF.md`) and xdna-trace
+  user traction (releases, external issues) — greener pastures
+  over upstream archaeology. FOSS contribution (Goal 1) now rides
+  primarily on the doc patch above.
