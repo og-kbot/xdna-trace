@@ -13,3 +13,5 @@ server.pid
 
 *.power.jsonl
 *.tracepoint-state.txt
+docs/SPARK-PACKET.md
+docs/SECURITY-REMEDIATION-BACKLOG.md

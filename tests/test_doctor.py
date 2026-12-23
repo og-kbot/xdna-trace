@@ -32,7 +32,7 @@ def healthy(tmp_path, monkeypatch):
             # the parser requires field:hwctx (tracepoints.REQUIRED_FIELDS)
             fmt += "field:hwctx u32;\n"
         (d / "format").write_text(
-            fmt + 'print fmt: "%s"\n' % EXPECTED_FMTS.get(name, ""))
+            fmt + 'print fmt: "%s"\n' % EXPECTED_FMTS[name][0])
 
     accel = tmp_path / "dev" / "accel"
     accel.mkdir(parents=True)
@@ -50,6 +50,18 @@ def healthy(tmp_path, monkeypatch):
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
     monkeypatch.setattr(doctor, "_kernel_release_tuple", lambda: (6, 14))
     monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    # Inject the test-owned trace-cmd stub through the fixed path list,
+    # accepting only this path past root-ownership validation.
+    real_validate = record._validate_trace_cmd
+
+    def validate(path):
+        if path == str(stub):
+            return None
+        return real_validate(path)
+
+    monkeypatch.setattr(record, "_validate_trace_cmd", validate)
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", (str(stub),))
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
     # sensors: accel0 is a regular file -> ioctl fails -> warn path
     return type("Env", (), {"sysfs": sysfs, "tmp": tmp_path})()
 
@@ -162,9 +174,8 @@ def test_unknown_tracepoints_warn_not_fail(healthy, capsys):
 
 
 def test_trace_cmd_missing_blocked(healthy, monkeypatch, capsys):
-    empty_bin = healthy.tmp / "nobin"
-    empty_bin.mkdir()
-    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", ())
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
     rc, out, _ = _run(capsys)
     assert rc == 2
     assert "trace-cmd" in out
@@ -259,3 +270,11 @@ def test_unprivileged_tracepoints_warn_never_fail(healthy, monkeypatch, capsys):
     assert tp["status"] == "warn", tp
     assert "sudo" in tp["fix"]
     assert report["verdict"] != "blocked"
+
+
+def test_accel_env_seam_ignored_for_root_and_honored_nonroot(monkeypatch):
+    monkeypatch.setenv("XDNA_TRACE_ACCEL_ROOT", "/fake/accel")
+    assert doctor._accel_root(euid=0) == "/dev/accel"
+    assert doctor._accel_root(euid=1000) == "/fake/accel"
+    monkeypatch.delenv("XDNA_TRACE_ACCEL_ROOT")
+    assert doctor._accel_root(euid=1000) == "/dev/accel"

@@ -31,7 +31,8 @@ def _make_sysfs(tmp_path, formats, extra_events=()):
         d.mkdir(parents=True)
         text = formats.get(name, "name: %s\nfield:hwctx u32;\n" % name)
         if "print fmt:" not in text:
-            text += 'print fmt: "%s"\n' % tracepoints.EXPECTED_FMTS.get(name, "")
+            expected = tracepoints.EXPECTED_FMTS.get(name)
+            text += 'print fmt: "%s"\n' % (expected[0] if expected else "")
         (d / "format").write_text(text)
     return str(root)
 
@@ -94,7 +95,7 @@ def test_print_fmt_drift_raises(tmp_path):
     for name in tracepoints.KNOWN_EVENTS:
         fields = "field:__data_loc char[] name;\n" if name == "xdna_job" else ""
         fmt = ("name: %s\n%s" % (name, fields)
-               + 'print fmt: "%s"\n' % tracepoints.EXPECTED_FMTS[name])
+               + 'print fmt: "%s"\n' % tracepoints.EXPECTED_FMTS[name][0])
         fmts[name] = fmt
     # break xdna_job's fmt in a way fields cannot see
     fmts["xdna_job"] = fmts["xdna_job"].replace("fence=(context:%llu", "fence=(ctx:%llu")
@@ -103,3 +104,34 @@ def test_print_fmt_drift_raises(tmp_path):
         tracepoints.probe(root)
     assert "print-fmt drift" in str(excinfo.value)
     assert "xdna_job.print_fmt" in str(excinfo.value)
+
+
+def test_legacy_and_current_mbox_print_fmts_accepted(tmp_path):
+    """Kernel 7.3.9 dropped msg_id/opcode from mbox_irq_handle and
+    mbox_rx_worker print fmts; both the legacy and current strings are
+    known-good, anything else is still drift."""
+    from xdna_trace import tracepoints
+
+    def build(mbox_fmt):
+        fmts = {name: "name: %s\n" % name
+                for name in tracepoints.KNOWN_EVENTS}
+        fmts["xdna_job"] += "field:hwctx u32;\n"
+        for name in tracepoints.KNOWN_EVENTS:
+            if name in ("mbox_irq_handle", "mbox_rx_worker"):
+                fmt = mbox_fmt
+            else:
+                fmt = tracepoints.EXPECTED_FMTS[name][0]
+            fmts[name] += 'print fmt: "%s"\n' % fmt
+        return fmts
+
+    for mbox_fmt in ("%s.%d", "%s.%d id 0x%x opcode 0x%x"):
+        root = _make_sysfs(tmp_path / ("ok" + str(len(mbox_fmt))),
+                           build(mbox_fmt))
+        formats, unknown = tracepoints.probe(root)
+        assert unknown == []
+        assert "mbox_irq_handle" in formats
+
+    root = _make_sysfs(tmp_path / "bad", build("%s:%d"))
+    with pytest.raises(tracepoints.TracepointDrift) as excinfo:
+        tracepoints.probe(root)
+    assert "mbox_irq_handle.print_fmt" in str(excinfo.value)

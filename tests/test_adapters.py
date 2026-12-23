@@ -134,3 +134,65 @@ def test_sse_wrong_type_tokens_refused():
     with pytest.raises(ValueError, match="must be an int"):
         sse.parse_sse(
             'data: {"usage":{"completion_tokens":"abc"}}\ndata: [DONE]\n')
+
+
+# --- Phase 3: hostile SSE/journal boundaries ----------------------------
+
+def test_sse_line_cap_and_deep_payload(tmp_path, monkeypatch):
+    from xdna_trace.adapters import sse_workload as sse
+    monkeypatch.setattr(sse, "MAX_SSE_LINE_CHARS", 10)
+    with pytest.raises(ValueError, match="line too long"):
+        sse.parse_sse('data: {"choices":[]}\n')
+    monkeypatch.setattr(sse, "MAX_SSE_LINE_CHARS", 1024 * 1024)
+    with pytest.raises(ValueError, match="SSE sidecar"):
+        sse.parse_sse("data: " + "[" * 5000 + "]" * 5000 + "\n")
+    def boom(*a, **k):
+        raise RecursionError("maximum recursion depth exceeded")
+    with monkeypatch.context() as m:
+        m.setattr(sse.jsonio, "loads_strict", boom)
+        with pytest.raises(ValueError, match="bad JSON line"):
+            sse.parse_sse('data: {}\n')
+
+
+def test_sse_file_cap_and_nan(tmp_path, monkeypatch):
+    from xdna_trace.adapters import sse_workload as sse
+    p = tmp_path / "sse.jsonl"
+    p.write_text('data: {"usage":{"completion_tokens":NaN}}\n')
+    with pytest.raises(ValueError, match="non-standard JSON constant"):
+        sse.parse_sse_file(p)
+    monkeypatch.setattr(sse, "MAX_SSE_BYTES", 10)
+    with pytest.raises(ValueError, match="too large"):
+        sse.parse_sse_file(p)
+
+
+def test_journal_line_and_size_caps(monkeypatch):
+    from xdna_trace.adapters import lemonade_journal as journal
+    monkeypatch.setattr(journal, "MAX_JOURNAL_LINE_CHARS", 20)
+    with pytest.raises(ValueError, match="line too long"):
+        journal.parse_journal(JOURNAL_TEXT)
+    monkeypatch.setattr(journal, "MAX_JOURNAL_LINE_CHARS", 64 * 1024)
+    monkeypatch.setattr(journal, "MAX_JOURNAL_BYTES", 10)
+    with pytest.raises(ValueError, match="too large"):
+        journal.parse_journal(JOURNAL_TEXT)
+
+
+def test_sse_rejects_overflowing_json_number():
+    from xdna_trace.adapters import sse_workload as sse
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        sse.parse_sse('data: {"usage":{"completion_tokens":1e999}}\n')
+
+
+def test_jsonio_loads_strict_rejects_nonfinite_numbers():
+    from xdna_trace import jsonio
+    for text in ("1e999", "-1e999", '{"x": 1e309}'):
+        with pytest.raises(ValueError, match="non-finite JSON number"):
+            jsonio.loads_strict(text)
+    assert jsonio.loads_strict('{"x": 1.5, "y": 1e300}') == {
+        "x": 1.5, "y": 1e300
+    }
+
+
+def test_jsonio_dumps_strict_rejects_nonfinite():
+    from xdna_trace import jsonio
+    with pytest.raises(ValueError):
+        jsonio.dumps_strict({"x": float("inf")})

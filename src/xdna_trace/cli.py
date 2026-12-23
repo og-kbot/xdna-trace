@@ -96,6 +96,13 @@ def build_parser():
         metavar="MERGED.json",
         help="per-request sections from a correlate output",
     )
+    rep.add_argument(
+        "--phases",
+        action="store_true",
+        help="E4: per-token job-phase decomposition (requires "
+        "--correlated; adds a phase_decomposition section — spec: "
+        "docs/E4-SPEC.md)",
+    )
 
     cor = sub.add_parser(
         "correlate",
@@ -199,25 +206,38 @@ def main(argv=None):
     if args.command is None:
         parser.print_help()
         return 2
-    if args.command == "doctor":
-        from . import doctor
+    try:
+        if args.command == "doctor":
+            from . import doctor
 
-        return doctor.main(args)
-    if args.command == "report":
-        return report_mod.main(args)
-    if args.command == "correlate":
-        from . import correlate
+            return doctor.main(args)
+        if args.command == "report":
+            return report_mod.main(args)
+        if args.command == "correlate":
+            from . import correlate
 
-        return correlate.main(args)
-    if args.command == "record":
-        from . import record
+            return correlate.main(args)
+        if args.command == "record":
+            from . import record
 
-        return record.main(args)
-    if args.command == "recover":
-        from . import record
+            return record.main(args)
+        if args.command == "recover":
+            from . import record
 
-        return record.recover(args)
-    return 2
+            return record.recover(args)
+        return 2
+    except RecursionError as exc:
+        print(
+            f"error: input is too deeply nested to process: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    except (UnicodeDecodeError, UnicodeError) as exc:
+        print(f"error: input is not valid UTF-8 text: {exc}", file=sys.stderr)
+        return 1
+    except (ValueError, OverflowError) as exc:
+        print(f"error: invalid input: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

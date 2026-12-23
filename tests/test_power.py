@@ -83,39 +83,6 @@ def test_to_trace_us_applies_drift():
     assert power.to_trace_us(3_000_000_000, clock) == 1_000_000.0
 
 
-def _synth_sidecar(tmp_path, trace_path, mw=1980):
-    """Constant-mW sidecar spanning the fixture trace's job bars."""
-    import os
-    import shutil
-
-    dst = tmp_path / "t.json"
-    shutil.copy(trace_path, dst)
-    trace = json.load(open(dst))
-    bars = [e for e in trace["traceEvents"]
-            if e.get("ph") == "X" and e.get("name") == "NPU job"]
-    ts_all = [e["ts"] for e in trace["traceEvents"]
-              if isinstance(e.get("ts"), (int, float))]
-    t0, t1 = min(ts_all), max(ts_all)
-    clock = trace["clock"]
-    drift = clock.get("drift_ns", 0)
-    path = str(dst)[: -len(".json")] + power.POWER_SUFFIX
-    with open(path, "w") as fh:
-        fh.write(json.dumps({"v": power.SIDECAR_VERSION, "clock": clock,
-                             "interval_ms": 5, "kernel": "test"}) + "\n")
-        t = t0 - 1000  # µs
-        while t <= t1 + 1000:
-            mono_ns = int(t * 1000 + drift)
-            fh.write(json.dumps({
-                "v": power.SIDECAR_VERSION, "t_mono_ns": mono_ns,
-                "ts_trace_us": power.to_trace_us(mono_ns, clock),
-                "ioctl_us": 1100, "power_mw": mw, "cols": [0, 0],
-                "npu_clk_mhz": "1267", "h_clk_mhz": "1810",
-            }, separators=(",", ":")) + "\n")
-            t += 5_000  # 5 ms grid (dense enough for 16 ms job windows)
-    return str(dst), path, mw
-
-
-
 def test_report_absent_sidecar_warns_not_fails(tmp_path, capsys):
     args = build_parser().parse_args(["report", f"{FIX}/ma2-pair1.json",
                                       "--json"])
@@ -126,3 +93,97 @@ def test_report_absent_sidecar_warns_not_fails(tmp_path, capsys):
     summary = json.loads(captured.out)
     assert "energy_per_job_mj_median" not in summary
 
+
+
+# --- Phase 3: hostile sidecar input --------------------------------------
+
+HEADER = '{"v":1,"clock":{"drift_ns":0}}'
+
+
+def _sidecar(tmp_path, body, name="cap.power.jsonl"):
+    p = tmp_path / name
+    p.write_text(HEADER + "\n" + body + "\n")
+    return p
+
+
+def test_sidecar_rejects_nan_and_infinity(tmp_path):
+    for lit in ("NaN", "Infinity", "-Infinity"):
+        p = _sidecar(
+            tmp_path,
+            '{"v":1,"ts_trace_us":1.0,"power_mw":' + lit + "}",
+            name=f"{lit}.jsonl",
+        )
+        with pytest.raises(ValueError, match="non-standard JSON constant"):
+            power.load_sidecar(p)
+
+
+def test_sidecar_rejects_bad_numeric_types(tmp_path):
+    with pytest.raises(ValueError, match="invalid power_mw"):
+        power.load_sidecar(_sidecar(
+            tmp_path, '{"v":1,"ts_trace_us":1.0,"power_mw":"100"}', "a.jsonl"
+        ))
+    with pytest.raises(ValueError, match="invalid ts_trace_us"):
+        power.load_sidecar(_sidecar(
+            tmp_path, '{"v":1,"ts_trace_us":true,"power_mw":100}', "b.jsonl"
+        ))
+
+
+def test_sidecar_deep_nested_json_clean_valueerror(tmp_path):
+    p = _sidecar(
+        tmp_path, "{" + '"a":' * 5000 + "1" + "}" * 5000, "deep.jsonl"
+    )
+    with pytest.raises(ValueError, match="bad JSON line"):
+        power.load_sidecar(p)
+
+
+def test_sidecar_line_and_file_caps(tmp_path, monkeypatch):
+    p = _sidecar(
+        tmp_path, '{"v":1,"ts_trace_us":1.0,"power_mw":100}', "cap.jsonl"
+    )
+    monkeypatch.setattr(power, "MAX_SIDECAR_LINE_CHARS", 10)
+    with pytest.raises(ValueError, match="line too long"):
+        power.load_sidecar(p)
+    monkeypatch.setattr(power, "MAX_SIDECAR_LINE_CHARS", 1024 * 1024)
+    monkeypatch.setattr(power, "MAX_SIDECAR_BYTES", 10)
+    with pytest.raises(ValueError, match="too large"):
+        power.load_sidecar(p)
+
+
+def test_to_trace_us_rejects_bad_drift_and_mono():
+    with pytest.raises(ValueError, match="drift_ns"):
+        power.to_trace_us(1, {"drift_ns": "bad"})
+    with pytest.raises(ValueError, match="drift_ns"):
+        power.to_trace_us(1, {"drift_ns": True})
+    with pytest.raises(ValueError, match="drift_ns"):
+        power.to_trace_us(1, {"drift_ns": float("nan")})
+    with pytest.raises(ValueError, match="monotonic"):
+        power.to_trace_us("1", {})
+
+
+def test_write_sidecar_rejects_nan_clock(tmp_path):
+    s = power.PowerSampler(probe=lambda: fake_probe(1000), interval=0.01)
+    out = tmp_path / "cap.power.jsonl"
+    with open(out, "w") as fh:
+        with pytest.raises(ValueError):
+            s.write_sidecar(fh, {"realtime_ns": float("nan"),
+                                 "monotonic_ns": 0})
+
+
+def test_sidecar_rejects_overflowing_nonfinite_number(tmp_path):
+    p = _sidecar(
+        tmp_path,
+        '{"v":1,"ts_trace_us":1e999,"power_mw":100}',
+        "overflow.jsonl",
+    )
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        power.load_sidecar(p)
+
+
+def test_sidecar_rejects_overflowing_power_value(tmp_path):
+    p = _sidecar(
+        tmp_path,
+        '{"v":1,"ts_trace_us":1.0,"power_mw":1e999}',
+        "overflow-power.jsonl",
+    )
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        power.load_sidecar(p)

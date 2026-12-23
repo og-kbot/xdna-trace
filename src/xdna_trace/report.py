@@ -29,14 +29,17 @@ Percentiles are nearest-rank. Exit 0 on data, 1 on unparseable or
 empty input.
 """
 import glob
-import json
 import math
 import os
 import sys
 
-from . import paths, power as power_mod
+from . import jsonio, paths, power as power_mod
 
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
+
+# Input size cap (documented in SECURITY.md); module-level alias is
+# inspectable/monkeypatchable by callers/tests.
+MAX_JSON_BYTES = jsonio.MAX_JSON_BYTES
 
 
 def _nearest_rank(sorted_vals, pct):
@@ -62,18 +65,12 @@ def _union_duration_us(intervals):
     return total + cur_e - cur_s
 
 
-def summarize(trace, samples=None):
-    """Compute the summary dict from a Chrome Trace export dict."""
-    if not isinstance(trace, dict) or "traceEvents" not in trace:
-        raise ValueError("not a Chrome Trace export (missing traceEvents)")
-    events = [e for e in trace["traceEvents"]
-              if isinstance(e, dict) and e.get("ph") == "i"]
-    if not events:
-        raise ValueError("no instant events in trace")
-
-    ts_all = [e["ts"] for e in events]
-    window_us = max(ts_all) - min(ts_all)
-
+def job_pairs(events):
+    """Fence pairing shared by summarize() and phases.py (E4) — one
+    definition of the rule everywhere, never a fork: xdna_job instant
+    events keyed by (fence_ctx, fence_seqno); run = phase "job run",
+    end = phase "signaling fence". Pairs carry op for the E4
+    cycle-purity check; default summarize output is unchanged."""
     jobs = {}
     for e in events:
         if e["name"] != "xdna_job":
@@ -84,10 +81,32 @@ def summarize(trace, samples=None):
         key = (a["fence_ctx"], a["fence_seqno"])
         d = jobs.setdefault(key, {})
         if a["phase"] == "job run":
-            d.update(run=e["ts"], hwctx=a.get("hwctx"), hseq=a.get("hseq"))
+            d.update(run=e["ts"], hwctx=a.get("hwctx"), hseq=a.get("hseq"),
+                     op=a.get("op"), args=a)
         elif a["phase"] == "signaling fence":
             d["end"] = e["ts"]
-    pairs = [d for d in jobs.values() if "run" in d and "end" in d]
+    return [d for d in jobs.values() if "run" in d and "end" in d]
+
+
+def summarize(trace, samples=None, phases=False, completion_tokens=None,
+              decode_span_us=None, request_spans_us=None):
+    """Compute the summary dict from a Chrome Trace export dict.
+
+    phases=True (E4) adds the optional "phase_decomposition" section
+    (or a "phase_decomposition_note" when the input is degenerate —
+    omitted with a note, never invented). Default output (phases off)
+    is byte-identical to pre-E4."""
+    if not isinstance(trace, dict) or "traceEvents" not in trace:
+        raise ValueError("not a Chrome Trace export (missing traceEvents)")
+    events = [e for e in trace["traceEvents"]
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    if not events:
+        raise ValueError("no instant events in trace")
+
+    ts_all = [e["ts"] for e in events]
+    window_us = max(ts_all) - min(ts_all)
+
+    pairs = job_pairs(events)
 
     durations_ms = sorted((d["end"] - d["run"]) / 1000.0 for d in pairs)
     busy_us = sum(d["end"] - d["run"] for d in pairs)
@@ -167,6 +186,18 @@ def summarize(trace, samples=None):
             # a device-total
             summary["energy_per_job_sum_mj"] = sum(energies)
             summary["energy_jobs_integrated"] = n
+    # E4 (--phases): per-token job-phase decomposition — pure
+    # post-processing in phases.py, imported lazily so the default
+    # path never loads it
+    if phases:
+        from . import phases as phases_mod
+        section, note = phases_mod.decompose(
+            pairs, events, completion_tokens=completion_tokens,
+            span_us=decode_span_us, request_spans_us=request_spans_us)
+        if section is not None:
+            summary["phase_decomposition"] = section
+        else:
+            summary["phase_decomposition_note"] = note
     return summary
 
 
@@ -219,6 +250,10 @@ def _fmt(summary):
             f"per-job sum {summary['energy_per_job_sum_mj']:.1f} mJ — "
             "overlapping lanes share power, not a device total)"
         )
+    if summary.get("phase_decomposition_note"):
+        lines.append(f"note: {summary['phase_decomposition_note']}")
+    if "phase_decomposition" in summary:
+        lines.extend(fmt_phases(summary["phase_decomposition"]))
     return "\n".join(lines)
 
 
@@ -235,6 +270,38 @@ def find_trace(path_arg):
     # F-06: newest-mtime + name tie-break, the shared rule (paths.newest)
     # that recover also uses — one definition of "newest" everywhere.
     return paths.newest(candidates)
+
+
+def fmt_phases(pd):
+    """Human format for the E4 phase_decomposition section (spec §Output
+    contract): one line per cycle position plus a firmware line and the
+    dominance flag."""
+    lines = [
+        "Phase decomposition: mode {}, k={}, jobs/token {:.2f}, "
+        "{} tokens, {} decode jobs, purity {:.2f}".format(
+            pd["mode"], pd["k"], pd["jobs_per_token"], pd["tokens"],
+            pd["decode_jobs"], pd["cycle_purity"])
+    ]
+    for p in pd["positions"]:
+        med = ("n/a" if p["dur_ms_median"] is None
+               else f"{p['dur_ms_median']:.3f}")
+        lines.append(
+            f"  pos {p['pos']}: {p['jobs']} jobs, median {med} ms, "
+            f"{p['share_pct']:.1f}% of cycle")
+    fw = pd["firmware"]
+    bmed = ("n/a" if fw["bracket_ms_median"] is None
+            else f"{fw['bracket_ms_median']:.3f}")
+    bshare = ("n/a" if fw["bracket_share_pct"] is None
+              else f"{fw['bracket_share_pct']:.1f}")
+    lines.append(
+        f"  firmware bracket: median {bmed} ms, {bshare}% of cycle, "
+        f"pairing {fw['pairing']}, ambiguous {fw['ambiguous']}")
+    if pd.get("prefill_rule"):
+        lines.append(f"  prefill rule: {pd['prefill_rule']}")
+    if pd.get("incomplete_pairs"):
+        lines.append(f"  incomplete pairs: {pd['incomplete_pairs']} (counted, never invented)")
+    lines.append(f"  dominance: {pd['dominance']}")
+    return lines
 
 
 def fmt_request_sections(correlation):
@@ -261,42 +328,112 @@ def main(args):
               "with xdna-trace-*.json)", file=sys.stderr)
         return 1
     try:
-        with open(path) as fh:
-            trace = json.load(fh)
+        trace = jsonio.load_json_path(
+            path, MAX_JSON_BYTES, desc="trace JSON"
+        )
         # v0.6.0: power sidecar is enrichment — absent => warn, never fail
         samples = None
         sc = power_mod.find_sidecar(path)
         if sc:
             try:
                 _, samples = power_mod.load_sidecar(sc)
-            except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
+            except (
+                ValueError, TypeError, KeyError, UnicodeDecodeError,
+                RecursionError, OSError, OverflowError,
+            ) as exc:
                 print(f"warning: ignoring power sidecar {sc}: {exc}",
                       file=sys.stderr)
         else:
             print("note: no power sidecar next to this trace — "
                   "energy figures omitted (record with xdna-trace >= 0.6 "
                   "to get them)", file=sys.stderr)
-        summary = summarize(trace, samples)
-    except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
+        # --phases (E4): completion_tokens and the decode span come from
+        # the correlate output (E3 prerequisite) — read it up front so
+        # summarize can compute the decomposition; the request section
+        # below is unchanged
+        correlation = None
+        if getattr(args, "phases", False) and args.correlated:
+            try:
+                correlation = jsonio.load_json_path(
+                    args.correlated, MAX_JSON_BYTES,
+                    desc="correlated JSON",
+                ).get("correlation")
+            except (
+                OSError, ValueError, RecursionError, AttributeError,
+                TypeError, OverflowError,
+            ) as exc:
+                print(f"error: cannot read {args.correlated}: {exc}",
+                      file=sys.stderr)
+                return 1
+            if correlation is None:
+                print(
+                    f"error: {args.correlated} has no correlation section "
+                    "(not a correlate output)",
+                    file=sys.stderr,
+                )
+                return 1
+        completion_tokens = None
+        decode_span_us = None
+        request_spans_us = None
+        if correlation is not None:
+            reqs = correlation.get("requests", [])
+            total_tokens = sum(
+                r.get("completion_tokens", 0) or 0 for r in reqs)
+            completion_tokens = total_tokens or None
+            spans = [
+                (r["start_ns"] / 1000.0, r["end_ns"] / 1000.0)
+                for r in reqs if "start_ns" in r and "end_ns" in r
+            ]
+            if spans:
+                # per-request spans drive the E4 decode window (prefill
+                # excluded inside each request); the aggregate min/max
+                # span only bounds the firmware bracket search
+                request_spans_us = spans
+                decode_span_us = (min(s[0] for s in spans),
+                                  max(s[1] for s in spans))
+        summary = summarize(
+            trace, samples, phases=getattr(args, "phases", False),
+            completion_tokens=completion_tokens,
+            decode_span_us=decode_span_us,
+            request_spans_us=request_spans_us)
+    except (
+        ValueError, TypeError, KeyError, UnicodeDecodeError,
+        RecursionError, OSError, OverflowError,
+    ) as exc:
         print(f"error: {path}: {exc}", file=sys.stderr)
         return 1
-    if args.json:
-        print(json.dumps(summary, indent=2))
-    else:
-        print(_fmt(summary))
+    try:
+        if args.json:
+            out_text = jsonio.dumps_strict(summary, indent=2)
+        else:
+            out_text = _fmt(summary)
+    except (
+        ValueError, TypeError, KeyError, OverflowError, RecursionError
+    ) as exc:
+        print(f"error: {path}: cannot format summary: {exc}",
+              file=sys.stderr)
+        return 1
+    print(out_text)
     if getattr(args, "correlated", None):
-        try:
-            with open(args.correlated) as fh:
-                correlation = json.load(fh).get("correlation")
-        except (OSError, json.JSONDecodeError, AttributeError) as exc:
-            print(f"error: cannot read {args.correlated}: {exc}", file=sys.stderr)
-            return 1
         if correlation is None:
-            print(
-                f"error: {args.correlated} has no correlation section "
-                "(not a correlate output)",
-                file=sys.stderr,
-            )
-            return 1
+            try:
+                correlation = jsonio.load_json_path(
+                    args.correlated, MAX_JSON_BYTES,
+                    desc="correlated JSON",
+                ).get("correlation")
+            except (
+                OSError, ValueError, RecursionError, AttributeError,
+                TypeError, OverflowError,
+            ) as exc:
+                print(f"error: cannot read {args.correlated}: {exc}",
+                      file=sys.stderr)
+                return 1
+            if correlation is None:
+                print(
+                    f"error: {args.correlated} has no correlation section "
+                    "(not a correlate output)",
+                    file=sys.stderr,
+                )
+                return 1
         print(fmt_request_sections(correlation))
     return 0

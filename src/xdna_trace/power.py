@@ -17,16 +17,21 @@ drift_ns (ft_ts = real_mono - drift). No interpolation, no smoothing
 This module is enrichment, not identity: absence of the sidecar is a
 warn in report/correlate, never a refusal.
 """
-import json
 import os
 import threading
 import time
 
-from . import doctor
+from . import doctor, jsonio
+from .spans import is_finite_number, validate_clock_fields
 
 POWER_SUFFIX = ".power.jsonl"
 SIDECAR_VERSION = 1
 INTERVAL_S = 0.25
+
+# Sidecar input bounds (documented in SECURITY.md); also re-exported
+# at module level so callers/tests can inspect or monkeypatch them.
+MAX_SIDECAR_BYTES = jsonio.MAX_SIDECAR_BYTES
+MAX_SIDECAR_LINE_CHARS = jsonio.MAX_SIDECAR_LINE_CHARS
 
 
 def to_trace_us(mono_ns, clock):
@@ -38,7 +43,19 @@ def to_trace_us(mono_ns, clock):
     (offset_source clock_sample), drift is assumed 0 and the consumer
     is warned by report/correlate.
     """
-    drift = clock.get("drift_ns", 0) if isinstance(clock, dict) else 0
+    if not is_finite_number(mono_ns):
+        raise ValueError(
+            f"monotonic timestamp must be a finite number, got {mono_ns!r}"
+        )
+    drift = 0
+    if isinstance(clock, dict):
+        if "drift_ns" in clock:
+            drift = clock["drift_ns"]
+            if not is_finite_number(drift):
+                raise ValueError(
+                    "clock drift_ns must be a finite number, "
+                    f"got {drift!r}"
+                )
     return (mono_ns - drift) / 1000.0
 
 
@@ -100,12 +117,13 @@ class PowerSampler:
     def write_sidecar(self, fh, clock):
         """Write the sidecar body to an already-opened file object.
 
-        record opens PREFIX.power.jsonl via _safe_open_write (root must
-        not follow a symlink planted by the dropped workload mid-run).
+        record opens PREFIX.power.jsonl through the output directory
+        fd (root must not follow a symlink planted by the dropped
+        workload mid-run).
         Header carries the FINAL clock dict (drift included).
         Returns (n_ok, n_err).
         """
-        fh.write(json.dumps({
+        fh.write(jsonio.dumps_strict({
             "v": SIDECAR_VERSION,
             "clock": clock,          # verbatim — F-01 lesson
             "interval_ms": int(self._interval * 1000),
@@ -116,7 +134,9 @@ class PowerSampler:
             if "t_mono_ns" in line and "error" not in line:
                 line["ts_trace_us"] = to_trace_us(
                     line["t_mono_ns"], clock)
-            fh.write(json.dumps(line, separators=(",", ":")) + "\n")
+            fh.write(jsonio.dumps_strict(
+                line, separators=(",", ":")
+            ) + "\n")
         ok = sum(1 for s in self.samples if "error" not in s)
         return (ok, len(self.samples) - ok)
 
@@ -135,32 +155,58 @@ def find_sidecar(trace_path):
 
 def load_sidecar(path):
     """Returns (header, [(ts_trace_us, mw), ...]). Raises ValueError on
-    schema mismatch; absence is the caller's concern (warn, not fail)."""
+    schema mismatch or hostile/malformed input (bounded size/line
+    length, strict JSON, finite numeric fields); absence is the
+    caller's concern (warn, not fail)."""
     header = None
     samples = []
-    with open(path) as fh:
-        for i, line in enumerate(fh):
-            line = line.strip()
-            if not line:
-                continue
-            obj = json.loads(line)
-            if i == 0 and "clock" in obj:
-                header = obj
-                continue
-            if obj.get("v") != SIDECAR_VERSION:
-                raise ValueError(
-                    f"{path}: sidecar version {obj.get('v')!r} "
-                    f"!= {SIDECAR_VERSION}"
-                )
-            if "error" in obj or "power_mw" not in obj:
-                continue
-            # hosts without a power sensor emit null samples; skipping
-            # them is honest (the gap is real), crashing is not
-            if obj.get("power_mw") is None:
-                continue
-            if "ts_trace_us" not in obj:
-                continue
-            samples.append((obj["ts_trace_us"], obj["power_mw"]))
+    text = jsonio.read_text_bounded(
+        path, MAX_SIDECAR_BYTES,
+        max_line_chars=MAX_SIDECAR_LINE_CHARS,
+        desc="power sidecar",
+    )
+    for i, line in enumerate(text.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = jsonio.loads_strict(line)
+        except (ValueError, OverflowError, RecursionError) as exc:
+            raise ValueError(
+                f"{path}: bad JSON line {i + 1}: {exc}"
+            ) from exc
+        if not isinstance(obj, dict):
+            raise ValueError(
+                f"{path}: sidecar line {i + 1} is not a JSON object"
+            )
+        if i == 0 and "clock" in obj:
+            validate_clock_fields(obj["clock"], require_core=False)
+            header = obj
+            continue
+        if obj.get("v") != SIDECAR_VERSION:
+            raise ValueError(
+                f"{path}: sidecar version {obj.get('v')!r} "
+                f"!= {SIDECAR_VERSION}"
+            )
+        if "error" in obj or "power_mw" not in obj:
+            continue
+        # hosts without a power sensor emit null samples; skipping
+        # them is honest (the gap is real), crashing is not
+        if obj.get("power_mw") is None:
+            continue
+        if "ts_trace_us" not in obj:
+            continue
+        ts = obj["ts_trace_us"]
+        mw = obj["power_mw"]
+        if not is_finite_number(ts):
+            raise ValueError(
+                f"{path}: line {i + 1}: invalid ts_trace_us {ts!r}"
+            )
+        if not is_finite_number(mw):
+            raise ValueError(
+                f"{path}: line {i + 1}: invalid power_mw {mw!r}"
+            )
+        samples.append((ts, mw))
     if header is None:
         raise ValueError(f"{path}: no versioned header line")
     samples.sort()

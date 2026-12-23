@@ -21,12 +21,18 @@ import re
 import sys
 from datetime import datetime, timezone
 
+from .. import jsonio
 from ..spans import (
     MissingClockMetadata,
     RequestSpan,
     clock_from_trace,
     span_to_monotonic,
 )
+
+# Input bounds (documented in SECURITY.md); module-level aliases are
+# inspectable/monkeypatchable by callers and tests.
+MAX_JOURNAL_BYTES = jsonio.MAX_JOURNAL_BYTES
+MAX_JOURNAL_LINE_CHARS = jsonio.MAX_JOURNAL_LINE_CHARS
 
 LINE_RE = re.compile(
     r"^\S+\s+\S+\s+\S+\s+\S+\s+lemond\[(?P<pid>\d+)\]:\s+"
@@ -56,9 +62,17 @@ def parse_journal(text):
     CLOCK_REALTIME nanoseconds; request ids are req-1, req-2, ... and
     pid carries the lemond PID from the log line.
     """
+    if len(text) > MAX_JOURNAL_BYTES:
+        raise ValueError(
+            f"journal too large (max {MAX_JOURNAL_BYTES} bytes)"
+        )
     spans = []
     pending = None  # (start_ns, pid, label) awaiting a completion line
     for line in text.splitlines():
+        if len(line) > MAX_JOURNAL_LINE_CHARS:
+            raise ValueError(
+                f"journal line too long (max {MAX_JOURNAL_LINE_CHARS} chars)"
+            )
         m = LINE_RE.match(line)
         if not m:
             continue

@@ -9,7 +9,6 @@ these events is closed deliberately here.
 
 Event-name policy:
 - handled names are counted and parsed;
-- known-but-unhandled names are counted in stats["unhandled_known"];
 - unknown names produce a stderr warning per name (never silent) and
   are counted in stats["unknown"].
 
@@ -18,11 +17,10 @@ Lanes (pid/tid mapping):
   - firmware IRQ  -> pid 0, tid = -(cpu + 1)
   - kworker       -> its real tid
 """
-import json
 import re
 import sys
 
-from . import tracepoints
+from . import jsonio, tracepoints
 
 # Events known to the parser (single source: tracepoints.py).
 KNOWN_EVENTS = frozenset(tracepoints.KNOWN_EVENTS)
@@ -77,10 +75,15 @@ def parse_fields(rest):
             "op": int(m.group("op")),
         }
     args = {}
-    m = re.match(r"^(xdna_mailbox\.\d+)\s+(.*)$", rest)
+    # kernel >= 7.3.9: mbox_irq_handle / mbox_rx_worker print the bare
+    # channel ("%s.%d" fmt, e.g. 'xdna_mailbox.118') with no trailing
+    # id/opcode — normalize to args["channel"] like the keyed fmts so
+    # phases.firmware_brackets() can pair on channel. The channel-only
+    # and channel+id/opcode shapes differ only in trailing content.
+    m = re.match(r"^(xdna_mailbox\.\d+)(?:\s+(.*))?$", rest.strip())
     if m:
         args["channel"] = m.group(1)
-        for key, val in re.findall(r"\b(id|opcode)\s+(\S+)", m.group(2)):
+        for key, val in re.findall(r"\b(id|opcode)\s+(\S+)", m.group(2) or ""):
             args[key] = val
     else:
         args["detail"] = rest.strip()
@@ -99,7 +102,6 @@ def parse_report(lines):
     """
     events = []
     debug_points = 0
-    unhandled_known = 0
     unknown = {}
     markers = []
     lost_events = 0
@@ -229,7 +231,6 @@ def parse_report(lines):
         "job_bars": len(bars),
         "exported": len(events) + len(bars),
         "debug_point": debug_points,
-        "unhandled_known": unhandled_known,
         "unknown": unknown,
         "markers": len(markers),
     }
@@ -258,4 +259,5 @@ def parse_report(lines):
 
 
 def dump(trace, fh):
-    json.dump(trace, fh, separators=(",", ":"))
+    """Write trace JSON; NaN/Infinity are refused (allow_nan=False)."""
+    jsonio.dump_strict(trace, fh, separators=(",", ":"))

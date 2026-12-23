@@ -30,13 +30,33 @@ import fcntl
 import glob
 import os
 import re
-import shutil
 import subprocess
 import sys
 
-from . import record, tracepoints
+from . import paths, record, tracepoints
 
-ACCEL_ROOT = os.environ.get("XDNA_TRACE_ACCEL_ROOT", "/dev/accel")
+DEFAULT_ACCEL_ROOT = "/dev/accel"
+
+
+def _accel_root(euid=None):
+    """Root ignores the test seam; non-root may inject a fake tree."""
+    return paths.seam_path("XDNA_TRACE_ACCEL_ROOT", DEFAULT_ACCEL_ROOT, euid)
+
+
+_ACCEL_ROOT_FROM_ENV = paths.import_seam_value("XDNA_TRACE_ACCEL_ROOT")
+ACCEL_ROOT = _accel_root()
+
+
+def _refresh_for_root(euid=None):
+    """Revoke import-time env-seam paths before any privileged doctor run."""
+    global ACCEL_ROOT
+    ACCEL_ROOT = paths.force_root_default(
+        ACCEL_ROOT, _ACCEL_ROOT_FROM_ENV, DEFAULT_ACCEL_ROOT, euid,
+        env_name="XDNA_TRACE_ACCEL_ROOT",
+    )
+    tracepoints._refresh_for_root(euid)
+    record._refresh_for_root(euid)
+
 
 MIN_KERNEL = (6, 14)
 MIN_TRACE_CMD = (3, 4)
@@ -251,15 +271,17 @@ def _check_accel():
 
 
 def _check_trace_cmd():
-    path = shutil.which(record.TRACE_CMD)
+    # Same trust rule as record/recover: fixed root-owned system paths,
+    # never the caller's PATH. Never execute an untrusted binary as root.
+    path, err = record._find_trace_cmd()
     if path is None:
         return dict(id="trace-cmd", status="fail",
-                    detail=f"{record.TRACE_CMD} not found on PATH",
-                    fix="install trace-cmd >= 3.4")
+                    detail=err or "trace-cmd not found",
+                    fix="install trace-cmd >= 3.4 in /usr/bin")
     ver = _trace_cmd_version(path)
     if ver is None:
         return dict(id="trace-cmd", status="fail",
-                    detail=f"cannot parse {record.TRACE_CMD} --version output",
+                    detail=f"cannot parse {path} --version output",
                     fix="install trace-cmd >= 3.4 (unexpected version output)")
     if ver < MIN_TRACE_CMD:
         return dict(id="trace-cmd", status="fail",
@@ -274,29 +296,24 @@ def _check_lock():
         return dict(id="lock", status="warn",
                     detail=f"cannot verify capture lock {record.LOCK_PATH} as user",
                     fix=f"sudo: {SUDO_HINT}")
-    try:
-        fd = os.open(record.LOCK_PATH,
-                     os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-    except OSError as exc:
-        return dict(id="lock", status="fail",
-                    detail=f"cannot create capture lock {record.LOCK_PATH}: {exc}",
-                    fix="check /run permissions")
     # honesty note (non-goal "read-only diagnostic"): this check
     # may create the lock file when absent — a deliberate, benign
     # write, identical to what record does on every capture.
-    fh = os.fdopen(fd, "w")
-    try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    lock_fh, lock_err = record._acquire_capture_lock(record.LOCK_PATH)
+    if lock_err is not None:
+        return dict(id="lock", status="fail",
+                    detail=f"cannot open capture lock {record.LOCK_PATH}: {lock_err}",
+                    fix="check /run permissions")
+    if lock_fh is None:
         return dict(id="lock", status="fail",
                     detail=f"a capture appears to be in progress (lock: {record.LOCK_PATH})",
                     fix="wait for it, or inspect with recover --help")
+    try:
+        fcntl.flock(lock_fh, fcntl.LOCK_UN)
+    except OSError:
+        pass
     finally:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        fh.close()
+        lock_fh.close()
     return dict(id="lock", status="ok",
                 detail=f"capture lock {record.LOCK_PATH} writable and free", fix="")
 
@@ -387,6 +404,7 @@ def _unavailable(result, cause):
 
 def run():
     """Run all checks. Returns ({verdict, checks}, rc)."""
+    _refresh_for_root()
     results = [fn() for fn in CHECKS]
     
     by_id = {r["id"]: r for r in results}
@@ -429,7 +447,7 @@ def main(args):
     if getattr(args, "json", False):
         import json
 
-        print(json.dumps(report, indent=2))
+        print(json.dumps(report, indent=2, allow_nan=False))
     else:
         print(_fmt(report))
     return rc

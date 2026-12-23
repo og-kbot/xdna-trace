@@ -39,7 +39,7 @@ system and how to fix it. `--json` output suits bug reports:
 .venv/bin/xdna-trace doctor              # unprivileged: partial picture
 sudo .venv/bin/xdna-trace doctor         # full picture (root: sensors + tracepoint fields)
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
-.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json]
+.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json] [--phases]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
 sudo .venv/bin/xdna-trace recover [STATE] [--reset] [--force]
 ```
@@ -157,6 +157,45 @@ Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.2000
 - With a power sidecar present, a derived per-job energy median is
   appended (`Energy/job (derived) ... mJ`); it integrates only the
   jobs long enough to contain >= 2 samples, and prints how many.
+
+#### `--phases`: per-token job-phase decomposition (E4)
+
+Opt-in analysis over the existing trace: decomposes decode-phase
+jobs into per-token cycles and reports each cycle position's share
+of time plus the firmware mailbox bracket share — where the time
+inside a token goes (spec: `docs/E4-SPEC.md`). Requires
+`--correlated` (jobs/token is the E3 prerequisite); without it the
+section is omitted with a note, exit code unchanged.
+
+```bash
+xdna-trace report gate.json --phases --correlated gate.correlated.json
+xdna-trace report gate.json --phases --correlated gate.correlated.json --json
+```
+
+Example (abbreviated; numbers from the operator's qwen3.5-4b
+30-request capture, shown as an illustration of the format):
+
+```
+Phase decomposition: mode ordinal-mod, k=3, jobs/token 3.35, 3523 tokens, 11802 decode jobs, purity 1.00
+  pos 0: 3942 jobs, median 9.284 ms, 8.7% of cycle
+  pos 1: 3930 jobs, median 41.194 ms, 38.3% of cycle
+  pos 2: 3930 jobs, median 57.117 ms, 53.0% of cycle
+  firmware bracket: median 9.259 ms, 12.0% of cycle, pairing temporal-nearest (channel), ambiguous 3930
+  prefill rule: prefill burst exclusion per request span, gates in order: (1) op-purity gate (leading non-modal-op run, purity < 0.90); (2) lane-purity gate (leading non-modal-hwctx run when modal-lane fraction < 0.90 — real-capture shape: prefill on its own hwctx lane); (3) duration-cadence gate (leading jobs below half the window median). Failure modes, disclosed as mode label span-inclusive-ordinal when nothing is excluded: prefill sharing the decode lane and op is not detected; per-job duration scatter defeats gate 3
+  dominance: position-2
+```
+
+- `mode` states how the window was cut: `ordinal-mod` (clean, or
+  prefill burst excluded by the 90% purity gate) or
+  `span-inclusive-ordinal` (a prefill burst was present but not
+  excluded — disclosed, never hidden).
+- Firmware pairing is temporal-nearest on channel (kernels >= 7.3.9
+  dropped mbox id/opcode); an `ambiguous` count > 0 means the
+  bracket share is contested and the `firmware` dominance verdict
+  is withheld (`inconclusive`).
+- `dominance` applies the pre-registered decision rule
+  (spec §Decision rule): `position-N`, `firmware`, `uniform`, or
+  `inconclusive`. E4 measures; it does not optimize.
 
 ### `correlate`: attribute jobs to requests
 
@@ -345,8 +384,11 @@ Non-goals:
   to inference requests. This tool fills that causality gap.
 - In use: a documentation patch for the amdxdna driver,
   prepared with evidence this tool generated, is under review on
-  dri-devel (submitted 2026-12-12). Status: under review, not
-  accepted.
+  dri-devel (submitted 2026-12-12; thread:
+  https://lore.kernel.org/dri-devel/sashiko-outbox-273738@kernel.org/).
+  Status: under review, not accepted. Shepherding per
+  `docs/VISION.md` triage (2026-12-21): light-touch, one ping
+  mid-January if silent, then close.
 
 Join semantics (the contract the code implements):
 
