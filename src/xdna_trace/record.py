@@ -568,96 +568,95 @@ def main(args):
             marker_fh = None
         workload_rc = _run_workload(cmd, args.duration)
 
-        if True:
-            if marker_fh is not None:
-                try:
-                    marker_fh.write(
-                        f"XDNA-TRACE-MARK wall={time.time_ns()} "
-                        f"mono={time.monotonic_ns()}\n"
-                    )
-                    marker_fh.flush()
-                except OSError:
-                    pass
-            _run([TRACE_CMD, "stop"])
-            started = False
-            st = os.stat(dat, follow_symlinks=False)
-            if (st.st_dev, st.st_ino) != (dat_stat.st_dev, dat_stat.st_ino):
-                raise TraceCmdError(
-                    f"{dat} was replaced while the capture ran "
-                    "(possible symlink attack); refusing to write over "
-                    "the replacement — the trace events are still in "
-                    "the buffer but cannot be extracted safely"
-                )
-            _run([TRACE_CMD, "extract", "-o", dat])
-            # NB: trace-cmd 3.4.0's `reset` takes no -e; bare reset
-            # disables tracing+events. True restoration of the prior
-            # enable state is done by restore_state() in the finally.
-            # The .dat is durable from extract onward — a later
-            # report/parse failure cannot destroy evidence.
-            _run([TRACE_CMD, "reset"])
-            proc_out = _run([TRACE_CMD, "report", dat], capture=True)
-            trace, stats = parse.parse_report(proc_out.splitlines())
-            cal = stats.get("clock_marker")
-            if cal:
-                # wall = ft_ts + offset; consumers derive
-                # mono = wall - (realtime - monotonic) = ft_ts exactly,
-                # even when the ftrace clock drifts from monotonic.
-                clock = {
-                    "realtime_ns": cal["ft_mono_ns"] + cal["offset_ns"],
-                    "monotonic_ns": cal["ft_mono_ns"],
-                    "offset_source": "trace_marker",
-                    "drift_ns": cal["drift_ns"],
-                }
-            else:
-                clock["offset_source"] = "clock_sample"
-                if stats.get("markers") == 1:
-                    print(
-                        "warning: only one calibration marker survived — "
-                        "clock offset uses the sampled clock pair",
-                        file=sys.stderr,
-                    )
-            trace["clock"] = clock
-            # F-01: journal timestamps are naive local time; embed the
-            # capture host's UTC offset AND zone identity so correlate
-            # can REFUSE a mismatch instead of silently mis-joining.
-            # correlate compares the offset AT THE RECORDED INSTANT
-            # (realtime_ns re-derived under the running TZ), which is
-            # DST-safe: same zone, different season, offsets agree.
-            # stamped at the capture-start instant so a capture
-            # crossing a DST transition compares like with like
-            local = time.localtime(clock["realtime_ns"] / 1e9)
-            trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
-            trace["clock"]["journal_tz_name"] = list(time.tzname)
+        if marker_fh is not None:
             try:
-                with _safe_open_write(json_path) as fh:
-                    parse.dump(trace, fh)
-            except OSError as exc:
-                raise TraceCmdError(
-                    f"cannot write {json_path} (file appeared or was "
-                    f"replaced while the capture ran): {exc}"
-                ) from None
-            print(
-                f"trace: {json_path} "
-                f"({stats['exported']} events, "
-                f"{stats.get("job_bars", 0)} job bars)"
+                marker_fh.write(
+                    f"XDNA-TRACE-MARK wall={time.time_ns()} "
+                    f"mono={time.monotonic_ns()}\n"
+                )
+                marker_fh.flush()
+            except OSError:
+                pass
+        _run([TRACE_CMD, "stop"])
+        started = False
+        st = os.stat(dat, follow_symlinks=False)
+        if (st.st_dev, st.st_ino) != (dat_stat.st_dev, dat_stat.st_ino):
+            raise TraceCmdError(
+                f"{dat} was replaced while the capture ran "
+                "(possible symlink attack); refusing to write over "
+                "the replacement — the trace events are still in "
+                "the buffer but cannot be extracted safely"
             )
-            if stats["exported"] == 0:
+        _run([TRACE_CMD, "extract", "-o", dat])
+        # NB: trace-cmd 3.4.0's `reset` takes no -e; bare reset
+        # disables tracing+events. True restoration of the prior
+        # enable state is done by restore_state() in the finally.
+        # The .dat is durable from extract onward — a later
+        # report/parse failure cannot destroy evidence.
+        _run([TRACE_CMD, "reset"])
+        proc_out = _run([TRACE_CMD, "report", dat], capture=True)
+        trace, stats = parse.parse_report(proc_out.splitlines())
+        cal = stats.get("clock_marker")
+        if cal:
+            # wall = ft_ts + offset; consumers derive
+            # mono = wall - (realtime - monotonic) = ft_ts exactly,
+            # even when the ftrace clock drifts from monotonic.
+            clock = {
+                "realtime_ns": cal["ft_mono_ns"] + cal["offset_ns"],
+                "monotonic_ns": cal["ft_mono_ns"],
+                "offset_source": "trace_marker",
+                "drift_ns": cal["drift_ns"],
+            }
+        else:
+            clock["offset_source"] = "clock_sample"
+            if stats.get("markers") == 1:
                 print(
-                    "warning: zero amdxdna events in the export — "
-                    "the workload had no NPU activity. If your workload "
-                    "should have used the NPU, check that it actually "
-                    "succeeded: where its output landed depends on how "
-                    "it was invoked (with curl -o FILE, e.g. the HTTP "
-                    "error body is in FILE, not on your terminal)",
+                    "warning: only one calibration marker survived — "
+                    "clock offset uses the sampled clock pair",
                     file=sys.stderr,
                 )
-                exit_code = 4
-            elif workload_rc != 0:
-                # a workload killed by signal N has wait() rc = -N;
-                # shell convention is 128+N, not two's-complement
-                if workload_rc < 0:
-                    workload_rc = 128 - workload_rc
-                exit_code = workload_rc
+        trace["clock"] = clock
+        # F-01: journal timestamps are naive local time; embed the
+        # capture host's UTC offset AND zone identity so correlate
+        # can REFUSE a mismatch instead of silently mis-joining.
+        # correlate compares the offset AT THE RECORDED INSTANT
+        # (realtime_ns re-derived under the running TZ), which is
+        # DST-safe: same zone, different season, offsets agree.
+        # stamped at the capture-start instant so a capture
+        # crossing a DST transition compares like with like
+        local = time.localtime(clock["realtime_ns"] / 1e9)
+        trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
+        trace["clock"]["journal_tz_name"] = list(time.tzname)
+        try:
+            with _safe_open_write(json_path) as fh:
+                parse.dump(trace, fh)
+        except OSError as exc:
+            raise TraceCmdError(
+                f"cannot write {json_path} (file appeared or was "
+                f"replaced while the capture ran): {exc}"
+            ) from None
+        print(
+            f"trace: {json_path} "
+            f"({stats['exported']} events, "
+            f"{stats.get("job_bars", 0)} job bars)"
+        )
+        if stats["exported"] == 0:
+            print(
+                "warning: zero amdxdna events in the export — "
+                "the workload had no NPU activity. If your workload "
+                "should have used the NPU, check that it actually "
+                "succeeded: where its output landed depends on how "
+                "it was invoked (with curl -o FILE, e.g. the HTTP "
+                "error body is in FILE, not on your terminal)",
+                file=sys.stderr,
+            )
+            exit_code = 4
+        elif workload_rc != 0:
+            # a workload killed by signal N has wait() rc = -N;
+            # shell convention is 128+N, not two's-complement
+            if workload_rc < 0:
+                workload_rc = 128 - workload_rc
+            exit_code = workload_rc
     except TraceCmdError as exc:
         print(f"error: {exc}", file=sys.stderr)
         exit_code = 3

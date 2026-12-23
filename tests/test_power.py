@@ -83,39 +83,6 @@ def test_to_trace_us_applies_drift():
     assert power.to_trace_us(3_000_000_000, clock) == 1_000_000.0
 
 
-def _synth_sidecar(tmp_path, trace_path, mw=1980):
-    """Constant-mW sidecar spanning the fixture trace's job bars."""
-    import os
-    import shutil
-
-    dst = tmp_path / "t.json"
-    shutil.copy(trace_path, dst)
-    trace = json.load(open(dst))
-    bars = [e for e in trace["traceEvents"]
-            if e.get("ph") == "X" and e.get("name") == "NPU job"]
-    ts_all = [e["ts"] for e in trace["traceEvents"]
-              if isinstance(e.get("ts"), (int, float))]
-    t0, t1 = min(ts_all), max(ts_all)
-    clock = trace["clock"]
-    drift = clock.get("drift_ns", 0)
-    path = str(dst)[: -len(".json")] + power.POWER_SUFFIX
-    with open(path, "w") as fh:
-        fh.write(json.dumps({"v": power.SIDECAR_VERSION, "clock": clock,
-                             "interval_ms": 5, "kernel": "test"}) + "\n")
-        t = t0 - 1000  # µs
-        while t <= t1 + 1000:
-            mono_ns = int(t * 1000 + drift)
-            fh.write(json.dumps({
-                "v": power.SIDECAR_VERSION, "t_mono_ns": mono_ns,
-                "ts_trace_us": power.to_trace_us(mono_ns, clock),
-                "ioctl_us": 1100, "power_mw": mw, "cols": [0, 0],
-                "npu_clk_mhz": "1267", "h_clk_mhz": "1810",
-            }, separators=(",", ":")) + "\n")
-            t += 5_000  # 5 ms grid (dense enough for 16 ms job windows)
-    return str(dst), path, mw
-
-
-
 def test_report_absent_sidecar_warns_not_fails(tmp_path, capsys):
     args = build_parser().parse_args(["report", f"{FIX}/ma2-pair1.json",
                                       "--json"])

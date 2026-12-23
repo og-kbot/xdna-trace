@@ -253,23 +253,6 @@ def _tz(tmp_trace, tz_offset, zone, instant_s):
 DST_TZ = "EST5EDT,M3.2.0/2,M11.1.0/2"  # US Eastern with DST rules
 
 
-def _under_tz(tz, fn):
-    import os
-    import time
-
-    old = os.environ.get("TZ")
-    os.environ["TZ"] = tz
-    time.tzset()
-    try:
-        fn()
-    finally:
-        if old is None:
-            os.environ.pop("TZ", None)
-        else:
-            os.environ["TZ"] = old
-        time.tzset()
-
-
 def test_tz_passes_across_dst_boundary(tmp_path):
     """F-01 DST-safety: recorded in July under EDT (-4h), correlated in
     a DST-observing TZ in December (now EST) must PASS — offsets are

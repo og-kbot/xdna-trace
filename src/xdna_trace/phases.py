@@ -53,7 +53,7 @@ def _median(sorted_vals):
     return sorted_vals[mid] if n % 2 else (sorted_vals[mid - 1] + sorted_vals[mid]) / 2
 
 
-def decode_window(pairs, span_us=None, prefill_estimate_us=None):
+def decode_window(pairs, span_us=None):
     """Decode-phase window: complete pairs inside the span, with the
     leading prefill burst excluded when it contaminates the cycle.
 
@@ -104,10 +104,6 @@ def decode_window(pairs, span_us=None, prefill_estimate_us=None):
         else:
             break
 
-    if prefill_estimate_us is not None and span_us is not None:
-        cutoff = span_us[0] + prefill_estimate_us
-        kept = [d for d in ordered if d["run"] >= cutoff]
-        return kept, "ordinal-mod", True
     if burst == 0:
         # op gate saw nothing — try the lane-purity gate, then cadence
         lanes = [d.get("hwctx") for d in ordered]
@@ -150,18 +146,6 @@ def _cadence_burst(durs_ms):
         else:
             break
     return n
-
-
-def cycle_positions(pairs, k):
-    """Group window pairs into per-cycle positions (ordinal mod k).
-
-    Returns (positions, purity). Each position: jobs count,
-    dur_ms_median / dur_ms_p95 (nearest-rank, the report convention),
-    share_pct of total run->fence time in the window, hwctx/op mixes.
-    purity is the minimum across positions of the modal-op fraction —
-    the cycle-purity check (spec §Open questions Q2).
-    """
-    return _positions_from_groups([pairs], k)
 
 
 def _positions_from_groups(groups, k):
@@ -277,7 +261,7 @@ PREFILL_RULE = (
 
 
 def decompose(pairs, events, completion_tokens=None, span_us=None,
-              prefill_estimate_us=None, request_spans_us=None):
+              request_spans_us=None):
     """Full phase_decomposition section, or (None, note) when the
     input is degenerate — the section is omitted with a note, never
     invented (the v0.6+ energy precedent).
@@ -306,8 +290,7 @@ def decompose(pairs, events, completion_tokens=None, span_us=None,
         mode = "ordinal-mod" if prefill_excluded else "span-inclusive-ordinal"
         groups = windows
     else:
-        window, mode, prefill_excluded = decode_window(
-            pairs, span_us, prefill_estimate_us)
+        window, mode, prefill_excluded = decode_window(pairs, span_us)
         groups = [window]
     if len(window) < 2:
         return None, "phase decomposition omitted: no complete job pairs " \

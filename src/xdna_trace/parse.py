@@ -9,7 +9,6 @@ these events is closed deliberately here.
 
 Event-name policy:
 - handled names are counted and parsed;
-- known-but-unhandled names are counted in stats["unhandled_known"];
 - unknown names produce a stderr warning per name (never silent) and
   are counted in stats["unknown"].
 
@@ -104,7 +103,6 @@ def parse_report(lines):
     """
     events = []
     debug_points = 0
-    unhandled_known = 0
     unknown = {}
     markers = []
     lost_events = 0
@@ -234,7 +232,6 @@ def parse_report(lines):
         "job_bars": len(bars),
         "exported": len(events) + len(bars),
         "debug_point": debug_points,
-        "unhandled_known": unhandled_known,
         "unknown": unknown,
         "markers": len(markers),
     }

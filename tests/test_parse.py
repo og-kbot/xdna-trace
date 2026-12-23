@@ -42,7 +42,6 @@ def test_golden_debug_point_count():
     # FIXTURE-NOTES: 2,575 amdxdna_debug_point events
     assert stats["debug_point"] == 2575
     assert stats["unknown"] == {}
-    assert stats["unhandled_known"] == 0
 
 
 
