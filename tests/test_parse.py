@@ -198,3 +198,12 @@ def test_demo_fixture_irq_rx_events_carry_channel_not_detail():
             shapes.add("channel" if "channel" in a else
                        "detail" if "detail" in a else "neither")
     assert shapes == {"channel"}
+
+
+def test_dump_rejects_nonfinite_floats():
+    from xdna_trace import parse as parse_mod
+    import io
+    with pytest.raises(ValueError):
+        parse_mod.dump({"ts": float("nan")}, io.StringIO())
+    with pytest.raises(ValueError):
+        parse_mod.dump({"ts": float("inf")}, io.StringIO())

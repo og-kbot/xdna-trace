@@ -78,7 +78,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from . import parse, paths, power, tracepoints
+from . import jsonio, parse, paths, power, tracepoints
 from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
 
@@ -377,37 +377,103 @@ def _open_output_dir(out_dir):
     return dir_fd, created, st
 
 
-def _sudo_owner_ids():
-    """(uid, gid) to chown output artifacts to under sudo, or None."""
+class SudoEnvError(ValueError):
+    """Malformed/partial sudo environment; refuse rather than run as root."""
+
+
+def _ascii_digits(value):
+    return isinstance(value, str) and value.isascii() and value.isdigit()
+
+
+def _sudo_ids_strict():
+    """(uid, gid) for the invoking sudo user, (None, None) on a root console.
+
+    Fail closed: once either SUDO_UID or SUDO_GID is present, BOTH must
+    be present, non-negative ASCII integers in uid_t range, and
+    SUDO_UID must not be 0. Any malformed/partial environment raises
+    SudoEnvError; the caller must refuse the capture before touching
+    tracefs or launching the workload.
+    """
     if os.geteuid() != 0:
-        return None
-    uid_s = os.environ.get("SUDO_UID")
-    gid_s = os.environ.get("SUDO_GID")
-    if not uid_s or not gid_s:
-        return None
-    try:
-        uid, gid = int(uid_s), int(gid_s)
-    except ValueError:
-        return None
-    if uid < 0 or gid < 0:
+        return None, None
+    uid_present = "SUDO_UID" in os.environ
+    gid_present = "SUDO_GID" in os.environ
+    if not uid_present and not gid_present:
+        return None, None
+    if not uid_present or not gid_present:
+        missing = "SUDO_GID" if uid_present else "SUDO_UID"
+        raise SudoEnvError(
+            f"incomplete sudo environment: {missing} is missing; "
+            "refusing to run the workload or chown outputs to an "
+            "ambiguous user"
+        )
+    uid_s = os.environ.get("SUDO_UID", "")
+    gid_s = os.environ.get("SUDO_GID", "")
+    if not (_ascii_digits(uid_s) and _ascii_digits(gid_s)):
+        raise SudoEnvError(
+            "malformed sudo environment: SUDO_UID and SUDO_GID must be "
+            "non-negative integers"
+        )
+    uid, gid = int(uid_s), int(gid_s)
+    if uid == 0:
+        raise SudoEnvError(
+            "malformed sudo environment: SUDO_UID must not be 0"
+        )
+    if uid > 0xFFFFFFFF or gid > 0xFFFFFFFF:
+        raise SudoEnvError(
+            "malformed sudo environment: SUDO_UID/SUDO_GID out of range"
+        )
+    return uid, gid
+
+
+def _sudo_owner_ids():
+    """(uid, gid) to chown output artifacts to under sudo, or None.
+
+    Raises SudoEnvError on a partial/malformed sudo environment rather
+    than silently disabling ownership handling.
+    """
+    uid, gid = _sudo_ids_strict()
+    if uid is None:
         return None
     return uid, gid
 
 
 def _fchown_fd(fd, owner):
-    """Best-effort fchown while fd is open; ownership is convenience."""
+    """Best-effort fchown while fd is open; ownership is convenience.
+
+    Returns True when the fd now has the requested owner (or no owner
+    was requested), False when the chown attempt failed.
+    """
     if owner is None:
-        return
+        return True
     try:
         os.fchown(fd, owner[0], owner[1])
     except OSError:
-        pass
+        return False
+    return True
 
 
 def _create_artifact_fd(dir_fd, name):
     """Create a new artifact relative to dir_fd, refusing symlinks and
-    overwrites (O_NOFOLLOW|O_CREAT|O_EXCL)."""
-    return os.open(name, _ARTIFACT_OPEN_FLAGS, 0o644, dir_fd=dir_fd)
+    overwrites (O_NOFOLLOW|O_CREAT|O_EXCL).
+
+    The mode is pinned explicitly with fchmod on the created fd so
+    artifact permissions are stable regardless of the caller's umask
+    (record never mutates the process umask)."""
+    fd = os.open(name, _ARTIFACT_OPEN_FLAGS, 0o644, dir_fd=dir_fd)
+    try:
+        os.fchmod(fd, 0o644)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+    return fd
 
 
 def _open_artifact(dir_fd, name, chown_target=None):
@@ -507,7 +573,7 @@ def _write_json_artifact(dir_fd, json_name, trace, owner):
     A failure mid-write unlinks the partial file so no half-written JSON
     is ever left behind.
     """
-    data = json.dumps(trace, separators=(",", ":")).encode("utf-8")
+    data = jsonio.dumps_strict(trace, separators=(",", ":")).encode("utf-8")
     fd = _create_artifact_fd(dir_fd, json_name)
     try:
         _fchown_fd(fd, owner)
@@ -580,17 +646,17 @@ def _workload_env(uid):
 def _sudo_target_ids():
     """(uid, gid) to run the workload as, when invoked via sudo.
 
-    Returns (None, None) otherwise (root console, sudo -i). The tracer
-    itself stays root; the user's workload command does not run as
-    root. Supplementary groups are always dropped (extra_groups=[]).
+    Returns (None, None) for a root console (no SUDO_UID/SUDO_GID at
+    all); raises SudoEnvError on any partial/malformed/invalid sudo
+    environment. Never falls back to running the workload as root on a
+    malformed sudo environment. The tracer itself stays root; the
+    user's workload command does not run as root. Supplementary groups
+    are always dropped (extra_groups=[]).
     """
-    uid_s = os.environ.get("SUDO_UID")
-    gid_s = os.environ.get("SUDO_GID")
-    if os.geteuid() == 0 and uid_s and gid_s:
-        uid, gid = int(uid_s), int(gid_s)
-        if uid != 0:
-            return uid, gid
-    return None, None
+    uid, gid = _sudo_ids_strict()
+    if uid is None:
+        return None, None
+    return uid, gid
 
 def _run_workload(cmd, duration):
     """Run the user's workload (privileges dropped) or sleep it out.
@@ -610,17 +676,14 @@ def _run_workload(cmd, duration):
         # never preexec_fn: preexec_fn runs Python after fork(), which
         # is documented unsafe while the power-sampler thread is live
         # (NSS lookups can take locks the other thread holds).
-        # umask: the child inherits ours; the parent switches to 022 for
-        # the spawn window and restores immediately.
-        old_umask = os.umask(0o022)
-        try:
-            proc = subprocess.Popen(
-                cmd, env=env,
-                user=uid, group=gid,
-                extra_groups=[] if uid is not None else None,
-            )
-        finally:
-            os.umask(old_umask)
+        # The workload inherits the invoking environment's umask; record
+        # never mutates the process umask (artifact modes are pinned by
+        # fchmod on the created fd instead).
+        proc = subprocess.Popen(
+            cmd, env=env,
+            user=uid, group=gid,
+            extra_groups=[] if uid is not None else None,
+        )
         _active_child = proc
         try:
             while True:
@@ -749,6 +812,11 @@ def _record_main(args):
             file=sys.stderr,
         )
         return 2
+    try:
+        sudo_ids = _sudo_ids_strict()
+    except SudoEnvError as exc:
+        print(f"error: refusing capture: {exc}", file=sys.stderr)
+        return 2
     if not _require_trace_cmd():
         return 2
 
@@ -824,7 +892,7 @@ def _record_main(args):
                   file=sys.stderr)
             return 2
 
-        chown_owner = _sudo_owner_ids()
+        chown_owner = None if sudo_ids == (None, None) else sudo_ids
         if chown_owner is not None:
             uid, gid = chown_owner
             if out_dir_created:
@@ -890,7 +958,9 @@ def _record_main(args):
             state_fh = _open_artifact(dir_fd, state_name, artifact_owner)
             state_created = True
             with state_fh:
-                json.dump(state, state_fh, indent=1, sort_keys=True)
+                jsonio.dump_strict(
+                    state, state_fh, indent=1, sort_keys=True
+                )
         except OSError as exc:
             print(f"error: cannot write {state_path}: {exc}", file=sys.stderr)
             return 2
@@ -1225,10 +1295,10 @@ def _record_main(args):
             # samples, so the file is only written when sampling began.
             if sampler_started and not _is_abort_requested():
                 try:
-                    with _open_artifact(dir_fd, power_name) as fh:
+                    with _open_artifact(
+                        dir_fd, power_name, artifact_owner
+                    ) as fh:
                         n_ok, n_err = sampler.write_sidecar(fh, clock)
-                        if n_ok:
-                            _fchown_fd(fh.fileno(), artifact_owner)
                     if n_err:
                         print(
                             f"warning: {n_err} power sample(s) failed "
@@ -1237,7 +1307,12 @@ def _record_main(args):
                         )
                     if not n_ok:
                         os.unlink(power_name, dir_fd=dir_fd)
-                except OSError as exc:
+                except Exception as exc:
+                    # Never leave a partial root-owned sidecar behind.
+                    try:
+                        os.unlink(power_name, dir_fd=dir_fd)
+                    except OSError:
+                        pass
                     print(f"warning: cannot write {power_path}: {exc} — "
                           "energy figures will be unavailable",
                           file=sys.stderr)
@@ -1280,6 +1355,48 @@ def _record_main(args):
                     os.unlink(state_name, dir_fd=dir_fd)
                 except OSError:
                     pass
+        if marker_fh is not None:
+            try:
+                marker_fh.close()
+            except OSError:
+                pass
+        if dir_fd is not None and artifact_owner is not None:
+            # Final ownership safety net: no root-owned artifact may
+            # remain in a user-owned output directory. Chown via an
+            # open no-follow fd; if an artifact is still root-owned
+            # after the attempt, unlink it rather than leak it.
+            for name in (state_name, dat_name, json_name, power_name):
+                try:
+                    st = os.stat(
+                        name, dir_fd=dir_fd, follow_symlinks=False
+                    )
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if st.st_uid == artifact_owner[0] and st.st_gid == artifact_owner[1]:
+                    continue
+                try:
+                    afd = os.open(
+                        name,
+                        os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        dir_fd=dir_fd,
+                    )
+                except OSError:
+                    continue
+                try:
+                    if not _fchown_fd(afd, artifact_owner):
+                        try:
+                            ast = os.fstat(afd)
+                            if ast.st_uid == 0:
+                                os.unlink(name, dir_fd=dir_fd)
+                        except OSError:
+                            pass
+                finally:
+                    try:
+                        os.close(afd)
+                    except OSError:
+                        pass
         if dat_fd is not None:
             try:
                 os.close(dat_fd)
@@ -1334,7 +1451,7 @@ def _load_state_file(path):
         data = b"".join(chunks)
     finally:
         os.close(fd)
-    return json.loads(data.decode("utf-8"))
+    return jsonio.loads_strict(data.decode("utf-8"))
 
 
 def _validate_state_schema(state):

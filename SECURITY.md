@@ -18,7 +18,16 @@ test against machines you do not own. Include a reproduction.
 
 - `record` runs your workload command with privileges dropped to the
   sudo-invoking user (supplementary groups reset, environment
-  scrubbed). The tracer itself is root.
+  scrubbed). The tracer itself is root. The drop is fail-closed: when
+  running as root, if either `SUDO_UID` or `SUDO_GID` is present both
+  must be present, non-negative in-range integers and `SUDO_UID` must
+  not be 0; a partial/malformed sudo environment is refused (exit 2)
+  before touching tracefs or launching the workload, never falling back
+  to running the workload or chowning outputs to root. A root-console
+  invocation with neither variable set keeps the existing no-drop
+  behavior. The workload inherits the invoking process's umask; record
+  never overrides the process umask (artifact modes are pinned by
+  fchmod on the created file descriptors instead).
 - Output files (including the power sidecar) are created relative
   to the output directory fd with O_NOFOLLOW|O_CREAT|O_EXCL; record
   refuses to overwrite existing artifacts.
@@ -92,3 +101,15 @@ test against machines you do not own. Include a reproduction.
 - Ring-buffer overruns on long captures are detected from
   trace-cmd's lost-event report lines and warned on stderr; counts
   from an overrun capture are lower bounds.
+- Post-processing inputs (trace/merged/correlated JSON, journal text,
+  SSE sidecars, power sidecars) are bounded before parsing: whole-file
+  caps are 256 MiB for trace JSON (128 MiB for SSE/power sidecars,
+  64 MiB for journal dumps), with per-line caps of 1 MiB for SSE and
+  power-sidecar lines and 64 KiB for journal lines; oversized or
+  non-regular inputs are refused with a clean error. JSON input is
+  parsed strictly (NaN/Infinity/-Infinity literals rejected) and clock
+  metadata fields (`realtime_ns`, `monotonic_ns`, `journal_tz_offset_s`,
+  `drift_ns`) must be finite numbers, not bools or numeric strings.
+  JSON output is emitted with `allow_nan=False`; malformed input
+  returns a clean error rather than a traceback. The recover state
+  file keeps its tighter 1 MiB cap.

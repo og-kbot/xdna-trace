@@ -357,3 +357,129 @@ def test_zero_jobs_with_tps_warns(tmp_path, capsys):
               if r["request_id"] == "req-2")
     assert r2["jobs"] == 0 and "tok_per_s" in r2
     assert "0 NPU jobs" in capsys.readouterr().err
+
+
+# --- Phase 3: hostile input boundaries -----------------------------------
+
+def test_correlate_deeply_nested_json_clean_error(tmp_path, capsys):
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 5000 + "]" * 5000)
+    journal = tmp_path / "j.txt"
+    journal.write_text("")
+    argv = ["correlate", str(deep), "--journal", str(journal),
+            "-o", str(tmp_path / "m.json")]
+    rc = correlate.main(build_parser().parse_args(argv))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "error:" in err
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
+def test_correlate_rejects_nonstandard_json_constants(tmp_path, capsys, literal):
+    bad = tmp_path / "bad.json"
+    bad.write_text(
+        '{"traceEvents":[],"clock":{"realtime_ns":'
+        + literal + ',"monotonic_ns":1}}'
+    )
+    journal = tmp_path / "j.txt"
+    journal.write_text("")
+    argv = ["correlate", str(bad), "--journal", str(journal),
+            "-o", str(tmp_path / "m.json")]
+    rc = correlate.main(build_parser().parse_args(argv))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "non-standard JSON constant" in err
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("field,value", [
+    ("realtime_ns", "123"),
+    ("monotonic_ns", True),
+    ("journal_tz_offset_s", "UTC"),
+    ("drift_ns", False),
+])
+def test_correlate_rejects_bad_clock_types_cleanly(
+        tmp_path, capsys, field, value):
+    import json as _json
+    trace = _json.load(open(f"{FIX}/ma2-pair1.json"))
+    trace["clock"][field] = value
+    bad = tmp_path / "bad-clock.json"
+    bad.write_text(_json.dumps(trace))
+    out = tmp_path / "m.json"
+    rc = run_correlate(str(bad), f"{FIX}/ma2-lemond-journal.txt", out=out)
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "finite number" in err or "must be" in err
+
+
+def test_correlate_rejects_oversized_input(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(correlate, "MAX_JSON_BYTES", 100)
+    out = tmp_path / "m.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt", out=out
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "too large" in err
+    assert "Traceback" not in err
+
+
+def test_correlate_output_allow_nan_false_clean_error(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        correlate, "build_merged",
+        lambda *a, **k: {"bad": float("nan")},
+    )
+    out = tmp_path / "m.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt", out=out
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "cannot write" in err
+    assert "Traceback" not in err
+    assert not out.exists()
+
+
+def test_correlate_malformed_sse_chunk_clean_error(tmp_path, capsys):
+    bad_sse = tmp_path / "bad.jsonl"
+    bad_sse.write_text("data: {not json}\n")
+    out = tmp_path / "m.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt",
+        out=out, sse=[str(bad_sse)],
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "cannot read SSE sidecar" in err
+    assert "Traceback" not in err
+
+
+def test_correlate_deeply_nested_sse_payload_clean_error(tmp_path, capsys):
+    bad_sse = tmp_path / "deep.jsonl"
+    bad_sse.write_text("data: " + "[" * 5000 + "]" * 5000 + "\n")
+    out = tmp_path / "m.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt",
+        out=out, sse=[str(bad_sse)],
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "cannot read SSE sidecar" in err
+    assert "Traceback" not in err
+
+
+def test_correlate_rejects_nan_in_sse_payload(tmp_path, capsys):
+    bad_sse = tmp_path / "nan.jsonl"
+    bad_sse.write_text('data: {"usage":{"completion_tokens":NaN}}\n')
+    out = tmp_path / "m.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt",
+        out=out, sse=[str(bad_sse)],
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "non-standard JSON constant" in err
+    assert "Traceback" not in err

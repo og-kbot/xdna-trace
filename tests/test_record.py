@@ -1385,3 +1385,187 @@ def test_other_signals_same_cleanup_contract(env, monkeypatch, signum, expected)
     assert _enables(env.sysfs)["subsystem"] == "0"
     assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
     assert not (env.outdir / "cap.json").exists()
+
+
+# --- Phase 3 security hardening -------------------------------------------
+
+@pytest.mark.parametrize("bad_env", [
+    {"SUDO_UID": "1000"},                  # partial: GID missing
+    {"SUDO_GID": "1000"},                  # partial: UID missing
+    {"SUDO_UID": "abc", "SUDO_GID": "1000"},  # non-numeric UID
+    {"SUDO_UID": "1000", "SUDO_GID": "xyz"},  # non-numeric GID
+    {"SUDO_UID": "0", "SUDO_GID": "1000"},    # uid 0 never a drop target
+    {"SUDO_UID": "-1", "SUDO_GID": "1000"},
+    {"SUDO_UID": "1000", "SUDO_GID": "-1"},
+    {"SUDO_UID": "", "SUDO_GID": "1000"},
+])
+def test_malformed_sudo_env_refuses_before_touching_anything(
+        env, monkeypatch, capsys, bad_env):
+    for k in ("SUDO_UID", "SUDO_GID"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in bad_env.items():
+        monkeypatch.setenv(k, v)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "sudo" in err.lower()
+    assert "Traceback" not in err
+    assert _invocations(env) == []
+    assert not any(
+        os.path.lexists(env.prefix + suffix)
+        for suffix in (".json", ".dat", ".tracepoint-state.txt",
+                       ".power.jsonl")
+    )
+    assert _enables(env.sysfs)["subsystem"] == "0"
+
+
+def test_malformed_sudo_env_never_launches_workload(env, monkeypatch):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.delenv("SUDO_GID", raising=False)
+    marker = env.tmp / "must-not-exist"
+    rc = _run_record(env, cmd=["sh", "-c", f"touch {marker}"])
+    assert rc == 2
+    assert not marker.exists()
+
+
+def test_sudo_owner_helper_fail_closed(monkeypatch):
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.delenv("SUDO_GID", raising=False)
+    with pytest.raises(record.SudoEnvError):
+        record._sudo_owner_ids()
+    with pytest.raises(record.SudoEnvError):
+        record._sudo_target_ids()
+    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", "0")
+    with pytest.raises(record.SudoEnvError):
+        record._sudo_owner_ids()
+    with pytest.raises(record.SudoEnvError):
+        record._sudo_target_ids()
+    monkeypatch.setenv("SUDO_UID", "1000")
+    assert record._sudo_owner_ids() == (1000, 1000)
+    assert record._sudo_target_ids() == (1000, 1000)
+
+
+def test_workload_inherits_caller_umask_and_artifacts_pinned(env):
+    marker = env.tmp / "child-umask"
+    old = os.umask(0o077)
+    try:
+        rc = _run_record(
+            env, cmd=["sh", "-c", f"umask > {marker}"]
+        )
+        assert rc == 0
+        assert os.umask(0o077) == 0o077  # parent umask unchanged
+        assert marker.read_text().strip() == "0077"
+        # artifact modes are pinned with fchmod, not the process umask
+        assert stat.S_IMODE(os.stat(env.prefix + ".json").st_mode) == 0o644
+    finally:
+        os.umask(old)
+
+
+def test_exit_4_artifacts_chowned_and_cleanup_complete(env, monkeypatch):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+    (env.tmp / "empty.txt").write_text("cpus=16\n")
+    monkeypatch.setenv("TRACE_REPORT", str(env.tmp / "empty.txt"))
+    calls = _fchown_spy(monkeypatch)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 4
+    assert _enables(env.sysfs)["subsystem"] == "0"
+    assert list(env.staging.iterdir()) == []
+    # lock released
+    lockfh = open(env.tmp / "lock", "r+")
+    try:
+        fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        lockfh.close()
+    expected = {
+        os.path.realpath(env.prefix + ".json"),
+        os.path.realpath(env.prefix + ".dat"),
+        os.path.realpath(env.prefix + ".tracepoint-state.txt"),
+    }
+    actual = {
+        os.path.realpath(p) for p, u, g in calls
+        if p and (u, g) == (1000, 1000)
+    }
+    assert expected <= actual
+
+
+def test_exit_143_artifacts_chowned_and_cleanup_complete(env, monkeypatch):
+    base = env.sysfs / "events" / SUBSYSTEM
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+
+    def fake_workload(cmd, duration):
+        (base / "enable").write_text("1\n")
+        for name in KNOWN_EVENTS:
+            (base / name / "enable").write_text("1\n")
+        record._interrupted_sig = 15
+        return 0
+
+    monkeypatch.setattr(record, "_run_workload", fake_workload)
+    calls = _fchown_spy(monkeypatch)
+    rc = _run_record(env, duration=5)
+    assert rc == 143
+    assert not (env.outdir / "cap.json").exists()
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    assert _enables(env.sysfs)["subsystem"] == "0"
+    assert list(env.staging.iterdir()) == []
+    lockfh = open(env.tmp / "lock", "r+")
+    try:
+        fcntl.flock(lockfh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        lockfh.close()
+    expected = {
+        os.path.realpath(env.prefix + ".dat"),
+        os.path.realpath(env.prefix + ".tracepoint-state.txt"),
+    }
+    actual = {
+        os.path.realpath(p) for p, u, g in calls
+        if p and (u, g) == (1000, 1000)
+    }
+    assert expected <= actual
+
+
+def test_power_sidecar_write_failure_unlinks_partial(env, monkeypatch, capsys):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+
+    class FailingSampler:
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def write_sidecar(self, fh, clock):
+            fh.write('{"partial":')
+            fh.flush()
+            raise OSError("disk full")
+
+    monkeypatch.setattr(record.power, "PowerSampler", FailingSampler)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 0
+    assert not os.path.lexists(env.prefix + ".power.jsonl")
+    err = capsys.readouterr().err
+    assert "cannot write" in err and "energy figures" in err
+    assert "Traceback" not in err
+
+
+def test_early_dat_failure_leaves_no_state_artifact(env, monkeypatch):
+    from xdna_trace.cli import build_parser
+    real_create = record._create_artifact_fd
+    dat_name = os.path.basename(env.prefix + ".dat")
+
+    def create_spy(dir_fd, name):
+        if name == dat_name:
+            raise OSError(13, "denied")
+        return real_create(dir_fd, name)
+
+    monkeypatch.setattr(record, "_create_artifact_fd", create_spy)
+    args = build_parser().parse_args(
+        ["record", "-o", env.prefix, "--duration", "0.2"]
+    )
+    assert record.main(args) == 2
+    assert not os.path.lexists(env.prefix + ".tracepoint-state.txt")
+    assert not os.path.lexists(env.prefix + ".dat")

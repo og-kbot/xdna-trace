@@ -70,3 +70,35 @@ def test_join_uses_ns_contract_on_event_ts():
     joined = join_spans([span], [ev(150)])  # 150 ns, way below 100 µs
     assert joined[0]["event_count"] == 0
 
+
+
+# --- Phase 3: malformed clock metadata -----------------------------------
+
+@pytest.mark.parametrize("mutate", [
+    lambda c: c.update({"realtime_ns": "123"}),
+    lambda c: c.update({"monotonic_ns": True}),
+    lambda c: c.update({"realtime_ns": float("nan")}),
+    lambda c: c.update({"monotonic_ns": float("inf")}),
+    lambda c: c.update({"journal_tz_offset_s": "-18000"}),
+    lambda c: c.update({"journal_tz_offset_s": float("-inf")}),
+    lambda c: c.update({"drift_ns": True}),
+    lambda c: c.update({"drift_ns": float("nan")}),
+    lambda c: c.update({"journal_tz_name": "EST"}),
+])
+def test_clock_from_trace_rejects_bad_field_types(mutate):
+    clock = dict(CLOCK)
+    mutate(clock)
+    with pytest.raises(ValueError, match="finite number|must be|refusing"):
+        clock_from_trace({"clock": clock})
+
+
+def test_span_conversion_validates_clock_and_wall():
+    bad = {"realtime_ns": "x", "monotonic_ns": 2}
+    with pytest.raises(ValueError):
+        spans.clock_offset_ns(bad)
+    with pytest.raises(ValueError):
+        spans.wall_to_monotonic_ns(True, CLOCK)
+    with pytest.raises(ValueError):
+        spans.wall_to_monotonic_ns(float("nan"), CLOCK)
+    with pytest.raises(ValueError):
+        spans.wall_to_monotonic_ns(1, {"realtime_ns": True, "monotonic_ns": 0})

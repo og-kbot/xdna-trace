@@ -433,7 +433,7 @@ def main(args):
     if getattr(args, "json", False):
         import json
 
-        print(json.dumps(report, indent=2))
+        print(json.dumps(report, indent=2, allow_nan=False))
     else:
         print(_fmt(report))
     return rc

@@ -16,6 +16,7 @@ If that metadata is absent (traces from xdna-trace < 0.3), the join
 is refused with a clear error — never guessed.
 """
 from dataclasses import dataclass
+import math
 import time
 
 
@@ -47,12 +48,77 @@ def sample_clock():
     }
 
 
+_REQUIRED_CLOCK_FIELDS = ("realtime_ns", "monotonic_ns")
+_OPTIONAL_NUMERIC_CLOCK_FIELDS = ("journal_tz_offset_s", "drift_ns")
+
+
+def is_finite_number(value):
+    """True for a finite int/float; bool is explicitly NOT numeric."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
+def validate_clock_fields(clock, *, require_core=True):
+    """Validate clock metadata field types; return clock unchanged.
+
+    Raises MissingClockMetadata (a ValueError) with a clean message on
+    wrong types, bools, numeric strings, NaN/Inf, or missing required
+    fields. Callers never see a TypeError from clock arithmetic.
+    """
+    if not isinstance(clock, dict):
+        raise MissingClockMetadata(
+            "trace clock metadata is not an object; refusing to guess"
+        )
+    if require_core:
+        for field in _REQUIRED_CLOCK_FIELDS:
+            if field not in clock:
+                raise MissingClockMetadata(
+                    "trace JSON has no clock metadata "
+                    '({"clock": {"realtime_ns": ..., "monotonic_ns": ...}}); '
+                    "it predates xdna-trace 0.3 — re-record the trace to "
+                    "correlate it with request spans; refusing to guess"
+                )
+    for field in _REQUIRED_CLOCK_FIELDS + _OPTIONAL_NUMERIC_CLOCK_FIELDS:
+        if field in clock and not is_finite_number(clock[field]):
+            raise MissingClockMetadata(
+                f"trace clock metadata field {field!r} must be a finite "
+                f"number, got {clock[field]!r}; refusing to guess"
+            )
+    if "offset_source" in clock and not isinstance(
+        clock["offset_source"], str
+    ):
+        raise MissingClockMetadata(
+            "trace clock metadata field 'offset_source' must be a string"
+        )
+    if "journal_tz_name" in clock:
+        tz_name = clock["journal_tz_name"]
+        if not (
+            isinstance(tz_name, list)
+            and all(isinstance(item, str) for item in tz_name)
+        ):
+            raise MissingClockMetadata(
+                "trace clock metadata field 'journal_tz_name' must be a "
+                "list of strings"
+            )
+    return clock
+
+
 def clock_offset_ns(clock):
+    validate_clock_fields(clock)
     return clock["realtime_ns"] - clock["monotonic_ns"]
 
 
 def wall_to_monotonic_ns(wall_ns, clock):
     """CLOCK_REALTIME ns -> CLOCK_MONOTONIC ns via the sampled offset."""
+    if not is_finite_number(wall_ns):
+        raise ValueError(
+            f"wall-clock timestamp must be a finite number, got {wall_ns!r}"
+        )
     return wall_ns - clock_offset_ns(clock)
 
 
@@ -61,7 +127,8 @@ def clock_from_trace(trace):
     """Extract the clock metadata dict from a trace JSON, or refuse.
 
     Raises MissingClockMetadata with an actionable message when the
-    trace was recorded before clock metadata existed.
+    trace was recorded before clock metadata existed or carries
+    malformed/non-finite clock fields.
     """
     clock = trace.get("clock") if isinstance(trace, dict) else None
     if (
@@ -75,7 +142,7 @@ def clock_from_trace(trace):
             "it predates xdna-trace 0.3 — re-record the trace to "
             "correlate it with request spans; refusing to guess"
         )
-    return clock
+    return validate_clock_fields(clock)
 
 
 def span_to_monotonic(span, clock):

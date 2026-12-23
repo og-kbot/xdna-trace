@@ -29,14 +29,17 @@ Percentiles are nearest-rank. Exit 0 on data, 1 on unparseable or
 empty input.
 """
 import glob
-import json
 import math
 import os
 import sys
 
-from . import paths, power as power_mod
+from . import jsonio, paths, power as power_mod
 
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
+
+# Input size cap (documented in SECURITY.md); module-level alias is
+# inspectable/monkeypatchable by callers/tests.
+MAX_JSON_BYTES = jsonio.MAX_JSON_BYTES
 
 
 def _nearest_rank(sorted_vals, pct):
@@ -325,15 +328,19 @@ def main(args):
               "with xdna-trace-*.json)", file=sys.stderr)
         return 1
     try:
-        with open(path) as fh:
-            trace = json.load(fh)
+        trace = jsonio.load_json_path(
+            path, MAX_JSON_BYTES, desc="trace JSON"
+        )
         # v0.6.0: power sidecar is enrichment — absent => warn, never fail
         samples = None
         sc = power_mod.find_sidecar(path)
         if sc:
             try:
                 _, samples = power_mod.load_sidecar(sc)
-            except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
+            except (
+                ValueError, TypeError, KeyError, UnicodeDecodeError,
+                RecursionError, OSError,
+            ) as exc:
                 print(f"warning: ignoring power sidecar {sc}: {exc}",
                       file=sys.stderr)
         else:
@@ -347,9 +354,14 @@ def main(args):
         correlation = None
         if getattr(args, "phases", False) and args.correlated:
             try:
-                with open(args.correlated) as fh:
-                    correlation = json.load(fh).get("correlation")
-            except (OSError, json.JSONDecodeError, AttributeError) as exc:
+                correlation = jsonio.load_json_path(
+                    args.correlated, MAX_JSON_BYTES,
+                    desc="correlated JSON",
+                ).get("correlation")
+            except (
+                OSError, ValueError, RecursionError, AttributeError,
+                TypeError,
+            ) as exc:
                 print(f"error: cannot read {args.correlated}: {exc}",
                       file=sys.stderr)
                 return 1
@@ -384,19 +396,33 @@ def main(args):
             completion_tokens=completion_tokens,
             decode_span_us=decode_span_us,
             request_spans_us=request_spans_us)
-    except (ValueError, json.JSONDecodeError, TypeError, KeyError, UnicodeDecodeError) as exc:
+    except (
+        ValueError, TypeError, KeyError, UnicodeDecodeError,
+        RecursionError, OSError, OverflowError,
+    ) as exc:
         print(f"error: {path}: {exc}", file=sys.stderr)
         return 1
-    if args.json:
-        print(json.dumps(summary, indent=2))
-    else:
-        print(_fmt(summary))
+    try:
+        if args.json:
+            out_text = jsonio.dumps_strict(summary, indent=2)
+        else:
+            out_text = _fmt(summary)
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        print(f"error: {path}: cannot format summary: {exc}",
+              file=sys.stderr)
+        return 1
+    print(out_text)
     if getattr(args, "correlated", None):
         if correlation is None:
             try:
-                with open(args.correlated) as fh:
-                    correlation = json.load(fh).get("correlation")
-            except (OSError, json.JSONDecodeError, AttributeError) as exc:
+                correlation = jsonio.load_json_path(
+                    args.correlated, MAX_JSON_BYTES,
+                    desc="correlated JSON",
+                ).get("correlation")
+            except (
+                OSError, ValueError, RecursionError, AttributeError,
+                TypeError,
+            ) as exc:
                 print(f"error: cannot read {args.correlated}: {exc}",
                       file=sys.stderr)
                 return 1

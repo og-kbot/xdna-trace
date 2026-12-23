@@ -17,11 +17,10 @@ Lanes (pid/tid mapping):
   - firmware IRQ  -> pid 0, tid = -(cpu + 1)
   - kworker       -> its real tid
 """
-import json
 import re
 import sys
 
-from . import tracepoints
+from . import jsonio, tracepoints
 
 # Events known to the parser (single source: tracepoints.py).
 KNOWN_EVENTS = frozenset(tracepoints.KNOWN_EVENTS)
@@ -260,4 +259,5 @@ def parse_report(lines):
 
 
 def dump(trace, fh):
-    json.dump(trace, fh, separators=(",", ":"))
+    """Write trace JSON; NaN/Infinity are refused (allow_nan=False)."""
+    jsonio.dump_strict(trace, fh, separators=(",", ":"))

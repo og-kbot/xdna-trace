@@ -170,3 +170,59 @@ def test_report_text_survives_zero_job_pairs(tmp_path, capsys):
     summary = report_mod.summarize(trace)
     text = report_mod._fmt(summary)
     assert "n/a" in text
+
+
+# --- Phase 3: hostile input boundaries -----------------------------------
+
+def test_report_deeply_nested_json_clean_error(tmp_path, capsys):
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 5000 + "]" * 5000)
+    rc = main(_args(str(deep)))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "error:" in err
+
+
+def test_report_rejects_nan_constant(tmp_path, capsys):
+    bad = tmp_path / "nan.json"
+    bad.write_text('{"traceEvents":[{"name":"x","ph":"i","ts":NaN}]}')
+    rc = main(_args(str(bad)))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "non-standard JSON constant" in err
+    assert "Traceback" not in err
+
+
+def test_report_rejects_oversized_input(tmp_path, monkeypatch, capsys):
+    from xdna_trace import report as report_mod
+    monkeypatch.setattr(report_mod, "MAX_JSON_BYTES", 50)
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps({
+        "traceEvents": [{"name": "x", "ph": "i", "ts": 1.0, "pid": 1,
+                         "tid": 1, "args": {"comm": "c"}}]
+    }))
+    rc = main(_args(str(trace)))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "too large" in err
+    assert "Traceback" not in err
+
+
+def test_report_json_output_rejects_nonfinite_summary(
+        tmp_path, monkeypatch, capsys):
+    from xdna_trace import report as report_mod
+    trace = tmp_path / "trace.json"
+    trace.write_text(json.dumps({
+        "traceEvents": [{"name": "x", "ph": "i", "ts": 1.0, "pid": 1,
+                         "tid": 1, "args": {"comm": "c"}}]
+    }))
+    monkeypatch.setattr(
+        report_mod, "summarize", lambda *a, **k: {"bad": float("nan")}
+    )
+    rc = main(_args(str(trace), json_flag=True))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "cannot format summary" in err
+    assert "NaN" not in capsys.readouterr().out
+    assert "Traceback" not in err

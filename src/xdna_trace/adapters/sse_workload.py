@@ -12,7 +12,12 @@ The per-chunk token timeline is the ordered list of chunk contents;
 tok/s is computed against a request span's duration by the caller
 (`tok_per_s`).
 """
-import json
+from .. import jsonio
+
+# Input bounds (documented in SECURITY.md); module-level aliases are
+# inspectable/monkeypatchable by callers and tests.
+MAX_SSE_BYTES = jsonio.MAX_SSE_BYTES
+MAX_SSE_LINE_CHARS = jsonio.MAX_SSE_LINE_CHARS
 
 
 def parse_sse(text):
@@ -22,10 +27,19 @@ def parse_sse(text):
     "from_usage": bool} where chunks is the per-chunk token timeline in
     stream order (only chunks carrying content deltas).
     """
+    if len(text) > MAX_SSE_BYTES:
+        raise ValueError(
+            f"SSE sidecar too large (max {MAX_SSE_BYTES} bytes)"
+        )
     content_deltas = 0
     completion_tokens = None
     had_usage = False
     for line in text.splitlines():
+        if len(line) > MAX_SSE_LINE_CHARS:
+            raise ValueError(
+                f"SSE sidecar: line too long "
+                f"(max {MAX_SSE_LINE_CHARS} chars)"
+            )
         line = line.strip()
         if not line.startswith("data:"):
             continue
@@ -33,8 +47,8 @@ def parse_sse(text):
         if payload == "[DONE]":
             continue
         try:
-            chunk = json.loads(payload)
-        except json.JSONDecodeError as exc:
+            chunk = jsonio.loads_strict(payload)
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"SSE sidecar: bad JSON line: {exc}") from exc
         if not isinstance(chunk, dict):
             raise ValueError(
@@ -71,8 +85,12 @@ def parse_sse(text):
 
 
 def parse_sse_file(path):
-    with open(path) as fh:
-        return parse_sse(fh.read())
+    text = jsonio.read_text_bounded(
+        path, MAX_SSE_BYTES,
+        max_line_chars=MAX_SSE_LINE_CHARS,
+        desc="SSE sidecar",
+    )
+    return parse_sse(text)
 
 
 def tok_per_s(record, span):

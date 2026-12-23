@@ -20,18 +20,24 @@ Output:
   come from job bars strictly contained in the request span
   (start_ns <= ts <= end_ns).
 """
-import json
 import os
 import sys
 import time
 from datetime import datetime
 
+from . import jsonio
 from . import power as power_mod
 from .adapters import lemonade_journal, sse_workload
 from .report import _nearest_rank, _union_duration_us
 from .spans import MissingClockMetadata, clock_from_trace, join_spans
 
 REQUESTS_CAT = "requests"
+
+# Input size caps (documented in SECURITY.md); aliases are inspectable
+# and monkeypatchable by callers/tests.
+MAX_JSON_BYTES = jsonio.MAX_JSON_BYTES
+MAX_JOURNAL_BYTES = jsonio.MAX_JOURNAL_BYTES
+MAX_JOURNAL_LINE_CHARS = jsonio.MAX_JOURNAL_LINE_CHARS
 
 
 def _events_ns(trace):
@@ -91,7 +97,7 @@ def per_request_stats(span, events, samples=None):
 
 def build_merged(trace, joined, sse_records, samples=None):
     """trace + request bars + correlation section -> merged trace dict."""
-    merged = json.loads(json.dumps(trace))  # job bars / debug_points kept
+    merged = jsonio.loads_strict(jsonio.dumps_strict(trace))  # bars/debug points kept
     events = merged["traceEvents"]
     requests = []
     for i, entry in enumerate(joined):
@@ -173,9 +179,10 @@ def fmt_summary(requests):
 
 def main(args):
     try:
-        with open(args.trace) as fh:
-            trace = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
+        trace = jsonio.load_json_path(
+            args.trace, MAX_JSON_BYTES, desc="trace JSON"
+        )
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"error: cannot read trace {args.trace}: {exc}", file=sys.stderr)
         return 1
     if not isinstance(trace, dict) or not isinstance(
@@ -189,7 +196,7 @@ def main(args):
         return 1
     try:
         clock = clock_from_trace(trace)
-    except MissingClockMetadata as exc:
+    except (MissingClockMetadata, ValueError) as exc:
         print(f"error: {args.trace}: {exc}", file=sys.stderr)
         return 1
     # F-01: journal timestamps are naive local time; a process-TZ
@@ -210,11 +217,19 @@ def main(args):
     # would have had AT THE RECORDED INSTANT, not at correlate time.
     # Same zone, different season (recorded EST, correlate run in July)
     # therefore passes; only a genuinely different zone refuses.
-    current_tz = int(
-        datetime.fromtimestamp(
-            clock["realtime_ns"] / 1e9
-        ).astimezone().utcoffset().total_seconds()
-    )
+    try:
+        current_tz = int(
+            datetime.fromtimestamp(
+                clock["realtime_ns"] / 1e9
+            ).astimezone().utcoffset().total_seconds()
+        )
+    except (ValueError, OverflowError, OSError) as exc:
+        print(
+            f"error: {args.trace}: invalid clock realtime_ns for "
+            f"timezone check: {exc}",
+            file=sys.stderr,
+        )
+        return 1
     if recorded_tz != current_tz:
         recorded_zone = clock.get("journal_tz_name")
         zone_hint = (
@@ -235,13 +250,16 @@ def main(args):
         )
         return 1
     try:
-        with open(args.journal) as fh:
-            spans = lemonade_journal.journal_spans_monotonic(trace, fh.read())
-    except OSError as exc:
+        journal_text = jsonio.read_text_bounded(
+            args.journal, MAX_JOURNAL_BYTES,
+            max_line_chars=MAX_JOURNAL_LINE_CHARS,
+            desc="journal",
+        )
+        spans = lemonade_journal.journal_spans_monotonic(
+            trace, journal_text
+        )
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"error: cannot read journal {args.journal}: {exc}", file=sys.stderr)
-        return 1
-    except ValueError as exc:
-        print(f"error: {args.journal}: {exc}", file=sys.stderr)
         return 1
     if not spans:
         # F-05: a mis-sliced journalctl window (or a grep mismatch) must
@@ -260,7 +278,7 @@ def main(args):
     if sc:
         try:
             _, samples = power_mod.load_sidecar(sc)
-        except (ValueError, json.JSONDecodeError) as exc:
+        except (ValueError, RecursionError, OSError, TypeError) as exc:
             print(f"warning: ignoring power sidecar {sc}: {exc}",
                   file=sys.stderr)
     else:
@@ -273,7 +291,10 @@ def main(args):
         for i, path in enumerate(args.sse):
             try:
                 rec = sse_workload.parse_sse_file(path)
-            except (OSError, ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
+            except (
+                OSError, ValueError, TypeError, KeyError,
+                UnicodeDecodeError, RecursionError,
+            ) as exc:
                 print(f"error: cannot read SSE sidecar {path}: {exc}", file=sys.stderr)
                 return 1
             if i >= len(spans):
@@ -294,8 +315,18 @@ def main(args):
     if os.path.abspath(out) == os.path.abspath(args.trace):
         print("error: -o would overwrite the input trace", file=sys.stderr)
         return 1
-    with open(out, "w") as fh:
-        json.dump(merged, fh, separators=(",", ":"))
+    existed = os.path.exists(out)
+    try:
+        with open(out, "w") as fh:
+            jsonio.dump_strict(merged, fh, separators=(",", ":"))
+    except (OSError, ValueError, TypeError) as exc:
+        if not existed:
+            try:
+                os.unlink(out)
+            except OSError:
+                pass
+        print(f"error: cannot write {out}: {exc}", file=sys.stderr)
+        return 1
 
     print(fmt_summary(merged["correlation"]["requests"]))
     print(f"merged: {out} (clock offset {clock['realtime_ns'] - clock['monotonic_ns']} ns)")
