@@ -569,26 +569,33 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     chowned = _fchown_spy(monkeypatch)
     rc = _run_record(env, duration=0.2)
     assert rc == 0
-    # all artifacts are owned by the invoking user — the .dat because
+    # The three base artifacts always survive the run: the .dat because
     # record pre-creates it (TOCTOU hardening), so it exists even though
-    # the stub never writes content. The power sidecar is conditional:
-    # it survives only when the sampler got real samples (accel device
-    # present); on hardware-less runners it is unlinked (n_ok == 0)
-    # and must NOT be chowned (CI-caught host assumption).
-    expected = {
-        os.path.realpath(env.prefix + ".json"),
-        os.path.realpath(env.prefix + ".dat"),
-        os.path.realpath(env.prefix + ".tracepoint-state.txt"),
+    # the stub never writes content.
+    base_expected = {
+        os.path.realpath(env.prefix + suffix)
+        for suffix in (".json", ".dat", ".tracepoint-state.txt")
     }
-    if os.path.lexists(env.prefix + ".power.jsonl"):
-        expected.add(os.path.realpath(env.prefix + ".power.jsonl"))
-    actual = {(os.path.realpath(p), u, g) for p, u, g in chowned if p}
-    assert actual == {(p, TEST_UID, TEST_GID) for p in expected}
+    calls = [(os.path.realpath(p), u, g) for p, u, g in chowned if p]
+    call_paths = {p for p, _, _ in calls}
+    assert base_expected <= call_paths
+    for path in base_expected:
+        assert (path, TEST_UID, TEST_GID) in calls
+    # The power sidecar is conditional: it survives only when the sampler
+    # got real samples (accel device/power sensor present); on
+    # hardware-less runners it is created+fchowned then unlinked when
+    # n_ok == 0. Tolerate that transient sidecar, but if it exists on
+    # disk after the run it must have been chowned to the caller.
+    power_path = env.prefix + ".power.jsonl"
+    power_real = os.path.realpath(power_path)
+    if os.path.lexists(power_path):
+        assert (power_real, TEST_UID, TEST_GID) in calls
+    assert call_paths <= base_expected | {power_real}
+    # No chown may target any other uid/gid (e.g. root or a wrong id).
+    assert all((u, g) == (TEST_UID, TEST_GID) for _, u, g in calls)
     # S2: a directory that already existed before the run is never
     # chowned — `-o /etc/x` must not hand /etc to the invoking user
-    assert os.path.realpath(str(env.outdir)) not in {
-        os.path.realpath(p) for p, _, _ in chowned if p
-    }
+    assert os.path.realpath(str(env.outdir)) not in call_paths
 
 
 def test_output_dir_chowned_only_when_record_created_it(env, monkeypatch):
