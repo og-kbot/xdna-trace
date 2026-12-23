@@ -17,6 +17,13 @@ from xdna_trace import record, spans, tracepoints
 from xdna_trace.spans import clock_from_trace
 from xdna_trace.tracepoints import KNOWN_EVENTS, SUBSYSTEM
 
+# Ownership-sensitive tests run with a fake-root euid, but the files
+# they create are owned by the real test process. Use the runner's
+# actual ids so SUDO_UID/SUDO_GID match on-disk ownership on any
+# non-root runner (local uid 1000, CI uid 1001, ...).
+TEST_UID = os.getuid()
+TEST_GID = os.getgid()
+
 REPORT_TEXT = "\n".join(
     [
         "cpus=16",
@@ -515,8 +522,8 @@ def test_workload_privileges_dropped_under_sudo(env, monkeypatch):
     """With SUDO_UID/SUDO_GID set (invoked via sudo), the workload is
     spawned with C-level credential drop (user/group, supplementary
     groups cleared)."""
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
     spawns = []
     real_popen = record.subprocess.Popen
@@ -532,7 +539,7 @@ def test_workload_privileges_dropped_under_sudo(env, monkeypatch):
     assert rc == 0
     wl = [k for k in spawns if "user" in k]
     assert wl, "workload spawn must carry the credential drop"
-    assert wl[0]["user"] == 1000 and wl[0]["group"] == 1000
+    assert wl[0]["user"] == TEST_UID and wl[0]["group"] == TEST_GID
     assert wl[0]["extra_groups"] == []
     assert wl[0].get("preexec_fn") is None
 
@@ -557,8 +564,8 @@ def _fchown_spy(monkeypatch):
 
 
 def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
     chowned = _fchown_spy(monkeypatch)
     rc = _run_record(env, duration=0.2)
     assert rc == 0
@@ -576,7 +583,7 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     if os.path.lexists(env.prefix + ".power.jsonl"):
         expected.add(os.path.realpath(env.prefix + ".power.jsonl"))
     actual = {(os.path.realpath(p), u, g) for p, u, g in chowned if p}
-    assert actual == {(p, 1000, 1000) for p in expected}
+    assert actual == {(p, TEST_UID, TEST_GID) for p in expected}
     # S2: a directory that already existed before the run is never
     # chowned — `-o /etc/x` must not hand /etc to the invoking user
     assert os.path.realpath(str(env.outdir)) not in {
@@ -585,8 +592,8 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
 
 
 def test_output_dir_chowned_only_when_record_created_it(env, monkeypatch):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
     chowned = _fchown_spy(monkeypatch)
     rc = _run_record(env, prefix=str(env.tmp / "fresh" / "cap"),
@@ -595,6 +602,7 @@ def test_output_dir_chowned_only_when_record_created_it(env, monkeypatch):
     dir_calls = [(p, u, g) for p, u, g in chowned
                  if p and os.path.basename(p) == "fresh"]
     assert len(dir_calls) == 1, f"created dir must be fchowned once; got {chowned}"
+    assert dir_calls[0][1:] == (TEST_UID, TEST_GID)
     assert chowned[0][0] and os.path.basename(chowned[0][0]) == "fresh"
     # and the pre-existing parent directory is untouched
     assert str(env.tmp) not in {p for p, _, _ in chowned if p}
@@ -1081,8 +1089,8 @@ def test_capture_lock_mode_is_0600(env):
 
 def test_preexisting_root_owned_dir_leaves_artifacts_root_owned(
         env, monkeypatch, capsys):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
     real_open_dir = record._open_output_dir
 
     def fake_open_dir(out_dir):
@@ -1104,8 +1112,8 @@ def test_preexisting_root_owned_dir_leaves_artifacts_root_owned(
 
 
 def test_no_path_based_os_chown_remains(env, monkeypatch):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
 
     def fail_chown(*a, **kw):
         raise AssertionError("path-based os.chown must not be called")
@@ -1120,8 +1128,8 @@ def test_no_path_based_os_chown_remains(env, monkeypatch):
 
 
 def test_power_sidecar_written_and_fchowned_while_fd_open(env, monkeypatch):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
 
     class FakeSampler:
         def start(self):
@@ -1143,7 +1151,7 @@ def test_power_sidecar_written_and_fchowned_while_fd_open(env, monkeypatch):
     sidecar_real = os.path.realpath(str(sidecar))
     matching = [(p, u, g) for p, u, g in calls
                 if p and os.path.realpath(p) == sidecar_real]
-    assert matching and matching[0][1:] == (1000, 1000)
+    assert matching and matching[0][1:] == (TEST_UID, TEST_GID)
 
 
 # --- Phase 2 security hardening -------------------------------------------
@@ -1494,8 +1502,8 @@ def test_workload_inherits_caller_umask_and_artifacts_pinned(env):
 
 
 def test_exit_4_artifacts_chowned_and_cleanup_complete(env, monkeypatch):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
     (env.tmp / "empty.txt").write_text("cpus=16\n")
     monkeypatch.setenv("TRACE_REPORT", str(env.tmp / "empty.txt"))
     calls = _fchown_spy(monkeypatch)
@@ -1516,15 +1524,15 @@ def test_exit_4_artifacts_chowned_and_cleanup_complete(env, monkeypatch):
     }
     actual = {
         os.path.realpath(p) for p, u, g in calls
-        if p and (u, g) == (1000, 1000)
+        if p and (u, g) == (TEST_UID, TEST_GID)
     }
     assert expected <= actual
 
 
 def test_exit_143_artifacts_chowned_and_cleanup_complete(env, monkeypatch):
     base = env.sysfs / "events" / SUBSYSTEM
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
 
     def fake_workload(cmd, duration):
         (base / "enable").write_text("1\n")
@@ -1552,14 +1560,14 @@ def test_exit_143_artifacts_chowned_and_cleanup_complete(env, monkeypatch):
     }
     actual = {
         os.path.realpath(p) for p, u, g in calls
-        if p and (u, g) == (1000, 1000)
+        if p and (u, g) == (TEST_UID, TEST_GID)
     }
     assert expected <= actual
 
 
 def test_power_sidecar_write_failure_unlinks_partial(env, monkeypatch, capsys):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
 
     class FailingSampler:
         def start(self):
@@ -1895,13 +1903,13 @@ def test_first_signal_during_reset_skips_report_and_keeps_partial(
 
 def test_fchown_failure_leaves_valid_evidence_and_warns(
         env, monkeypatch, capsys):
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setenv("SUDO_GID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(TEST_UID))
+    monkeypatch.setenv("SUDO_GID", str(TEST_GID))
     real_fchown = record.os.fchown
     failed = {"n": 0}
 
     def failing_fchown(fd, uid, gid):
-        if uid == 1000:
+        if uid == TEST_UID:
             failed["n"] += 1
             raise PermissionError(1, "Operation not permitted")
         return real_fchown(fd, uid, gid)
