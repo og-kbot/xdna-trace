@@ -31,8 +31,9 @@ REPORT_TEXT = "\n".join(
 TRACE_CMD_STUB = """\
 #!/bin/sh
 echo "$@" >> "$TRACE_LOG"
-if [ "$1" = "report" ]; then cat "${TRACE_REPORT:-/dev/null}"; fi
 if [ -n "$TRACE_FAIL_CMD" ] && [ "$1" = "$TRACE_FAIL_CMD" ]; then exit 9; fi
+if [ "$1" = "extract" ]; then printf 'DAT-PARTIAL\n' > "$3"; fi
+if [ "$1" = "report" ]; then cat "${TRACE_REPORT:-/dev/null}"; fi
 exit 0
 """
 
@@ -62,17 +63,34 @@ def env(tmp_path, monkeypatch):
     log = tmp_path / "invocations.log"
     report = tmp_path / "report.txt"
     report.write_text(REPORT_TEXT)
+    staging = tmp_path / "staging"
+    staging.mkdir()
 
     (sysfs / "trace_marker").write_text("")
     monkeypatch.setattr(record, "SYSFS_ROOT", str(sysfs))
     monkeypatch.setattr(record, "LOCK_PATH", str(tmp_path / "lock"))
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
-    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr(record, "STAGING_ROOT", str(staging))
+    # Inject the test-owned stub via the fixed candidate list and allow
+    # only this exact path past the root-ownership validation (the test
+    # runner cannot create root-owned files). Dedicated trust tests use
+    # the real validator.
+    real_validate = record._validate_trace_cmd
+
+    def validate(path):
+        if path == str(stub):
+            return None
+        return real_validate(path)
+
+    monkeypatch.setattr(record, "_validate_trace_cmd", validate)
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", (str(stub),))
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
     monkeypatch.setenv("TRACE_LOG", str(log))
     monkeypatch.setenv("TRACE_REPORT", str(report))
 
     return type("Env", (), {
         "sysfs": sysfs, "outdir": outdir, "log": log, "tmp": tmp_path,
+        "staging": staging, "stub": stub,
         "prefix": str(outdir / "cap"), "marker": sysfs / "trace_marker",
     })()
 
@@ -103,22 +121,28 @@ def _run_record(env, monkeypatch=None, **kw):
 
 
 def test_invocation_sequence_start_stop_extract(env):
-    """Never bare `record`; start/stop/extract/reset/report order."""
+    """Exact trace-cmd argv sequence; extract/report use private staging."""
     rc = _run_record(env, duration=0.2)
     assert rc == 0
     invs = _invocations(env)
-    flat = [" ".join(i) for i in invs]
-    assert "start -e amdxdna" in flat
-    assert "stop" in flat
-    assert f"extract -o {env.prefix}.dat" in flat
-    assert "reset" in flat
-    assert f"report {env.prefix}.dat" in flat
-    assert "record" not in flat
-    # ordering (reset is bare: trace-cmd 3.4.0 rejects `-e` on reset)
-    order = {cmd: i for i, cmd in enumerate(flat)}
-    assert order["start -e amdxdna"] < order["stop"] < order[f"extract -o {env.prefix}.dat"]
-    assert order[f"extract -o {env.prefix}.dat"] < order["reset"]
-    assert order["reset"] < order[f"report {env.prefix}.dat"]
+    # exact argv sequence (reset is bare: trace-cmd 3.4.0 rejects -e)
+    assert len(invs) == 5, invs
+    assert invs[0] == ["start", "-e", "amdxdna"]
+    assert invs[1] == ["stop"]
+    assert invs[2][:2] == ["extract", "-o"]
+    staging_dat = invs[2][2]
+    assert os.path.dirname(staging_dat) != str(env.outdir)
+    assert os.path.dirname(staging_dat).startswith(str(env.staging))
+    assert os.path.basename(staging_dat) == "trace.dat"
+    assert staging_dat != env.prefix + ".dat"
+    assert invs[3] == ["reset"]
+    assert invs[4] == ["report", staging_dat]
+    assert all(i[0] not in ("record",) for i in invs)
+    # final .dat was installed from staging; .json written from parsed report
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    assert (env.outdir / "cap.json").exists()
+    # staging dir cleaned up in finally
+    assert list(env.staging.iterdir()) == []
 
 
 def test_json_export_written(env):
@@ -193,13 +217,9 @@ def test_preexisting_enabled_state_preserved(env, monkeypatch):
     assert vals["xdna_job"] == "0"
 
 
-def test_restore_on_sigint(env, monkeypatch):
-    """Simulated SIGINT mid-workload: stop runs, state restored, 130.
-
-    v0.3.1 signal design: the handler sets a flag (never raises);
-    the workload wrapper returns and the loop unwinds via the
-    finally-restore path.
-    """
+def test_restore_on_sigint(env, monkeypatch, capsys):
+    """First SIGINT mid-workload: stop+extract called, report/json skipped,
+    state restored, partial .dat present, exit 130."""
     base = env.sysfs / "events" / SUBSYSTEM
 
     def fake_workload(cmd, duration):
@@ -215,13 +235,55 @@ def test_restore_on_sigint(env, monkeypatch):
     rc = _run_record(env, duration=5)
     assert rc == 130
     assert _enables(env.sysfs) == {"subsystem": "0", **{n: "0" for n in KNOWN_EVENTS}}
-    flat = [" ".join(i) for i in _invocations(env)]
-    assert "stop" in flat  # tracing was stopped before restore
-    assert "extract" not in flat  # capture aborted
+    invs = _invocations(env)
+    # exact sequence: start, stop, extract, reset; no report
+    assert len(invs) == 4, invs
+    assert invs[0] == ["start", "-e", "amdxdna"]
+    assert invs[1] == ["stop"]
+    assert invs[2][:2] == ["extract", "-o"]
+    assert invs[2][2] != env.prefix + ".dat"
+    assert invs[3] == ["reset"]
+    assert not any(i[0] == "report" for i in invs)
+    # partial .dat present; no .json success artifact
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    assert not (env.outdir / "cap.json").exists()
+    err = capsys.readouterr().err
+    assert env.prefix + ".dat" in err
+    assert "not a complete export" in err
+    assert list(env.staging.iterdir()) == []
+
+
+def test_second_sigint_aborts_without_extraction(env, monkeypatch):
+    """Second signal while unwinding skips extraction; stop/reset/restore
+    still happen and exit stays 128+first signal."""
+    base = env.sysfs / "events" / SUBSYSTEM
+
+    def fake_workload(cmd, duration):
+        (base / "enable").write_text("1\n")
+        for name in KNOWN_EVENTS:
+            (base / name / "enable").write_text("1\n")
+        handler = __import__("signal").getsignal(__import__("signal").SIGINT)
+        handler(__import__("signal").SIGINT, None)
+        handler(__import__("signal").SIGINT, None)
+        return 0
+
+    monkeypatch.setattr(record, "_run_workload", fake_workload)
+    rc = _run_record(env, duration=5)
+    assert rc == 130
+    assert _enables(env.sysfs) == {"subsystem": "0", **{n: "0" for n in KNOWN_EVENTS}}
+    invs = _invocations(env)
+    assert not any(i[0] == "extract" for i in invs)
+    assert not any(i[0] == "report" for i in invs)
+    assert any(i == ["stop"] for i in invs)
+    assert any(i == ["reset"] for i in invs)
+    assert not (env.outdir / "cap.json").exists()
+    # pre-created empty .dat was removed on aborted cleanup
+    assert not (env.outdir / "cap.dat").exists()
+    assert list(env.staging.iterdir()) == []
 
 
 def test_exit_143_on_sigterm(env, monkeypatch):
-    """SIGTERM exits 128+15=143, not the SIGINT-conflated 130."""
+    """SIGTERM follows the same partial-evidence contract and exits 143."""
     base = env.sysfs / "events" / SUBSYSTEM
 
     def fake_workload(cmd, duration):
@@ -234,11 +296,13 @@ def test_exit_143_on_sigterm(env, monkeypatch):
     monkeypatch.setattr(record, "_run_workload", fake_workload)
     assert _run_record(env, duration=5) == 143
     assert _enables(env.sysfs)["subsystem"] == "0"
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    assert not (env.outdir / "cap.json").exists()
 
 
 def test_signal_handlers_flag_and_forward(env):
-    """v0.3.1: handler sets the flag and forwards to the active
-    child; it must NOT raise out of the handler."""
+    """Handler sets the flag and forwards the first signal; a second
+    signal escalates by killing the active child, never raising out."""
     record._install_signal_handlers()
     import signal as _signal
 
@@ -247,23 +311,34 @@ def test_signal_handlers_flag_and_forward(env):
     class FakeChild:
         def __init__(self):
             self.sent = []
+            self.killed = 0
 
         def send_signal(self, sig):
             self.sent.append(sig)
 
+        def kill(self):
+            self.killed += 1
+
     child = FakeChild()
     record._active_child = child
     record._interrupted_sig = None
+    record._interrupt_count = 0
+    record._abort_requested = False
     try:
         handler(_signal.SIGINT, None)  # must not raise
         assert record._interrupted_sig == _signal.SIGINT
         assert child.sent == [_signal.SIGINT]  # forwarded
-        # a second signal does not overwrite the first
+        assert child.killed == 0
+        # a second signal does not overwrite the first and escalates
         handler(_signal.SIGTERM, None)
         assert record._interrupted_sig == _signal.SIGINT
+        assert record._is_abort_requested()
+        assert child.killed == 1
     finally:
         record._active_child = None
         record._interrupted_sig = None
+        record._interrupt_count = 0
+        record._abort_requested = False
 
 
 def test_exit_3_on_trace_cmd_failure(env, monkeypatch):
@@ -516,23 +591,20 @@ def test_output_dir_chowned_only_when_record_created_it(env, monkeypatch):
     assert str(env.tmp) not in {p for p, _, _ in chowned if p}
 
 
-def test_trace_cmd_error_carries_stderr(env, monkeypatch):
+def test_trace_cmd_error_carries_stderr(env, monkeypatch, capsys):
     """TraceCmdError attaches captured stderr, not just the rc."""
-    stub = env.tmp / "bin" / "trace-cmd"
-    stub.write_text(
-        "#!/bin/sh\necho oops-bad-argument >&2\nexit 9\n")
-    stub.chmod(0o755)
-    monkeypatch.setenv("TRACE_FAIL_CMD", "start")
-    monkeypatch.setenv("TRACE_LOG", str(env.tmp / "log2"))
-    # replace PATH so the stderr-emitting stub wins
     bin2 = env.tmp / "bin2"
     bin2.mkdir()
-    (bin2 / "trace-cmd").write_text(
+    stub2 = bin2 / "trace-cmd"
+    stub2.write_text(
         "#!/bin/sh\n[ \"$1\" = report ] && exit 0\necho oops-bad-argument >&2\nexit 9\n")
-    (bin2 / "trace-cmd").chmod(0o755)
-    monkeypatch.setenv("PATH", str(bin2) + os.pathsep + os.environ["PATH"])
+    stub2.chmod(0o755)
+    # explicit module-attr injection is validated; allow this test stub
+    monkeypatch.setattr(record, "TRACE_CMD", str(stub2))
+    monkeypatch.setattr(record, "_validate_trace_cmd", lambda p: None)
     rc = _run_record(env, duration=0.2)
     assert rc == 3
+    assert "oops-bad-argument" in capsys.readouterr().err
 
 
 # --- recover --------------------------------------------------------------
@@ -714,9 +786,10 @@ def test_calibration_markers_written_to_injectable_trace_marker(env):
 
 
 def test_dat_replaced_during_capture_refused(env, monkeypatch, capsys):
-    """If the pre-created .dat is swapped mid-capture, extract is
+    """If the pre-created .dat entry is swapped mid-capture, extract is
     refused with rc=3 and state restore still runs (TOCTOU hardening)."""
     prefix2 = str(env.outdir / "cap2")
+    dat_name = os.path.basename(prefix2 + ".dat")
     from xdna_trace.cli import build_parser
     args = build_parser().parse_args(["record", "-o", prefix2, "--duration", "0.2"])
     orig_stat = record.os.stat
@@ -724,19 +797,21 @@ def test_dat_replaced_during_capture_refused(env, monkeypatch, capsys):
 
     def stat_spy(path, *a, **kw):
         out = orig_stat(path, *a, **kw)
-        if path == prefix2 + ".dat":
+        if path == dat_name and kw.get("dir_fd") is not None:
             dat_stat_calls["n"] += 1
             if dat_stat_calls["n"] == 1:  # the pre-extract identity check
                 import types
                 return types.SimpleNamespace(
-                    st_dev=out.st_dev, st_ino=out.st_ino + 1)
+                    st_dev=out.st_dev, st_ino=out.st_ino + 1,
+                    st_mode=out.st_mode)
         return out
 
     monkeypatch.setattr(record.os, "stat", stat_spy)
     rc = record.main(args)
     assert rc == 3
     assert "was replaced" in capsys.readouterr().err
-    assert dat_stat_calls["n"] == 1  # pre-extract identity check
+    assert dat_stat_calls["n"] >= 1  # pre-extract identity check ran
+    assert not any(i[0] == "extract" for i in _invocations(env))
 
 
 def test_symlinked_output_dir_refused(env, monkeypatch, capsys):
@@ -759,15 +834,15 @@ def test_json_path_replaced_midcapture_handled(env, monkeypatch, capsys):
     clean rc=3 error, not a traceback (restore still runs)."""
     from xdna_trace.cli import build_parser
 
-    real_open = record._open_artifact
+    real_create = record._create_artifact_fd
     json_name = os.path.basename(env.prefix + ".json")
 
-    def open_spy(dir_fd, name, *a, **kw):
+    def create_spy(dir_fd, name):
         if name == json_name:
             raise FileExistsError(17, "planted")
-        return real_open(dir_fd, name, *a, **kw)
+        return real_create(dir_fd, name)
 
-    monkeypatch.setattr(record, "_open_artifact", open_spy)
+    monkeypatch.setattr(record, "_create_artifact_fd", create_spy)
     args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "0.2"])
     rc = record.main(args)
     assert rc == 3
@@ -842,9 +917,8 @@ def test_duration_negative_refused(env):
 
 def test_recover_reset_without_trace_cmd_clean_error(env, monkeypatch, capsys):
     """F-02: missing trace-cmd -> one-line rc 2, never a traceback."""
-    empty_bin = env.tmp / "no-trace-cmd"
-    empty_bin.mkdir()
-    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", ())
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
     rc = _run_recover(env, ["--reset"])
     assert rc == 2
     err = capsys.readouterr().err
@@ -854,9 +928,8 @@ def test_recover_reset_without_trace_cmd_clean_error(env, monkeypatch, capsys):
 
 def test_record_without_trace_cmd_clean_error(env, monkeypatch, capsys):
     """F-02: record also checks trace-cmd before touching state."""
-    empty_bin = env.tmp / "no-trace-cmd"
-    empty_bin.mkdir(exist_ok=True)
-    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", ())
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
     rc = _run_record(env, duration=5)
     assert rc == 2
     assert _invocations(env) == []
@@ -1062,3 +1135,253 @@ def test_power_sidecar_written_and_fchowned_while_fd_open(env, monkeypatch):
     matching = [(p, u, g) for p, u, g in calls
                 if p and os.path.realpath(p) == sidecar_real]
     assert matching and matching[0][1:] == (1000, 1000)
+
+
+# --- Phase 2 security hardening -------------------------------------------
+
+def test_workload_popen_oserror_clean_restore(env, monkeypatch, capsys):
+    """Popen OSError for a missing workload: clean error (no traceback),
+    stop/reset attempted, state restored, no partial artifacts left."""
+    rc = _run_record(env, cmd=["/no/such/xdna-workload-binary"])
+    assert rc == 3
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "error:" in err
+    invs = _invocations(env)
+    cmds = [i[0] for i in invs]
+    assert cmds[0] == "start"
+    assert "stop" in cmds
+    assert "reset" in cmds
+    assert "extract" not in cmds
+    assert "report" not in cmds
+    assert _enables(env.sysfs) == {"subsystem": "0",
+                                   **{n: "0" for n in KNOWN_EVENTS}}
+    assert not (env.outdir / "cap.json").exists()
+    assert not (env.outdir / "cap.dat").exists()
+    # The state snapshot was cleaned up after a successful restore.
+    assert not (env.outdir / "cap.tracepoint-state.txt").exists()
+
+
+def test_recover_refuses_symlink_state(env, capsys):
+    base = env.sysfs / "events" / SUBSYSTEM
+    for name in KNOWN_EVENTS:
+        (base / name / "enable").write_text("1\n")
+    (base / "enable").write_text("1\n")
+    target = env.outdir / "real-state.txt"
+    target.write_text(json.dumps({
+        "subsystem": "0",
+        "events": {n: "0" for n in KNOWN_EVENTS},
+    }))
+    link = env.outdir / "link-state.txt"
+    os.symlink(str(target), str(link))
+    assert _run_recover(env, [str(link)]) == 2
+    err = capsys.readouterr().err
+    assert "cannot read" in err
+    assert _enables(env.sysfs)["subsystem"] == "1"
+
+
+def test_recover_refuses_fifo_state(env, capsys):
+    fifo = env.outdir / "state.fifo"
+    os.mkfifo(str(fifo))
+    assert _run_recover(env, [str(fifo)]) == 2
+    err = capsys.readouterr().err
+    assert "not a regular file" in err
+
+
+def test_recover_refuses_oversized_state(env, capsys):
+    big = env.outdir / "big-state.txt"
+    big.write_bytes(b"0" * (record.MAX_STATE_BYTES + 1))
+    assert _run_recover(env, [str(big)]) == 2
+    err = capsys.readouterr().err
+    assert "too large" in err
+
+
+@pytest.mark.parametrize("payload", [
+    b"[]",
+    b'{"subsystem": "0", "events": ["xdna_job"]}',
+    b'{"subsystem": "0", "events": {"xdna_job": "2"}}',
+    b'{"subsystem": "2", "events": {"xdna_job": "0"}}',
+])
+def test_recover_refuses_malformed_schema(env, capsys, payload):
+    base = env.sysfs / "events" / SUBSYSTEM
+    for name in KNOWN_EVENTS:
+        (base / name / "enable").write_text("1\n")
+    (base / "enable").write_text("1\n")
+    bad = env.outdir / "bad-state.txt"
+    bad.write_bytes(payload)
+    assert _run_recover(env, [str(bad)]) == 2
+    err = capsys.readouterr().err
+    assert "not a tracepoint-state file" in err or "must be" in err or "invalid" in err
+    assert _enables(env.sysfs)["subsystem"] == "1"
+
+
+def test_recover_handles_recursion_and_unicode_errors(env, capsys, monkeypatch):
+    deep = env.outdir / "deep-state.txt"
+    deep.write_text("[]")
+    with monkeypatch.context() as m:
+        def boom(*a, **kw):
+            raise RecursionError("maximum recursion depth exceeded")
+        m.setattr(record.json, "loads", boom)
+        rc = _run_recover(env, [str(deep)])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "cannot read" in err
+
+    bad_utf8 = env.outdir / "bad-utf8-state.txt"
+    bad_utf8.write_bytes(b"\xff\xfe\x00")
+    rc = _run_recover(env, [str(bad_utf8)])
+    assert rc == 2
+    assert "cannot read" in capsys.readouterr().err
+
+
+def test_recover_reset_bad_lock_bypass_without_misreport(env, monkeypatch, capsys):
+    """--reset bypasses a lock-open failure and must not misreport it as
+    'capture in progress'; non-reset reports the lock error text once."""
+    target = env.tmp / "lock-target"
+    target.write_text("keep\n")
+    link = env.tmp / "lock-symlink"
+    os.symlink(str(target), str(link))
+    monkeypatch.setattr(record, "LOCK_PATH", str(link))
+
+    rc = _run_recover(env, ["--reset"])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "in progress" not in err
+    assert target.read_text() == "keep\n"
+
+    state = env.outdir / "state.txt"
+    state.write_text(json.dumps({
+        "subsystem": "0",
+        "events": {n: "0" for n in KNOWN_EVENTS},
+    }))
+    rc = _run_recover(env, [str(state)])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "cannot open capture lock" in err
+    assert "in progress" not in err
+
+
+def test_trace_cmd_rejects_untrusted_paths(tmp_path, monkeypatch, capsys):
+    import types
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "trace-cmd"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+
+    # PATH is not consulted at all.
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", ())
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
+    assert record._require_trace_cmd() is False
+    assert "trace-cmd" in capsys.readouterr().err
+
+    # A module-attr injection is validated, not trusted.
+    monkeypatch.setattr(record, "TRACE_CMD", str(fake))
+    assert record._require_trace_cmd() is False
+    err = capsys.readouterr().err
+    assert "not owned by root" in err
+
+    # Root-owned but group/world-writable is refused too.
+    with monkeypatch.context() as m:
+        m.setattr(
+            record.os, "stat",
+            lambda p, *a, **k: types.SimpleNamespace(
+                st_mode=stat.S_IFREG | 0o777, st_uid=0),
+        )
+        assert record._require_trace_cmd() is False
+    assert "group/world writable" in capsys.readouterr().err
+
+
+def test_trace_cmd_accepts_root_owned_fixed_path(tmp_path, monkeypatch):
+    import types
+
+    fake = str(tmp_path / "trace-cmd")
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", (fake,))
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
+    with monkeypatch.context() as m:
+        m.setattr(
+            record.os, "stat",
+            lambda p, *a, **k: types.SimpleNamespace(
+                st_mode=stat.S_IFREG | 0o755, st_uid=0),
+        )
+        assert record._require_trace_cmd() is True
+    assert record.TRACE_CMD == fake
+
+
+def test_staging_dir_private_mode_0700(env):
+    import shutil
+    d, f = record._create_staging_dir()
+    try:
+        st = os.lstat(d)
+        assert stat.S_ISDIR(st.st_mode)
+        assert stat.S_IMODE(st.st_mode) == 0o700
+        assert os.path.dirname(f) == d
+        assert os.path.basename(f) == "trace.dat"
+        assert not os.path.realpath(d).startswith(
+            os.path.realpath(str(env.outdir)) + os.sep
+        )
+    finally:
+        shutil.rmtree(d)
+
+
+def test_extract_report_use_root_staging_not_output_dir(env):
+    rc = _run_record(env, duration=0.2)
+    assert rc == 0
+    invs = _invocations(env)
+    extract = next(i for i in invs if i[0] == "extract")
+    report = next(i for i in invs if i[0] == "report")
+    staging_path = extract[2]
+    assert report[1] == staging_path
+    assert staging_path != env.prefix + ".dat"
+    assert not os.path.realpath(staging_path).startswith(
+        os.path.realpath(str(env.outdir)) + os.sep
+    )
+    assert os.path.dirname(staging_path).startswith(str(env.staging))
+    # staging cleaned in finally
+    assert list(env.staging.iterdir()) == []
+    # final artifact still exists at the expected output path
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+
+
+def test_sigint_real_workload_process(env, capsys):
+    """Real SIGINT delivered while the workload child is active unwinds
+    through stop/extract, skips report/json, restores state, exits 130."""
+    import sys
+    rc = _run_record(env, cmd=[
+        sys.executable, "-c",
+        f"import os, signal, time; os.kill({os.getpid()}, signal.SIGINT); "
+        "time.sleep(0.2)",
+    ])
+    assert rc == 130
+    invs = _invocations(env)
+    assert invs[0] == ["start", "-e", "amdxdna"]
+    assert any(i == ["stop"] for i in invs)
+    assert any(i[:2] == ["extract", "-o"] for i in invs)
+    assert not any(i[0] == "report" for i in invs)
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    assert not (env.outdir / "cap.json").exists()
+    assert _enables(env.sysfs) == {"subsystem": "0",
+                                   **{n: "0" for n in KNOWN_EVENTS}}
+    assert "not a complete export" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("signum,expected", [
+    (1, 129),   # SIGHUP
+    (3, 131),   # SIGQUIT
+])
+def test_other_signals_same_cleanup_contract(env, monkeypatch, signum, expected):
+    base = env.sysfs / "events" / SUBSYSTEM
+
+    def fake_workload(cmd, duration):
+        (base / "enable").write_text("1\n")
+        record._interrupted_sig = signum
+        return 0
+
+    monkeypatch.setattr(record, "_run_workload", fake_workload)
+    assert _run_record(env, duration=5) == expected
+    assert _enables(env.sysfs)["subsystem"] == "0"
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    assert not (env.outdir / "cap.json").exists()

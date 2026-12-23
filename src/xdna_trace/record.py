@@ -17,29 +17,49 @@ Privilege model (v0.3.1, per external code review):
 - Output artifacts (.json/.dat/.tracepoint-state.txt) are chowned
   back to the invoking user so no root-owned files litter $HOME.
 
-Signal handling (v0.3.1): the handler does not raise out of
-subprocess internals. It sets a flag and forwards the signal to the
-active child (workload or trace-cmd); the main loop checks the flag
-at well-defined checkpoints and unwinds through the same
-finally-restore path as every other exit.
+Signal handling: the handler does not raise out of subprocess
+internals. It sets a flag and forwards the signal to the active child
+(workload or trace-cmd); the main loop checks the flag at well-defined
+checkpoints and unwinds through the same finally-restore path as every
+other exit. On the FIRST SIGINT/SIGTERM/SIGHUP/SIGQUIT during capture,
+tracing is stopped promptly, the trace buffer is extracted into a
+private root-owned staging directory and installed into the pre-created
+final .dat fd (partial evidence, not a complete export), report/parse/
+JSON export are skipped, tracepoint state is restored, and the process
+exits 128+signum. A SECOND signal while unwinding skips extraction too,
+best-effort stops/resets trace-cmd, restores tracepoint state, kills a
+hung active child, and exits promptly with the original 128+signum.
+
+Trace-cmd trust: trace-cmd is resolved from a fixed list of system
+paths (/usr/bin, /bin, /usr/sbin, /sbin), never the caller's PATH, and
+must be a root-owned regular executable that is not group/world
+writable. Tests may inject a path via the module-level TRACE_CMD attr.
+
+Output safety: final artifacts are created relative to a retained
+output directory fd with O_NOFOLLOW|O_CREAT|O_EXCL. The final .dat fd
+stays open across the capture; trace-cmd extract/report never receive a
+path inside the user-controlled output directory. Extraction happens in
+a fresh root-owned mode-0700 staging directory, the staging file is
+verified regular, and its bytes are copied into the final .dat fd.
 
 Tracepoint enable state (the subsystem `enable` file AND every
 per-event `enable`) is saved to `P.tracepoint-state.txt` BEFORE
 enabling anything and restored in a `finally` — on success, workload
-failure, SIGINT/SIGTERM, and trace-cmd failure. Restoration order
-matters (v0.3.1): per-event files are written FIRST, the subsystem
-aggregate LAST, and a saved "X" (mixed) subsystem value is never
-written (sysfs accepts only 0/1; the per-event writes reproduce the
-mixed state). If restore fails, the state file path is printed loudly
-so the operator can restore manually — or run `xdna-trace recover`.
+failure, signal interrupt, and trace-cmd failure. Restoration order
+matters: per-event files are written FIRST, the subsystem aggregate
+LAST, and a saved "X" (mixed) subsystem value is never written (sysfs
+accepts only 0/1; the per-event writes reproduce the mixed state). If
+restore fails, the state file path is printed loudly so the operator
+can restore manually — or run `xdna-trace recover`.
 
 Exit codes:
     0       success
-    2       usage error, no root, or tracepoint drift
+    2       usage error, no root, drift, or untrusted trace-cmd
     3       trace-cmd failure (incl. state restore failure)
     4       export parsed zero amdxdna events (no NPU activity)
     130     interrupted by SIGINT (128+signum)
     143     interrupted by SIGTERM (128+signum)
+    128+N   interrupted by another handled signal
     N       the workload command's own exit status is propagated
 """
 import fcntl
@@ -54,6 +74,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 
@@ -126,25 +147,70 @@ def _acquire_capture_lock(path=None):
     return fh, None
 
 _TRACE_CMD_NAME = "trace-cmd"
-TRACE_CMD = _TRACE_CMD_NAME  # resolved to absolute per run (S4); reset per run
+# Fixed system locations only — never the caller's PATH. Tests may
+# inject a path via TRACE_CMD or a candidate tuple via TRACE_CMD_PATHS.
+TRACE_CMD_PATHS = (
+    "/usr/bin/trace-cmd",
+    "/bin/trace-cmd",
+    "/usr/sbin/trace-cmd",
+    "/sbin/trace-cmd",
+)
+TRACE_CMD = _TRACE_CMD_NAME  # resolved absolute path; reset after each run
+
+
+def _validate_trace_cmd(path):
+    """Return None if path is a trusted root-owned executable, else error."""
+    if not os.path.isabs(path):
+        return f"{path}: not an absolute path"
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        return f"{path}: {exc.strerror or exc}"
+    if not stat.S_ISREG(st.st_mode):
+        return f"{path}: not a regular file"
+    if st.st_uid != 0:
+        return f"{path}: not owned by root (uid {st.st_uid})"
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return f"{path}: group/world writable"
+    if not (st.st_mode & stat.S_IXUSR):
+        return f"{path}: not executable by owner"
+    return None
+
+
+def _find_trace_cmd():
+    """Resolve trace-cmd to a trusted absolute path.
+
+    Returns (path, None) or (None, error_message). An explicit module
+    attribute injection (TRACE_CMD != default name) is validated like
+    any other candidate and never falls back to PATH.
+    """
+    injected = TRACE_CMD if TRACE_CMD not in (None, "", _TRACE_CMD_NAME) else None
+    candidates = (injected,) if injected else tuple(TRACE_CMD_PATHS)
+    if not candidates:
+        return None, "no trusted trace-cmd candidate paths configured"
+    errors = []
+    for path in candidates:
+        err = _validate_trace_cmd(path)
+        if err is None:
+            return path, None
+        errors.append(err)
+    return None, "no trusted trace-cmd found: " + "; ".join(errors)
 
 
 def _require_trace_cmd():
-    """Fail with a one-line error when trace-cmd is absent (F-02).
+    """Fail with a one-line error when trace-cmd is absent/untrusted.
 
     Checked BEFORE any state is touched: recover in particular must
     never die with a raw traceback mid-run — it is the rescue tool.
     """
     global TRACE_CMD
-    resolved = shutil.which(TRACE_CMD)
+    resolved, err = _find_trace_cmd()
     if resolved is None:
         print(
-            f"error: {TRACE_CMD} not found on PATH — install "
-            "trace-cmd >= 3.4",
+            f"error: {err} — install trace-cmd >= 3.4 in /usr/bin",
             file=sys.stderr,
         )
         return False
-    # S4: root must not re-resolve PATH on every invocation
     TRACE_CMD = resolved
     return True
 
@@ -157,7 +223,15 @@ JSON_SUFFIX = ".json"
 # from the handler itself (an exception mid-subprocess.run orphans
 # the child and can wedge trace-cmd ring-buffer state).
 _interrupted_sig = None
+_interrupt_count = 0
+_abort_requested = False
 _active_child = None
+STAGING_ROOT = "/tmp"
+MAX_STATE_BYTES = 1024 * 1024
+
+
+def _is_abort_requested():
+    return _abort_requested or _interrupt_count >= 2
 
 
 class TraceCmdError(RuntimeError):
@@ -252,15 +326,19 @@ def _run(argv, capture=False):
     """Run a trace-cmd step; never raise from a signal handler.
 
     stderr is captured and attached to TraceCmdError so failures are
-    diagnosable ("exited 1" alone tells the operator nothing).
+    diagnosable ("exited 1" alone tells the operator nothing). OSError
+    from Popen is converted to TraceCmdError so callers unwind cleanly.
     """
     global _active_child
-    proc = subprocess.Popen(
-        argv,
-        stdout=subprocess.PIPE if capture else None,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError as exc:
+        raise TraceCmdError(f"cannot execute {' '.join(argv)}: {exc}") from None
     _active_child = proc
     try:
         out, err = proc.communicate()
@@ -343,7 +421,112 @@ def _open_artifact(dir_fd, name, chown_target=None):
             os.close(fd)
         except OSError:
             pass
+        try:
+            os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            pass
         raise
+
+
+def _create_staging_dir():
+    """Fresh root-owned private staging dir for trace-cmd extract/report.
+
+    Created under the fixed STAGING_ROOT (/tmp, root-owned sticky) with
+    mode 0700 so trace-cmd never receives a path inside the user's output
+    directory. Cleaned up by the caller in a finally block.
+    """
+    path = tempfile.mkdtemp(prefix="xdna-trace-stage-", dir=STAGING_ROOT)
+    try:
+        os.chmod(path, 0o700)
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            raise OSError(f"staging path {path} is not a directory")
+    except BaseException:
+        shutil.rmtree(path, ignore_errors=True)
+        raise
+    staging_dat = os.path.join(path, "trace.dat")
+    return path, staging_dat
+
+
+def _verify_regular_file(path, desc):
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise TraceCmdError(f"{desc} {path}: {exc}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise TraceCmdError(f"{desc} {path} is not a regular file")
+    return st
+
+
+def _verify_final_dat(dir_fd, dat_name, dat_fd):
+    fst = os.fstat(dat_fd)
+    try:
+        est = os.stat(dat_name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise TraceCmdError(
+            f"{dat_name} disappeared during the capture: {exc}"
+        ) from None
+    if (not stat.S_ISREG(est.st_mode)
+            or (est.st_dev, est.st_ino) != (fst.st_dev, fst.st_ino)):
+        raise TraceCmdError(
+            f"{dat_name} was replaced while the capture ran "
+            "(possible symlink attack); refusing to write over "
+            "the replacement — the trace events are still in "
+            "the buffer but cannot be extracted safely"
+        )
+
+
+def _install_staging_dat(staging_dat, dir_fd, dat_fd, dat_name):
+    """Copy the verified staging .dat into the pre-created final fd."""
+    sfd = os.open(staging_dat, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        sst = os.fstat(sfd)
+        if not stat.S_ISREG(sst.st_mode):
+            raise TraceCmdError(
+                f"extracted trace {staging_dat} is not a regular file"
+            )
+        _verify_final_dat(dir_fd, dat_name, dat_fd)
+        os.ftruncate(dat_fd, 0)
+        os.lseek(dat_fd, 0, os.SEEK_SET)
+        while True:
+            chunk = os.read(sfd, 65536)
+            if not chunk:
+                break
+            view = memoryview(chunk)
+            while view:
+                n = os.write(dat_fd, view)
+                view = view[n:]
+        _verify_final_dat(dir_fd, dat_name, dat_fd)
+    finally:
+        os.close(sfd)
+
+
+def _write_json_artifact(dir_fd, json_name, trace, owner):
+    """Serialize first, then write atomically-ish to a new dir_fd artifact.
+
+    A failure mid-write unlinks the partial file so no half-written JSON
+    is ever left behind.
+    """
+    data = json.dumps(trace, separators=(",", ":")).encode("utf-8")
+    fd = _create_artifact_fd(dir_fd, json_name)
+    try:
+        _fchown_fd(fd, owner)
+        view = memoryview(data)
+        while view:
+            n = os.write(fd, view)
+            view = view[n:]
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(json_name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+    else:
+        os.close(fd)
 
 
 def _refuse_existing_outputs(dat, json_path, state_path, power_path):
@@ -440,7 +623,22 @@ def _run_workload(cmd, duration):
             os.umask(old_umask)
         _active_child = proc
         try:
-            return proc.wait()
+            while True:
+                rc = proc.poll()
+                if rc is not None:
+                    return rc
+                if _is_abort_requested():
+                    # Escalation: do not let a signal-ignoring workload
+                    # block root cleanup indefinitely.
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        return proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        return -getattr(signal, "SIGKILL", 9)
+                time.sleep(0.05)
         finally:
             _active_child = None
     end = time.monotonic() + (duration or 0)
@@ -456,15 +654,28 @@ def _install_signal_handlers():
         # Set the flag; forward to the active child so it terminates
         # promptly; the main loop unwinds at the next checkpoint.
         # Never raise here — an exception inside subprocess internals
-        # orphans the child (review v0.3.1 finding).
-        global _interrupted_sig
+        # orphans the child (review v0.3.1 finding). Second signal sets
+        # the abort flag and kills the active child (fast escalation).
+        global _interrupted_sig, _interrupt_count, _abort_requested
         if _interrupted_sig is None:
             _interrupted_sig = signum
+            _interrupt_count = 1
+        else:
+            _interrupt_count += 1
+            if _interrupt_count >= 2:
+                _abort_requested = True
         child = _active_child
         if child is not None:
             try:
-                child.send_signal(signum)
-            except (ProcessLookupError, ValueError):
+                if _is_abort_requested():
+                    kill = getattr(child, "kill", None)
+                    if kill is not None:
+                        kill()
+                    else:
+                        child.send_signal(signum)
+                else:
+                    child.send_signal(signum)
+            except (ProcessLookupError, ValueError, OSError):
                 pass
 
     # SIGHUP: terminal closed mid-capture (ssh drop, laptop lid) — the
@@ -485,12 +696,27 @@ def _suggest_sudo_command(args, cmd):
 
 
 def main(args):
-    global _interrupted_sig, _active_child, TRACE_CMD
+    global TRACE_CMD
+    try:
+        return _record_main(args)
+    except Exception as exc:
+        print(
+            f"error: record failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return 3
+    finally:
+        # Do not carry a resolved/injected trace-cmd path into the next
+        # in-process run; tests inject via TRACE_CMD per run.
+        TRACE_CMD = _TRACE_CMD_NAME
+
+
+def _record_main(args):
+    global _interrupted_sig, _interrupt_count, _abort_requested, _active_child
     _interrupted_sig = None
+    _interrupt_count = 0
+    _abort_requested = False
     _active_child = None
-    # per-run reset: resolve PATH once at the top of THIS run, then
-    # exec the absolute path for every invocation in the run
-    TRACE_CMD = _TRACE_CMD_NAME
 
     cmd = list(args.cmd or [])
     if cmd and cmd[0] == "--":
@@ -553,346 +779,606 @@ def main(args):
         return 2
 
     out_dir = os.path.dirname(os.path.abspath(prefix))
-    if os.path.realpath(out_dir) != os.path.abspath(out_dir):
-        print(
-            f"error: output directory path contains a symlink "
-            f"component ({out_dir} resolves to "
-            f"{os.path.realpath(out_dir)}). A root write into a "
-            f"symlinked directory is a symlink-attack vector, so "
-            f"record requires a real directory. If your path is a "
-            f"trusted convenience symlink (NixOS-style HOME, a "
-            f"linked work dir), pass its resolved path instead",
-            file=sys.stderr,
-        )
-        lock_fh.close()
-        return 2
-    try:
-        dir_fd, out_dir_created, dir_stat = _open_output_dir(out_dir)
-    except OSError as exc:
-        print(f"error: cannot open output directory {out_dir}: {exc}",
-              file=sys.stderr)
-        lock_fh.close()
-        return 2
-
-    chown_owner = _sudo_owner_ids()
-    artifact_owner = None
-    if chown_owner is not None:
-        uid, gid = chown_owner
-        if out_dir_created:
-            try:
-                os.fchown(dir_fd, uid, gid)
-                artifact_owner = chown_owner
-            except OSError as exc:
-                print(
-                    f"warning: cannot chown created output directory "
-                    f"{out_dir} to uid {uid}: {exc}; artifacts will "
-                    "remain root-owned",
-                    file=sys.stderr,
-                )
-        elif dir_stat.st_uid == uid:
-            artifact_owner = chown_owner
-        else:
-            print(
-                f"note: output directory {out_dir} is owned by uid "
-                f"{dir_stat.st_uid}, not invoking user uid {uid}; "
-                "output artifacts will remain root-owned",
-                file=sys.stderr,
-            )
-
-    # drift check (live mode only): fail before touching
-    # state when parser-required events are missing; warn on unknown
-    # (kernel newer than parser — captured, counted, reported).
-    try:
-        _, unknown_events = tracepoints.probe(SYSFS_ROOT)
-    except tracepoints.TracepointDrift as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        os.close(dir_fd)
-        lock_fh.close()
-        return 2
-    if unknown_events:
-        print(
-            "warning: kernel has amdxdna tracepoints this parser does "
-            "not know (captured but not parsed): "
-            + ", ".join(unknown_events),
-            file=sys.stderr,
-        )
-
-    # F-08: disclose global side effects at run time, not just in the
-    # README — a user running perf/bpftrace finds out here, not after.
-    print(
-        "note: this capture enables the amdxdna tracepoint subsystem "
-        "and runs 'trace-cmd reset' — system-wide ftrace state; any "
-        "other active tracer on this machine will be disturbed.",
-        file=sys.stderr,
-    )
-
-    # Save state BEFORE enabling anything.
-    try:
-        state = save_state(SYSFS_ROOT)
-    except OSError as exc:
-        print(
-            f"error: cannot read tracepoint state under {SYSFS_ROOT}: {exc}",
-            file=sys.stderr,
-        )
-        os.close(dir_fd)
-        lock_fh.close()
-        return 2
-    try:
-        with _open_artifact(dir_fd, state_name, artifact_owner) as fh:
-            json.dump(state, fh, indent=1, sort_keys=True)
-    except OSError as exc:
-        print(f"error: cannot write {state_path}: {exc}", file=sys.stderr)
-        os.close(dir_fd)
-        lock_fh.close()
-        return 2
-
-    # Pre-create the .dat so trace-cmd extract cannot be aimed at a
-    # symlink planted during the (possibly minutes-long) workload.
-    # extract re-opens the path, so we also verify the inode identity
-    # immediately before the call (dat_st_dev/dat_st_ino); a swap in
-    # the microseconds between check and open remains theoretically
-    # possible and is documented in SECURITY.md — do not point record
-    # at directories writable by untrusted users.
+    dir_fd = None
+    state = None
+    state_created = False
     dat_created = False
-    try:
-        dat_fd = _create_artifact_fd(dir_fd, dat_name)
-        try:
-            dat_stat = os.fstat(dat_fd)
-            _fchown_fd(dat_fd, artifact_owner)
-        finally:
-            os.close(dat_fd)
-        dat_created = True
-    except OSError as exc:
-        print(f"error: cannot create {dat}: {exc}", file=sys.stderr)
-        os.close(dir_fd)
-        lock_fh.close()
-        return 2
-
-    _install_signal_handlers()
+    dat_fd = None
+    dat_stat = None
+    staging_dir = None
+    staging_dat = None
+    capture_started = False
+    extract_ok = False
+    dat_installed = False
+    json_created = False
+    partial_notice = False
     exit_code = 0
     started = False
+    trace_started = False
+    trace_stopped = False
+    reset_done = False
     workload_rc = None
     marker_fh = None
     clock = None
     sampler = power.PowerSampler()
     sampler_started = False
+    artifact_owner = None
+
     try:
-        # sample the clock pair BEFORE tracing starts so
-        # the realtime<->monotonic offset covers the whole capture.
-        clock = sample_clock()
-        _run([TRACE_CMD, "start", "-e", SUBSYSTEM])
-        started = True
-        # v0.6.0 overlay: sample power/clock alongside the trace; the
-        # sidecar is written in the finally with the FINAL clock dict
-        # (drift calibration happens after extraction).
-        sampler.start()
-        sampler_started = True
-        # Calibrate: the ftrace clock ([local] sched_clock) can drift
-        # from CLOCK_MONOTONIC (observed ~2.1 s on a 46 h boot), so
-        # bracket the capture with trace_marker events whose wall/mono
-        # we know exactly; parse computes the true offset from them.
-        try:
-            marker_fd = os.open(
-                os.path.join(SYSFS_ROOT, "trace_marker"),
-                os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+        if os.path.realpath(out_dir) != os.path.abspath(out_dir):
+            print(
+                f"error: output directory path contains a symlink "
+                f"component ({out_dir} resolves to "
+                f"{os.path.realpath(out_dir)}). A root write into a "
+                f"symlinked directory is a symlink-attack vector, so "
+                f"record requires a real directory. If your path is a "
+                f"trusted convenience symlink (NixOS-style HOME, a "
+                f"linked work dir), pass its resolved path instead",
+                file=sys.stderr,
             )
-        except OSError:
-            marker_fh = None
-        else:
-            try:
-                marker_fh = os.fdopen(marker_fd, "w")
-            except OSError:
-                os.close(marker_fd)
-                marker_fh = None
-        if marker_fh is not None:
-            try:
-                marker_fh.write(
-                    f"XDNA-TRACE-MARK wall={time.time_ns()} "
-                    f"mono={time.monotonic_ns()}\n"
+            return 2
+        try:
+            dir_fd, out_dir_created, dir_stat = _open_output_dir(out_dir)
+        except OSError as exc:
+            print(f"error: cannot open output directory {out_dir}: {exc}",
+                  file=sys.stderr)
+            return 2
+
+        chown_owner = _sudo_owner_ids()
+        if chown_owner is not None:
+            uid, gid = chown_owner
+            if out_dir_created:
+                try:
+                    os.fchown(dir_fd, uid, gid)
+                    artifact_owner = chown_owner
+                except OSError as exc:
+                    print(
+                        f"warning: cannot chown created output directory "
+                        f"{out_dir} to uid {uid}: {exc}; artifacts will "
+                        "remain root-owned",
+                        file=sys.stderr,
+                    )
+            elif dir_stat.st_uid == uid:
+                artifact_owner = chown_owner
+            else:
+                print(
+                    f"note: output directory {out_dir} is owned by uid "
+                    f"{dir_stat.st_uid}, not invoking user uid {uid}; "
+                    "output artifacts will remain root-owned",
+                    file=sys.stderr,
                 )
-                marker_fh.flush()
-            except OSError:
+
+        # drift check (live mode only): fail before touching
+        # state when parser-required events are missing; warn on unknown
+        # (kernel newer than parser — captured, counted, reported).
+        try:
+            _, unknown_events = tracepoints.probe(SYSFS_ROOT)
+        except tracepoints.TracepointDrift as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except OSError as exc:
+            print(f"error: cannot probe tracepoints under {SYSFS_ROOT}: {exc}",
+                  file=sys.stderr)
+            return 2
+        if unknown_events:
+            print(
+                "warning: kernel has amdxdna tracepoints this parser does "
+                "not know (captured but not parsed): "
+                + ", ".join(unknown_events),
+                file=sys.stderr,
+            )
+
+        # F-08: disclose global side effects at run time, not just in the
+        # README — a user running perf/bpftrace finds out here, not after.
+        print(
+            "note: this capture enables the amdxdna tracepoint subsystem "
+            "and runs 'trace-cmd reset' — system-wide ftrace state; any "
+            "other active tracer on this machine will be disturbed.",
+            file=sys.stderr,
+        )
+
+        # Save state BEFORE enabling anything.
+        try:
+            state = save_state(SYSFS_ROOT)
+        except OSError as exc:
+            print(
+                f"error: cannot read tracepoint state under {SYSFS_ROOT}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            state_fh = _open_artifact(dir_fd, state_name, artifact_owner)
+            state_created = True
+            with state_fh:
+                json.dump(state, state_fh, indent=1, sort_keys=True)
+        except OSError as exc:
+            print(f"error: cannot write {state_path}: {exc}", file=sys.stderr)
+            return 2
+
+        # Pre-create the final .dat relative to dir_fd and keep the fd
+        # open across the capture. trace-cmd never writes to this path;
+        # it extracts into a root-private staging dir and we copy bytes
+        # into this fd, then verify the directory entry still points at
+        # the same inode.
+        try:
+            dat_fd = _create_artifact_fd(dir_fd, dat_name)
+            dat_created = True
+            dat_stat = os.fstat(dat_fd)
+            _fchown_fd(dat_fd, artifact_owner)
+        except OSError as exc:
+            print(f"error: cannot create {dat}: {exc}", file=sys.stderr)
+            return 2
+
+        _install_signal_handlers()
+        try:
+            # sample the clock pair BEFORE tracing starts so
+            # the realtime<->monotonic offset covers the whole capture.
+            clock = sample_clock()
+            capture_started = True
+            trace_started = True
+            _run([TRACE_CMD, "start", "-e", SUBSYSTEM])
+            started = True
+            # v0.6.0 overlay: sample power/clock alongside the trace; the
+            # sidecar is written in the finally with the FINAL clock dict
+            # (drift calibration happens after extraction).
+            if _interrupted_sig is None:
+                sampler.start()
+                sampler_started = True
+                # Calibrate: the ftrace clock ([local] sched_clock) can drift
+                # from CLOCK_MONOTONIC, so bracket the capture with
+                # trace_marker events whose wall/mono we know exactly.
+                try:
+                    marker_fd = os.open(
+                        os.path.join(SYSFS_ROOT, "trace_marker"),
+                        os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    )
+                except OSError:
+                    marker_fh = None
+                else:
+                    try:
+                        marker_fh = os.fdopen(marker_fd, "w")
+                    except OSError:
+                        os.close(marker_fd)
+                        marker_fh = None
+                if marker_fh is not None:
+                    try:
+                        marker_fh.write(
+                            f"XDNA-TRACE-MARK wall={time.time_ns()} "
+                            f"mono={time.monotonic_ns()}\n"
+                        )
+                        marker_fh.flush()
+                    except OSError:
+                        try:
+                            marker_fh.close()
+                        except OSError:
+                            pass
+                        marker_fh = None
+            if _interrupted_sig is None:
+                workload_rc = _run_workload(cmd, args.duration)
+            else:
+                workload_rc = -_interrupted_sig
+
+            if marker_fh is not None:
+                try:
+                    marker_fh.write(
+                        f"XDNA-TRACE-MARK wall={time.time_ns()} "
+                        f"mono={time.monotonic_ns()}\n"
+                    )
+                    marker_fh.flush()
+                except OSError:
+                    pass
+
+            if _interrupted_sig is not None:
+                # First signal preserves partial evidence in the final
+                # .dat; escalation (second signal) skips extraction too.
+                if _is_abort_requested():
+                    exit_code = 128 + _interrupted_sig
+                else:
+                    if started:
+                        try:
+                            _run([TRACE_CMD, "stop"])
+                            started = False
+                            trace_stopped = True
+                        except TraceCmdError as exc:
+                            print(f"error: {exc}", file=sys.stderr)
+                    if trace_stopped:
+                        try:
+                            staging_dir, staging_dat = _create_staging_dir()
+                            _run([TRACE_CMD, "extract", "-o", staging_dat])
+                            _verify_regular_file(staging_dat, "extracted trace")
+                            extract_ok = True
+                            try:
+                                _run([TRACE_CMD, "reset"])
+                                reset_done = True
+                            except TraceCmdError as exc:
+                                print(
+                                    "warning: trace-cmd reset failed during "
+                                    f"interrupt cleanup: {exc}",
+                                    file=sys.stderr,
+                                )
+                            _install_staging_dat(
+                                staging_dat, dir_fd, dat_fd, dat_name
+                            )
+                            dat_installed = True
+                            print(
+                                f"warning: interrupted by signal "
+                                f"{_interrupted_sig}: partial trace saved to "
+                                f"{dat} — not a complete export "
+                                "(trace-cmd report/JSON export skipped)",
+                                file=sys.stderr,
+                            )
+                            partial_notice = True
+                        except (TraceCmdError, OSError) as exc:
+                            print(
+                                "error: cannot extract partial trace after "
+                                f"interrupt: {exc}",
+                                file=sys.stderr,
+                            )
+                    exit_code = 128 + _interrupted_sig
+            else:
+                _run([TRACE_CMD, "stop"])
+                started = False
+                trace_stopped = True
+                _verify_final_dat(dir_fd, dat_name, dat_fd)
+                staging_dir, staging_dat = _create_staging_dir()
+                _run([TRACE_CMD, "extract", "-o", staging_dat])
+                _verify_regular_file(staging_dat, "extracted trace")
+                extract_ok = True
+                # NB: trace-cmd 3.4.0's `reset` takes no -e; bare reset
+                # disables tracing+events. True restoration of the prior
+                # enable state is done by restore_state() in the finally.
+                _run([TRACE_CMD, "reset"])
+                reset_done = True
+                if _interrupted_sig is not None:
+                    # signal arrived during extract/reset: keep evidence,
+                    # skip report/parse/JSON.
+                    if not _is_abort_requested():
+                        _install_staging_dat(
+                            staging_dat, dir_fd, dat_fd, dat_name
+                        )
+                        dat_installed = True
+                        print(
+                            f"warning: interrupted by signal "
+                            f"{_interrupted_sig}: partial trace saved to "
+                            f"{dat} — not a complete export "
+                            "(trace-cmd report/JSON export skipped)",
+                            file=sys.stderr,
+                        )
+                        partial_notice = True
+                    exit_code = 128 + _interrupted_sig
+                else:
+                    # Report reads the root-private staging copy, never a
+                    # path in the user-controlled output directory.
+                    proc_out = _run(
+                        [TRACE_CMD, "report", staging_dat], capture=True
+                    )
+                    if not _is_abort_requested():
+                        _install_staging_dat(
+                            staging_dat, dir_fd, dat_fd, dat_name
+                        )
+                        dat_installed = True
+                    if _interrupted_sig is not None:
+                        if not partial_notice and not _is_abort_requested():
+                            print(
+                                f"warning: interrupted by signal "
+                                f"{_interrupted_sig}: partial trace saved to "
+                                f"{dat} — not a complete export "
+                                "(trace-cmd report/JSON export skipped)",
+                                file=sys.stderr,
+                            )
+                            partial_notice = True
+                        exit_code = 128 + _interrupted_sig
+                    elif _is_abort_requested():
+                        exit_code = 3
+                    else:
+                        trace, stats = parse.parse_report(
+                            proc_out.splitlines()
+                        )
+                        cal = stats.get("clock_marker")
+                        if cal:
+                            # wall = ft_ts + offset; consumers derive
+                            # mono = wall - (realtime - monotonic) = ft_ts
+                            # exactly, even when ftrace clock drifts.
+                            clock = {
+                                "realtime_ns": cal["ft_mono_ns"] + cal["offset_ns"],
+                                "monotonic_ns": cal["ft_mono_ns"],
+                                "offset_source": "trace_marker",
+                                "drift_ns": cal["drift_ns"],
+                            }
+                        else:
+                            clock["offset_source"] = "clock_sample"
+                            if stats.get("markers") == 1:
+                                print(
+                                    "warning: only one calibration marker "
+                                    "survived — clock offset uses the sampled "
+                                    "clock pair",
+                                    file=sys.stderr,
+                                )
+                        trace["clock"] = clock
+                        # F-01: journal timestamps are naive local time;
+                        # embed capture host UTC offset AND zone identity.
+                        local = time.localtime(clock["realtime_ns"] / 1e9)
+                        trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
+                        trace["clock"]["journal_tz_name"] = list(time.tzname)
+                        if _interrupted_sig is not None:
+                            exit_code = 128 + _interrupted_sig
+                        else:
+                            try:
+                                _write_json_artifact(
+                                    dir_fd, json_name, trace, artifact_owner
+                                )
+                            except OSError as exc:
+                                raise TraceCmdError(
+                                    f"cannot write {json_path} (file appeared "
+                                    f"or was replaced while the capture ran): "
+                                    f"{exc}"
+                                ) from None
+                            json_created = True
+                            if _interrupted_sig is not None:
+                                try:
+                                    os.unlink(json_name, dir_fd=dir_fd)
+                                except OSError:
+                                    pass
+                                json_created = False
+                                exit_code = 128 + _interrupted_sig
+                            else:
+                                print(
+                                    f"trace: {json_path} "
+                                    f"({stats['exported']} events, "
+                                    f"{stats.get('job_bars', 0)} job bars)"
+                                )
+                                if stats["exported"] == 0:
+                                    print(
+                                        "warning: zero amdxdna events in the "
+                                        "export — the workload had no NPU "
+                                        "activity. If your workload should "
+                                        "have used the NPU, check that it "
+                                        "actually succeeded: where its output "
+                                        "landed depends on how it was invoked "
+                                        "(with curl -o FILE, e.g. the HTTP "
+                                        "error body is in FILE, not on your "
+                                        "terminal)",
+                                        file=sys.stderr,
+                                    )
+                                    exit_code = 4
+                                elif workload_rc != 0:
+                                    # killed by signal N -> wait rc -N;
+                                    # shell convention is 128+N.
+                                    if workload_rc < 0:
+                                        workload_rc = 128 - workload_rc
+                                    exit_code = workload_rc
+        except TraceCmdError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            exit_code = 3
+        except OSError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            exit_code = 3
+        except Exception as exc:
+            print(
+                f"error: unexpected failure: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            exit_code = 3
+        finally:
+            if sampler_started:
+                sampler.stop()
+            if started and not trace_stopped:
+                try:
+                    _run([TRACE_CMD, "stop"])
+                    started = False
+                    trace_stopped = True
+                except (TraceCmdError, OSError):
+                    pass
+            if trace_started and not reset_done:
+                try:
+                    _run([TRACE_CMD, "reset"])
+                    reset_done = True
+                except (TraceCmdError, OSError):
+                    pass
+            failures = restore_state(state, SYSFS_ROOT) if state is not None else []
+            if failures:
+                print(
+                    f"ERROR: tracepoint state restore failed; saved state is in "
+                    f"{state_path} — restore manually or run "
+                    f"'xdna-trace recover {state_path}'",
+                    file=sys.stderr,
+                )
+                for f in failures:
+                    print(f"  {f}", file=sys.stderr)
+                if exit_code == 0:
+                    exit_code = 3
+            elif (state_created and not json_created
+                  and exit_code == 3 and not _interrupted_sig):
+                # Failure after successful restore: the state snapshot is
+                # no longer needed; remove it so no root-owned partial
+                # artifact is left in a user directory.
+                try:
+                    os.unlink(state_name, dir_fd=dir_fd)
+                except OSError:
+                    pass
+            # Preserve extracted evidence even if report/parse failed.
+            if (extract_ok and not dat_installed
+                    and not _is_abort_requested()):
+                try:
+                    _install_staging_dat(
+                        staging_dat, dir_fd, dat_fd, dat_name
+                    )
+                    dat_installed = True
+                except (TraceCmdError, OSError) as exc:
+                    print(
+                        f"error: cannot preserve extracted trace: {exc}",
+                        file=sys.stderr,
+                    )
+                    if exit_code in (0, 4):
+                        exit_code = 3
+            if (_interrupted_sig is not None and not partial_notice
+                    and not json_created and (dat_installed or extract_ok)):
+                print(
+                    f"warning: interrupted by signal {_interrupted_sig}: "
+                    f"partial trace saved to {dat} — not a complete export "
+                    "(trace-cmd report/JSON export skipped)",
+                    file=sys.stderr,
+                )
+                partial_notice = True
+            # v0.6.0: power sidecar — written with the final clock dict;
+            # on early failure (before tracing started) there are no
+            # samples, so the file is only written when sampling began.
+            if sampler_started and not _is_abort_requested():
+                try:
+                    with _open_artifact(dir_fd, power_name) as fh:
+                        n_ok, n_err = sampler.write_sidecar(fh, clock)
+                        if n_ok:
+                            _fchown_fd(fh.fileno(), artifact_owner)
+                    if n_err:
+                        print(
+                            f"warning: {n_err} power sample(s) failed "
+                            "(recorded in the sidecar)",
+                            file=sys.stderr,
+                        )
+                    if not n_ok:
+                        os.unlink(power_name, dir_fd=dir_fd)
+                except OSError as exc:
+                    print(f"warning: cannot write {power_path}: {exc} — "
+                          "energy figures will be unavailable",
+                          file=sys.stderr)
+            if marker_fh is not None:
                 try:
                     marker_fh.close()
                 except OSError:
                     pass
-                marker_fh = None
-        workload_rc = _run_workload(cmd, args.duration)
+            if dat_created and not dat_installed and not json_created:
+                if _interrupted_sig is not None or exit_code == 3:
+                    # Remove our empty pre-created .dat only if entry is
+                    # still our inode and nothing was installed.
+                    try:
+                        fst = os.fstat(dat_fd)
+                        est = os.stat(dat_name, dir_fd=dir_fd,
+                                      follow_symlinks=False)
+                        if ((est.st_dev, est.st_ino)
+                                == (fst.st_dev, fst.st_ino)
+                                and fst.st_size == 0):
+                            os.unlink(dat_name, dir_fd=dir_fd)
+                    except OSError:
+                        pass
 
-        if marker_fh is not None:
-            try:
-                marker_fh.write(
-                    f"XDNA-TRACE-MARK wall={time.time_ns()} "
-                    f"mono={time.monotonic_ns()}\n"
-                )
-                marker_fh.flush()
-            except OSError:
-                pass
-        _run([TRACE_CMD, "stop"])
-        started = False
-        st = os.stat(dat, follow_symlinks=False)
-        if (st.st_dev, st.st_ino) != (dat_stat.st_dev, dat_stat.st_ino):
-            raise TraceCmdError(
-                f"{dat} was replaced while the capture ran "
-                "(possible symlink attack); refusing to write over "
-                "the replacement — the trace events are still in "
-                "the buffer but cannot be extracted safely"
-            )
-        _run([TRACE_CMD, "extract", "-o", dat])
-        # NB: trace-cmd 3.4.0's `reset` takes no -e; bare reset
-        # disables tracing+events. True restoration of the prior
-        # enable state is done by restore_state() in the finally.
-        # The .dat is durable from extract onward — a later
-        # report/parse failure cannot destroy evidence.
-        _run([TRACE_CMD, "reset"])
-        proc_out = _run([TRACE_CMD, "report", dat], capture=True)
-        trace, stats = parse.parse_report(proc_out.splitlines())
-        cal = stats.get("clock_marker")
-        if cal:
-            # wall = ft_ts + offset; consumers derive
-            # mono = wall - (realtime - monotonic) = ft_ts exactly,
-            # even when the ftrace clock drifts from monotonic.
-            clock = {
-                "realtime_ns": cal["ft_mono_ns"] + cal["offset_ns"],
-                "monotonic_ns": cal["ft_mono_ns"],
-                "offset_source": "trace_marker",
-                "drift_ns": cal["drift_ns"],
-            }
-        else:
-            clock["offset_source"] = "clock_sample"
-            if stats.get("markers") == 1:
-                print(
-                    "warning: only one calibration marker survived — "
-                    "clock offset uses the sampled clock pair",
-                    file=sys.stderr,
-                )
-        trace["clock"] = clock
-        # F-01: journal timestamps are naive local time; embed the
-        # capture host's UTC offset AND zone identity so correlate
-        # can REFUSE a mismatch instead of silently mis-joining.
-        # correlate compares the offset AT THE RECORDED INSTANT
-        # (realtime_ns re-derived under the running TZ), which is
-        # DST-safe: same zone, different season, offsets agree.
-        # stamped at the capture-start instant so a capture
-        # crossing a DST transition compares like with like
-        local = time.localtime(clock["realtime_ns"] / 1e9)
-        trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
-        trace["clock"]["journal_tz_name"] = list(time.tzname)
-        try:
-            with _open_artifact(dir_fd, json_name, artifact_owner) as fh:
-                parse.dump(trace, fh)
-        except OSError as exc:
-            raise TraceCmdError(
-                f"cannot write {json_path} (file appeared or was "
-                f"replaced while the capture ran): {exc}"
-            ) from None
-        print(
-            f"trace: {json_path} "
-            f"({stats['exported']} events, "
-            f"{stats.get("job_bars", 0)} job bars)"
-        )
-        if stats["exported"] == 0:
-            print(
-                "warning: zero amdxdna events in the export — "
-                "the workload had no NPU activity. If your workload "
-                "should have used the NPU, check that it actually "
-                "succeeded: where its output landed depends on how "
-                "it was invoked (with curl -o FILE, e.g. the HTTP "
-                "error body is in FILE, not on your terminal)",
-                file=sys.stderr,
-            )
-            exit_code = 4
-        elif workload_rc != 0:
-            # a workload killed by signal N has wait() rc = -N;
-            # shell convention is 128+N, not two's-complement
-            if workload_rc < 0:
-                workload_rc = 128 - workload_rc
-            exit_code = workload_rc
-    except TraceCmdError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        exit_code = 3
+        if _interrupted_sig is not None and exit_code in (0, 3, 4):
+            exit_code = 128 + _interrupted_sig
+        return exit_code
     finally:
-        if sampler_started:
-            sampler.stop()
-        if started:
-            try:
-                _run([TRACE_CMD, "stop"])
-            except TraceCmdError:
-                pass  # extract would surface it; here we only restore
-        failures = restore_state(state, SYSFS_ROOT)
-        if failures:
-            print(
-                f"ERROR: tracepoint state restore failed; saved state is in "
-                f"{state_path} — restore manually or run "
-                f"'xdna-trace recover {state_path}'",
-                file=sys.stderr,
-            )
-            for f in failures:
-                print(f"  {f}", file=sys.stderr)
-            if exit_code == 0:
-                exit_code = 3
-        # v0.6.0: power sidecar — written with the final clock dict;
-        # on early failure (before tracing started) there are no
-        # samples, so the file is only written when sampling began.
-        if sampler_started:
-            try:
-                with _open_artifact(dir_fd, power_name) as fh:
-                    n_ok, n_err = sampler.write_sidecar(fh, clock)
-                    if n_ok:
-                        _fchown_fd(fh.fileno(), artifact_owner)
-                if n_err:
-                    print(
-                        f"warning: {n_err} power sample(s) failed "
-                        "(recorded in the sidecar)",
-                        file=sys.stderr,
-                    )
-                if not n_ok:
-                    os.unlink(power_name, dir_fd=dir_fd)
-            except OSError as exc:
-                print(f"warning: cannot write {power_path}: {exc} — "
-                      "energy figures will be unavailable",
-                      file=sys.stderr)
-        if marker_fh is not None:
-            marker_fh.close()
-        if (dat_created and not started
-                and exit_code in (3, 130)):
-            # a failed capture leaves the pre-created empty .dat behind
-            # only if nothing replaced it; remove our empty file to
-            # avoid confusing recover/refuse logic on re-run
-            try:
+        if staging_dir is not None:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        if dir_fd is not None and not capture_started:
+            # Early-return cleanup: nothing was captured, so remove any
+            # root-owned partial artifacts we created (state and/or dat).
+            if dat_created and dat_fd is not None:
                 try:
-                    os.stat(json_name, dir_fd=dir_fd,
-                            follow_symlinks=False)
-                    json_exists = True
-                except FileNotFoundError:
-                    json_exists = False
-                if not json_exists:
-                    st = os.stat(dat_name, dir_fd=dir_fd,
-                                 follow_symlinks=False)
-                    if ((st.st_dev, st.st_ino)
-                            == (dat_stat.st_dev, dat_stat.st_ino)
-                            and st.st_size == 0):
-                        os.unlink(dat_name, dir_fd=dir_fd)
+                    os.unlink(dat_name, dir_fd=dir_fd)
+                except OSError:
+                    pass
+            if state_created:
+                try:
+                    os.unlink(state_name, dir_fd=dir_fd)
+                except OSError:
+                    pass
+        if dat_fd is not None:
+            try:
+                os.close(dat_fd)
             except OSError:
                 pass
-        os.close(dir_fd)
-        lock_fh.close()
+        if dir_fd is not None:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+        if lock_fh is not None:
+            try:
+                lock_fh.close()
+            except OSError:
+                pass
 
-    if _interrupted_sig is not None and exit_code in (0, 3, 4):
-        exit_code = 128 + _interrupted_sig
-    return exit_code
+
+def _load_state_file(path):
+    """Open and parse a state file as untrusted input.
+
+    O_NOFOLLOW + O_NONBLOCK (so a FIFO does not hang), fstat regular-only
+    check, 1 MiB cap, then bounded read + JSON parse. Raises OSError or
+    ValueError (including JSON/Unicode/Recursion errors) to the caller.
+    """
+    fd = os.open(
+        path,
+        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+    )
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("not a regular file")
+        if st.st_size > MAX_STATE_BYTES:
+            raise ValueError(
+                f"state file too large ({st.st_size} bytes; "
+                f"max {MAX_STATE_BYTES})"
+            )
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(
+                fd, min(65536, MAX_STATE_BYTES + 1 - total)
+            )
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > MAX_STATE_BYTES:
+                raise ValueError(
+                    f"state file too large (max {MAX_STATE_BYTES} bytes)"
+                )
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    return json.loads(data.decode("utf-8"))
+
+
+def _validate_state_schema(state):
+    """Return None if state has the expected shape, else an error string."""
+    if not isinstance(state, dict):
+        return "not a tracepoint-state file"
+    events = state.get("events")
+    if not isinstance(events, dict):
+        return "events must be an object"
+    for name, value in events.items():
+        if not isinstance(name, str):
+            return f"invalid event name {name!r}"
+        if value not in ("0", "1"):
+            return f"invalid event value for {name!r}: {value!r}"
+    subsys = state.get("subsystem")
+    if subsys not in ("0", "1", "X"):
+        return f"invalid subsystem value {subsys!r}"
+    return None
 
 
 def recover(args):
     global TRACE_CMD
+    try:
+        return _recover(args)
+    except Exception as exc:
+        print(
+            f"error: recover failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return 3
+    finally:
+        TRACE_CMD = _TRACE_CMD_NAME
+
+
+def _recover(args):
     """xdna-trace recover — escape hatch for wedged tracepoint state.
 
     Restores tracepoint enable state from a saved state file (the
     .tracepoint-state.txt written by every record run), or with
     --reset disables all amdxdna tracepoints outright when no state
-    file survives (e.g. after SIGKILL).
+    file survives (e.g. after SIGKILL). The state file is untrusted
+    input: opened O_NOFOLLOW/O_NONBLOCK, must be a regular file <= 1 MiB,
+    and its schema is validated before any sysfs write.
     """
-    TRACE_CMD = _TRACE_CMD_NAME
     if os.geteuid() != 0:
         print(
             "error: xdna-trace recover requires root; re-run with sudo",
@@ -903,88 +1389,111 @@ def recover(args):
         return 2
 
     # F-07: a live capture holds the lock; recover must not silently
-    # disable the running capture's tracepoints. SECURITY.md documents
-    # the limitation; here the operator is warned at the moment of
-    # misuse. --force preserves the deliberate wedged-capture escape.
+    # disable the running capture's tracepoints. --force preserves the
+    # deliberate wedged-capture escape; --reset also bypasses a lock-open
+    # failure (rescue tool) but still refuses a live held lock without
+    # --force.
     lock_fh, lock_err = _acquire_capture_lock()
-    if lock_err is not None and not (args.force or args.reset):
-        # B-02: recover is the rescue tool; a lock-open failure (odd
-        # permissions, a symlink at the lock path) must not lock the
-        # operator out of the escape hatch. --force / --reset bypass.
-        print(
-            f"error: cannot open capture lock {LOCK_PATH}: {lock_err}. "
-            "Re-run with --force (or --reset) to proceed anyway.",
-            file=sys.stderr,
-        )
-        return 2
-    if lock_fh is None and not args.force:
-        print(
-            f"error: a capture appears to be in progress (lock: "
-            f"{LOCK_PATH}); recover would disturb its tracepoint "
-            "state. Re-run with --force if that capture is dead.",
-            file=sys.stderr,
-        )
-        return 2
-    # the lock (when held) is released at the end of recover: releasing
-    # before the enable writes finish would let a new record snapshot
-    # half-restored state
-
-    if args.reset:
-        base = os.path.join(SYSFS_ROOT, "events", SUBSYSTEM)
-        failures = []
-        for name, path in _event_dirs():
-            try:
-                _write_enable(path, "0")
-            except OSError as exc:
-                failures.append(f"{path}: {exc}")
-        try:
-            _write_enable(os.path.join(base, "enable"), "0")
-        except OSError as exc:
-            failures.append(f"{os.path.join(base, 'enable')}: {exc}")
-        try:
-            _run([TRACE_CMD, "reset"])
-        except TraceCmdError as exc:
-            failures.append(f"trace-cmd reset: {exc}")
-        if failures:
-            for f in failures:
-                print(f"error: {f}", file=sys.stderr)
-            return 3
-        print("amdxdna tracepoints disabled; tracing reset")
-        return 0
-
-    state_path = args.state
-    if state_path is None:
-        import glob
-
-        candidates = glob.glob("./xdna-trace-*.tracepoint-state.txt")
-        if not candidates:
+    try:
+        if lock_err is not None:
+            if not (args.force or args.reset):
+                # B-02: recover is the rescue tool; a lock-open failure
+                # (odd permissions, symlink at lock path) must not lock
+                # the operator out of the escape hatch.
+                print(
+                    f"error: {lock_err}. "
+                    "Re-run with --force (or --reset) to proceed anyway.",
+                    file=sys.stderr,
+                )
+                return 2
+        elif lock_fh is None and not args.force:
             print(
-                "error: no state file given and none found "
-                "(./xdna-trace-*.tracepoint-state.txt); "
-                "use --reset to disable amdxdna tracepoints outright",
+                f"error: a capture appears to be in progress (lock: "
+                f"{LOCK_PATH}); recover would disturb its tracepoint "
+                "state. Re-run with --force if that capture is dead.",
                 file=sys.stderr,
             )
             return 2
-        # F-06: newest-mtime with name tie-break — the same rule as
-        # report.find_trace, so both commands agree on "newest".
-        state_path = paths.newest(candidates)
-        print(f"using newest state file: {state_path}")
+        # the lock (when held) is released in the finally: releasing
+        # before the enable writes finish would let a new record snapshot
+        # half-restored state
 
-    try:
-        with open(state_path, encoding="utf-8") as fh:
-            state = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"error: cannot read {state_path}: {exc}", file=sys.stderr)
-        return 2
-    if not isinstance(state, dict):
-        print(f"error: {state_path}: not a tracepoint-state file", file=sys.stderr)
-        return 2
+        if args.reset:
+            base = os.path.join(SYSFS_ROOT, "events", SUBSYSTEM)
+            failures = []
+            for name, path in _event_dirs():
+                try:
+                    _write_enable(path, "0")
+                except OSError as exc:
+                    failures.append(f"{path}: {exc}")
+            try:
+                _write_enable(os.path.join(base, "enable"), "0")
+            except OSError as exc:
+                failures.append(f"{os.path.join(base, 'enable')}: {exc}")
+            try:
+                _run([TRACE_CMD, "reset"])
+            except TraceCmdError as exc:
+                failures.append(f"trace-cmd reset: {exc}")
+            if failures:
+                for f in failures:
+                    print(f"error: {f}", file=sys.stderr)
+                return 3
+            print("amdxdna tracepoints disabled; tracing reset")
+            return 0
 
-    failures = restore_state(state, SYSFS_ROOT)
-    if failures:
-        print(f"ERROR: restore from {state_path} failed:", file=sys.stderr)
-        for f in failures:
-            print(f"  {f}", file=sys.stderr)
-        return 3
-    print(f"tracepoint state restored from {state_path}")
-    return 0
+        state_path = args.state
+        if state_path is None:
+            import glob
+
+            candidates = glob.glob("./xdna-trace-*.tracepoint-state.txt")
+            if not candidates:
+                print(
+                    "error: no state file given and none found "
+                    "(./xdna-trace-*.tracepoint-state.txt); "
+                    "use --reset to disable amdxdna tracepoints outright",
+                    file=sys.stderr,
+                )
+                return 2
+            # F-06: newest-mtime with name tie-break — the same rule as
+            # report.find_trace, so both commands agree on "newest".
+            state_path = paths.newest(candidates)
+            if state_path is None:
+                print(
+                    "error: no readable state file found "
+                    "(./xdna-trace-*.tracepoint-state.txt); "
+                    "use --reset to disable amdxdna tracepoints outright",
+                    file=sys.stderr,
+                )
+                return 2
+            print(f"using newest state file: {state_path}")
+
+        try:
+            state = _load_state_file(state_path)
+        except (
+            OSError, ValueError, json.JSONDecodeError,
+            UnicodeDecodeError, RecursionError,
+        ) as exc:
+            print(f"error: cannot read {state_path}: {exc}", file=sys.stderr)
+            return 2
+        schema_err = _validate_state_schema(state)
+        if schema_err is not None:
+            print(
+                f"error: {state_path}: {schema_err}",
+                file=sys.stderr,
+            )
+            return 2
+
+        failures = restore_state(state, SYSFS_ROOT)
+        if failures:
+            print(f"ERROR: restore from {state_path} failed:", file=sys.stderr)
+            for f in failures:
+                print(f"  {f}", file=sys.stderr)
+            return 3
+        print(f"tracepoint state restored from {state_path}")
+        return 0
+    finally:
+        if lock_fh is not None:
+            try:
+                lock_fh.close()
+            except OSError:
+                pass

@@ -28,9 +28,13 @@ test against machines you do not own. Include a reproduction.
   pre-existing directory is left alone, and artifacts are chowned
   only when that directory is already owned by the invoking user
   (otherwise they stay root-owned and record prints a note).
-- `recover` treats its state file as untrusted input: event names
-  are validated against the live tracepoint set and enable files
-  are written O_NOFOLLOW.
+- `recover` treats its state file as untrusted input: it is opened
+  O_RDONLY|O_NOFOLLOW|O_NONBLOCK, fstat-checked to be a regular file
+  (symlinks, FIFOs, devices refused), capped at 1 MiB, JSON-parsed with
+  RecursionError/UnicodeDecodeError handled, and schema-validated
+  (events must map string event names to "0"/"1"; subsystem must be
+  "0", "1", or "X") before restore. Event names are validated against
+  the live tracepoint set and enable files are written O_NOFOLLOW.
 - Three environment variables (XDNA_TRACE_SYSFS_ROOT,
   XDNA_TRACE_LOCK_PATH, XDNA_TRACE_ACCEL_ROOT) are test seams: they
   are IGNORED when running as root and only honored for non-root
@@ -38,32 +42,53 @@ test against machines you do not own. Include a reproduction.
 - Concurrent `record` captures are refused via an exclusive lock
   (/run/xdna-trace.lock, mode 0600, regular file only — a symlink,
   FIFO, or device at that path is rejected); state save/restore
-  mutates global tracefs state and is restored on exit, including on
-  SIGINT/SIGTERM/SIGHUP/SIGQUIT. The lock serializes record against
-  record only: it does not guard against `recover` or external
-  tracers (perf, bpftrace) mutating tracefs concurrently.
+  mutates global tracefs state and is restored on every exit path
+  (success, workload/trace-cmd failure, unexpected OSError caught
+  cleanly with no traceback, and SIGINT/SIGTERM/SIGHUP/SIGQUIT).
+  The lock serializes record against record only: it does not guard
+  against `recover` or external tracers (perf, bpftrace) mutating
+  tracefs concurrently.
+- Signal contract: the FIRST SIGINT/SIGTERM/SIGHUP/SIGQUIT during a
+  capture forwards the signal to the active child, stops tracing,
+  extracts the trace buffer into the private staging directory,
+  installs the partial .dat into the final artifact fd, SKIPS
+  report/parse/JSON export (no .json success artifact), restores
+  tracepoint state, prints a message naming the partial .dat as not a
+  complete export, and exits 128+signum. A SECOND signal while
+  unwinding skips extraction too, kills a hung active child, still
+  best-effort stops/resets trace-cmd and restores state, and exits
+  promptly with the original 128+signum. SIGTERM/SIGHUP/SIGQUIT follow
+  the same contract.
 - doctor's Lemonade check opens a TCP connection to a local port
   (default 13305). It is a reachability probe only; under sudo it
   runs as root, so anything listening on that port sees a
   root-originated connect.
-- Output files are pre-created through the directory fd
-  O_NOFOLLOW|O_CREAT|O_EXCL and the .dat inode identity is
-  re-verified immediately before trace-cmd writes it. Residual risk:
-  trace-cmd still opens the .dat by path, so the microseconds
-  between that check and trace-cmd's open are a theoretical TOCTOU
-  window. The output directory path itself is also opened once
-  before capture; a directory-level swap after the dropped workload
-  starts remains a residual for path-based consumers such as
-  trace-cmd (artifact creation itself stays on the directory fd).
-  Both require the invoking user's own account to be adversarial, or
-  sudoers granted narrowly (NOPASSWD for this binary); under
-  full-sudo delegation they are hardening, not escalation. Output
-  directories writable by untrusted users remain a bad idea; record
-  never chowns a directory it did not create and never hands
-  artifacts to the user inside a root-owned directory.
-- `trace-cmd` is resolved to an absolute path once per run; before
-  that resolution the invoking user's PATH is trusted. sudoers with
-  `secure_path` set (the distribution default) closes this.
+- Output files are pre-created through the retained directory fd with
+  O_NOFOLLOW|O_CREAT|O_EXCL; the final .dat fd stays open across the
+  capture. trace-cmd extract/report never receive a path inside the
+  user-controlled output directory: extract runs into a fresh
+  root-owned private staging directory (mode 0700, created under the
+  fixed /tmp root-owned sticky parent, removed in a finally), the
+  staging file is verified to be a regular file, report reads that
+  staging path, and the staging .dat bytes are copied into the
+  pre-created final .dat fd. The final .dat directory entry is
+  re-verified to still point at that fd's inode before extraction and
+  before/after the copy; a swap is refused. This closes the earlier
+  directory-swap/TOCTOU path-based write window. Output directories
+  writable by untrusted users remain a bad idea; record never chowns a
+  directory it did not create and never hands artifacts to the user
+  inside a root-owned directory.
+- `trace-cmd` is resolved from a fixed list of system paths
+  (/usr/bin/trace-cmd, /bin/trace-cmd, /usr/sbin/trace-cmd,
+  /sbin/trace-cmd), never the caller's PATH (record, recover, and
+  doctor share the resolver). The selected path must be an absolute
+  root-owned regular executable that is not group/world writable;
+  otherwise the command fails cleanly without touching tracefs.
+  Residual: execution is still by path after validation rather than
+  exec-by-fd; the candidate directories (/usr/bin, /bin, /usr/sbin,
+  /sbin) are root-owned and not user-writable, so an unprivileged user
+  cannot swap the binary between validation and exec. Replacement
+  would require root or a concurrent privileged package-manager write.
 - Ring-buffer overruns on long captures are detected from
   trace-cmd's lost-event report lines and warned on stderr; counts
   from an overrun capture are lower bounds.

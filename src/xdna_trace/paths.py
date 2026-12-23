@@ -23,7 +23,18 @@ def seam_path(env_name, default, euid=None):
 
 
 def newest(candidates):
-    """Newest candidate by mtime, name as tie-break; None if empty."""
-    if not candidates:
+    """Newest candidate by mtime, name as tie-break; None if empty.
+
+    Broken symlinks, disappearing files, and getmtime OSError failures
+    are skipped rather than aborting selection.
+    """
+    valid = []
+    for p in candidates:
+        try:
+            mtime = os.path.getmtime(p)
+        except OSError:
+            continue
+        valid.append((mtime, p))
+    if not valid:
         return None
-    return max(candidates, key=lambda p: (os.path.getmtime(p), p))
+    return max(valid, key=lambda item: (item[0], item[1]))[1]

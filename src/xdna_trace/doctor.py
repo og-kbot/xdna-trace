@@ -30,7 +30,6 @@ import fcntl
 import glob
 import os
 import re
-import shutil
 import subprocess
 import sys
 
@@ -259,15 +258,17 @@ def _check_accel():
 
 
 def _check_trace_cmd():
-    path = shutil.which(record.TRACE_CMD)
+    # Same trust rule as record/recover: fixed root-owned system paths,
+    # never the caller's PATH. Never execute an untrusted binary as root.
+    path, err = record._find_trace_cmd()
     if path is None:
         return dict(id="trace-cmd", status="fail",
-                    detail=f"{record.TRACE_CMD} not found on PATH",
-                    fix="install trace-cmd >= 3.4")
+                    detail=err or "trace-cmd not found",
+                    fix="install trace-cmd >= 3.4 in /usr/bin")
     ver = _trace_cmd_version(path)
     if ver is None:
         return dict(id="trace-cmd", status="fail",
-                    detail=f"cannot parse {record.TRACE_CMD} --version output",
+                    detail=f"cannot parse {path} --version output",
                     fix="install trace-cmd >= 3.4 (unexpected version output)")
     if ver < MIN_TRACE_CMD:
         return dict(id="trace-cmd", status="fail",
