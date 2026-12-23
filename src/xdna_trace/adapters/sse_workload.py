@@ -48,7 +48,7 @@ def parse_sse(text):
             continue
         try:
             chunk = jsonio.loads_strict(payload)
-        except (ValueError, RecursionError) as exc:
+        except (ValueError, OverflowError, RecursionError) as exc:
             raise ValueError(f"SSE sidecar: bad JSON line: {exc}") from exc
         if not isinstance(chunk, dict):
             raise ValueError(

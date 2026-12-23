@@ -71,6 +71,15 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(record, "LOCK_PATH", str(tmp_path / "lock"))
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
     monkeypatch.setattr(record, "STAGING_ROOT", str(staging))
+    real_validate_staging = record._validate_staging_root
+
+    def validate_staging(root=None):
+        target = record.STAGING_ROOT if root is None else root
+        if target == str(staging):
+            return None
+        return real_validate_staging(target)
+
+    monkeypatch.setattr(record, "_validate_staging_root", validate_staging)
     # Inject the test-owned stub via the fixed candidate list and allow
     # only this exact path past the root-ownership validation (the test
     # runner cannot create root-owned files). Dedicated trust tests use
@@ -1285,11 +1294,18 @@ def test_trace_cmd_rejects_untrusted_paths(tmp_path, monkeypatch, capsys):
     assert "not owned by root" in err
 
     # Root-owned but group/world-writable is refused too.
+    import types
+    parent = os.path.dirname(os.path.realpath(str(fake)))
     with monkeypatch.context() as m:
+        m.setattr(
+            record.os, "lstat",
+            lambda p, *a, **k: types.SimpleNamespace(
+                st_mode=stat.S_IFREG | 0o777, st_uid=0),
+        )
         m.setattr(
             record.os, "stat",
             lambda p, *a, **k: types.SimpleNamespace(
-                st_mode=stat.S_IFREG | 0o777, st_uid=0),
+                st_mode=stat.S_IFDIR | 0o755, st_uid=0),
         )
         assert record._require_trace_cmd() is False
     assert "group/world writable" in capsys.readouterr().err
@@ -1301,11 +1317,17 @@ def test_trace_cmd_accepts_root_owned_fixed_path(tmp_path, monkeypatch):
     fake = str(tmp_path / "trace-cmd")
     monkeypatch.setattr(record, "TRACE_CMD_PATHS", (fake,))
     monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
+    parent = os.path.dirname(os.path.realpath(fake))
     with monkeypatch.context() as m:
+        m.setattr(
+            record.os, "lstat",
+            lambda p, *a, **k: types.SimpleNamespace(
+                st_mode=stat.S_IFREG | 0o755, st_uid=0),
+        )
         m.setattr(
             record.os, "stat",
             lambda p, *a, **k: types.SimpleNamespace(
-                st_mode=stat.S_IFREG | 0o755, st_uid=0),
+                st_mode=stat.S_IFDIR | 0o755, st_uid=0),
         )
         assert record._require_trace_cmd() is True
     assert record.TRACE_CMD == fake
@@ -1398,6 +1420,14 @@ def test_other_signals_same_cleanup_contract(env, monkeypatch, signum, expected)
     {"SUDO_UID": "-1", "SUDO_GID": "1000"},
     {"SUDO_UID": "1000", "SUDO_GID": "-1"},
     {"SUDO_UID": "", "SUDO_GID": "1000"},
+    {"SUDO_UID": "1000", "SUDO_GID": "0"},
+    {"SUDO_UID": "0", "SUDO_GID": "0"},
+    {"SUDO_UID": "4294967295", "SUDO_GID": "1000"},
+    {"SUDO_UID": "1000", "SUDO_GID": "4294967295"},
+    {"SUDO_UID": "4294967296", "SUDO_GID": "1000"},
+    {"SUDO_UID": "1000", "SUDO_GID": "4294967296"},
+    {"SUDO_UID": "9" * 5000, "SUDO_GID": "1000"},
+    {"SUDO_UID": "1000", "SUDO_GID": "9" * 5000},
 ])
 def test_malformed_sudo_env_refuses_before_touching_anything(
         env, monkeypatch, capsys, bad_env):
@@ -1569,3 +1599,360 @@ def test_early_dat_failure_leaves_no_state_artifact(env, monkeypatch):
     assert record.main(args) == 2
     assert not os.path.lexists(env.prefix + ".tracepoint-state.txt")
     assert not os.path.lexists(env.prefix + ".dat")
+
+
+# --- Independent-review P1 follow-ups -------------------------------------
+
+def test_root_gate_revokes_import_time_seams_at_privileged_entry(monkeypatch):
+    """Non-root import with env seams + runtime euid 0 must use defaults."""
+    from xdna_trace.cli import build_parser
+    from xdna_trace import doctor
+
+    monkeypatch.setenv("XDNA_TRACE_SYSFS_ROOT", "/fake/sys")
+    monkeypatch.setenv("XDNA_TRACE_LOCK_PATH", "/fake/lock")
+    monkeypatch.setenv("XDNA_TRACE_ACCEL_ROOT", "/fake/accel")
+
+    monkeypatch.setattr(record, "_SYSFS_ROOT_FROM_ENV", "/fake/sys")
+    monkeypatch.setattr(record, "SYSFS_ROOT", "/fake/sys")
+    monkeypatch.setattr(record, "_LOCK_PATH_FROM_ENV", "/fake/lock")
+    monkeypatch.setattr(record, "LOCK_PATH", "/fake/lock")
+    monkeypatch.setattr(tracepoints, "_SYSFS_ROOT_FROM_ENV", "/fake/sys")
+    monkeypatch.setattr(tracepoints, "SYSFS_ROOT", "/fake/sys")
+    monkeypatch.setattr(doctor, "_ACCEL_ROOT_FROM_ENV", "/fake/accel")
+    monkeypatch.setattr(doctor, "ACCEL_ROOT", "/fake/accel")
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+
+    seen = []
+    monkeypatch.setattr(
+        record, "_record_main", lambda args: seen.append("record") or 0
+    )
+    assert record.main(
+        build_parser().parse_args(["record", "--duration", "1"])
+    ) == 0
+    assert seen == ["record"]
+    assert record.SYSFS_ROOT == record.DEFAULT_SYSFS_ROOT
+    assert record.LOCK_PATH == record.DEFAULT_LOCK_PATH
+    assert tracepoints.SYSFS_ROOT == tracepoints.DEFAULT_SYSFS_ROOT
+
+    # Re-simulate seams, then exercise recover entry.
+    monkeypatch.setattr(record, "_SYSFS_ROOT_FROM_ENV", "/fake/sys")
+    monkeypatch.setattr(record, "SYSFS_ROOT", "/fake/sys")
+    monkeypatch.setattr(record, "_LOCK_PATH_FROM_ENV", "/fake/lock")
+    monkeypatch.setattr(record, "LOCK_PATH", "/fake/lock")
+    monkeypatch.setattr(record, "_recover", lambda args: 0)
+    assert record.recover(
+        build_parser().parse_args(["recover", "--reset"])
+    ) == 0
+    assert record.SYSFS_ROOT == record.DEFAULT_SYSFS_ROOT
+    assert record.LOCK_PATH == record.DEFAULT_LOCK_PATH
+
+    # Re-simulate seams, then exercise doctor.run entry.
+    monkeypatch.setattr(record, "_SYSFS_ROOT_FROM_ENV", "/fake/sys")
+    monkeypatch.setattr(record, "SYSFS_ROOT", "/fake/sys")
+    monkeypatch.setattr(record, "_LOCK_PATH_FROM_ENV", "/fake/lock")
+    monkeypatch.setattr(record, "LOCK_PATH", "/fake/lock")
+    monkeypatch.setattr(tracepoints, "_SYSFS_ROOT_FROM_ENV", "/fake/sys")
+    monkeypatch.setattr(tracepoints, "SYSFS_ROOT", "/fake/sys")
+    monkeypatch.setattr(doctor, "_ACCEL_ROOT_FROM_ENV", "/fake/accel")
+    monkeypatch.setattr(doctor, "ACCEL_ROOT", "/fake/accel")
+    monkeypatch.setattr(
+        doctor, "CHECKS",
+        (lambda: {"id": "tracefs", "status": "ok", "detail": "", "fix": ""},),
+    )
+    doctor.run()
+    assert doctor.ACCEL_ROOT == doctor.DEFAULT_ACCEL_ROOT
+    assert tracepoints.SYSFS_ROOT == tracepoints.DEFAULT_SYSFS_ROOT
+    assert record.LOCK_PATH == record.DEFAULT_LOCK_PATH
+
+
+def test_root_gate_preserves_explicit_module_monkeypatch():
+    """An explicit fixture patch differs from the import seam value."""
+    import types
+    fake = types.SimpleNamespace(
+        _SYSFS_ROOT_FROM_ENV="/env/seam-sys",
+        SYSFS_ROOT="/tmp/explicit-fixture",
+        LOCK_PATH="/env/seam-lock",
+        _LOCK_PATH_FROM_ENV="/env/seam-lock",
+    )
+    # Simulate via prev/restore on the real module.
+    old = (
+        record._SYSFS_ROOT_FROM_ENV, record.SYSFS_ROOT,
+        record._LOCK_PATH_FROM_ENV, record.LOCK_PATH,
+        tracepoints._SYSFS_ROOT_FROM_ENV, tracepoints.SYSFS_ROOT,
+    )
+    try:
+        record._SYSFS_ROOT_FROM_ENV = fake._SYSFS_ROOT_FROM_ENV
+        record.SYSFS_ROOT = fake.SYSFS_ROOT
+        record._LOCK_PATH_FROM_ENV = fake._LOCK_PATH_FROM_ENV
+        record.LOCK_PATH = fake.LOCK_PATH
+        tracepoints._SYSFS_ROOT_FROM_ENV = None
+        record._refresh_for_root(euid=0)
+        assert record.SYSFS_ROOT == "/tmp/explicit-fixture"
+        assert record.LOCK_PATH == record.DEFAULT_LOCK_PATH
+    finally:
+        (record._SYSFS_ROOT_FROM_ENV, record.SYSFS_ROOT,
+         record._LOCK_PATH_FROM_ENV, record.LOCK_PATH,
+         tracepoints._SYSFS_ROOT_FROM_ENV, tracepoints.SYSFS_ROOT) = old
+
+
+def test_sudo_helper_rejects_gid_zero_and_reserved_ids(monkeypatch):
+    monkeypatch.setattr(record.os, "geteuid", lambda: 0)
+    for uid, gid in [
+        ("1000", "0"),
+        ("4294967295", "1000"),
+        ("1000", "4294967295"),
+        ("9" * 5000, "1000"),
+    ]:
+        monkeypatch.setenv("SUDO_UID", uid)
+        monkeypatch.setenv("SUDO_GID", gid)
+        with pytest.raises(record.SudoEnvError):
+            record._sudo_ids_strict()
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+    assert record._sudo_ids_strict() == (1000, 1000)
+
+
+def test_open_output_dir_pre_existing_and_race_classification(
+        tmp_path, monkeypatch):
+    pre = tmp_path / "pre"
+    pre.mkdir()
+    fd, created, _st = record._open_output_dir(str(pre))
+    try:
+        assert created is False
+    finally:
+        os.close(fd)
+
+    raced = tmp_path / "raced"
+    real_mkdir = os.mkdir
+
+    def racing_mkdir(path, mode=0o777, *args, **kwargs):
+        if path == str(raced):
+            # Attacker plants the directory between any pre-check and
+            # our mkdir; the atomic mkdir reports FileExistsError.
+            real_mkdir(path, mode)
+            raise FileExistsError(17, "exists", path)
+        return real_mkdir(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(record.os, "mkdir", racing_mkdir)
+    fd, created, _st = record._open_output_dir(str(raced))
+    try:
+        assert created is False
+    finally:
+        os.close(fd)
+
+
+def test_open_output_dir_refuses_symlink_leaf(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "link"
+    os.symlink(str(target), str(link))
+    with pytest.raises(OSError):
+        record._open_output_dir(str(link))
+
+
+def test_trace_cmd_rejects_symlinked_candidate(tmp_path, monkeypatch, capsys):
+    real = tmp_path / "real-trace-cmd"
+    real.write_text("#!/bin/sh\nexit 0\n")
+    real.chmod(0o755)
+    link = tmp_path / "trace-cmd-link"
+    os.symlink(str(real), str(link))
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", (str(link),))
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
+    assert record._require_trace_cmd() is False
+    assert "symlink" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("pst, expected", [
+    (dict(st_mode=stat.S_IFDIR | 0o755, st_uid=1234),
+     "not owned by root"),
+    (dict(st_mode=stat.S_IFDIR | 0o777, st_uid=0),
+     "group/world writable"),
+])
+def test_trace_cmd_rejects_untrusted_parent_dir(
+        tmp_path, monkeypatch, capsys, pst, expected):
+    import types
+    fake = str(tmp_path / "trace-cmd")
+    monkeypatch.setattr(record, "TRACE_CMD_PATHS", (fake,))
+    monkeypatch.setattr(record, "TRACE_CMD", record._TRACE_CMD_NAME)
+    with monkeypatch.context() as m:
+        m.setattr(
+            record.os, "lstat",
+            lambda p, *a, **k: types.SimpleNamespace(
+                st_mode=stat.S_IFREG | 0o755, st_uid=0),
+        )
+        m.setattr(
+            record.os, "stat",
+            lambda p, *a, **k: types.SimpleNamespace(**pst),
+        )
+        assert record._require_trace_cmd() is False
+    err = capsys.readouterr().err
+    assert expected in err
+    assert "parent directory" in err
+
+
+def test_staging_root_validation_requires_root_owned_sticky_dir(
+        tmp_path, monkeypatch):
+    import types
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    with pytest.raises(OSError, match="not owned by root"):
+        record._validate_staging_root(str(stage))
+    monkeypatch.setattr(
+        record.os, "lstat",
+        lambda p, *a, **k: types.SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o755, st_uid=0),
+    )
+    with pytest.raises(OSError, match="not sticky"):
+        record._validate_staging_root(str(stage))
+    monkeypatch.setattr(
+        record.os, "lstat",
+        lambda p, *a, **k: types.SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o644, st_uid=0),
+    )
+    with pytest.raises(OSError, match="not a directory"):
+        record._validate_staging_root(str(stage))
+
+
+def test_record_refuses_misconfigured_staging_root_cleanly(
+        env, monkeypatch, capsys):
+    bad = env.tmp / "bad-stage"
+    bad.write_text("not a directory")
+    monkeypatch.setattr(record, "STAGING_ROOT", str(bad))
+    rc = _run_record(env, duration=0.2)
+    assert rc == 3
+    err = capsys.readouterr().err
+    assert "staging root" in err
+    assert "not a directory" in err
+    assert "Traceback" not in err
+    assert not any(i[0] == "extract" for i in _invocations(env))
+    assert _enables(env.sysfs)["subsystem"] == "0"
+
+
+def test_second_signal_during_install_aborts_and_unlinks_partial(
+        env, monkeypatch):
+    import signal as _signal
+    record._install_signal_handlers()
+    record._interrupted_sig = None
+    record._interrupt_count = 0
+    record._abort_requested = False
+    handler = _signal.getsignal(_signal.SIGINT)
+    staging = env.tmp / "stage.dat"
+    staging.write_bytes(b"x" * (65536 * 2))
+    dir_fd = os.open(str(env.outdir), os.O_RDONLY | os.O_DIRECTORY)
+    dat_fd = None
+    try:
+        dat_fd = record._create_artifact_fd(dir_fd, "cap.dat")
+        real_write = os.write
+        calls = {"n": 0}
+
+        def write_spy(fd, data):
+            n = real_write(fd, data)
+            if fd == dat_fd and calls["n"] == 0:
+                calls["n"] += 1
+                handler(_signal.SIGINT, None)
+                handler(_signal.SIGINT, None)
+            return n
+
+        monkeypatch.setattr(record.os, "write", write_spy)
+        with pytest.raises(
+            record.TraceCmdError, match="interrupted during trace install"
+        ):
+            record._install_staging_dat(
+                str(staging), dir_fd, dat_fd, "cap.dat"
+            )
+        assert calls["n"] == 1
+        assert not os.path.lexists(env.outdir / "cap.dat")
+    finally:
+        if dat_fd is not None:
+            os.close(dat_fd)
+        os.close(dir_fd)
+        record._interrupted_sig = None
+        record._interrupt_count = 0
+        record._abort_requested = False
+
+
+def test_first_signal_during_reset_skips_report_and_keeps_partial(
+        env, monkeypatch, capsys):
+    real_run = record._run
+    fired = {"n": 0}
+
+    def fake_run(argv, capture=False):
+        out = real_run(argv, capture)
+        if len(argv) > 1 and argv[1] == "reset" and fired["n"] == 0:
+            fired["n"] += 1
+            record._interrupted_sig = 2
+        return out
+
+    monkeypatch.setattr(record, "_run", fake_run)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 130
+    invs = _invocations(env)
+    assert not any(i[0] == "report" for i in invs)
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    assert not (env.outdir / "cap.json").exists()
+    assert _enables(env.sysfs)["subsystem"] == "0"
+
+
+def test_fchown_failure_leaves_valid_evidence_and_warns(
+        env, monkeypatch, capsys):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+    real_fchown = record.os.fchown
+    failed = {"n": 0}
+
+    def failing_fchown(fd, uid, gid):
+        if uid == 1000:
+            failed["n"] += 1
+            raise PermissionError(1, "Operation not permitted")
+        return real_fchown(fd, uid, gid)
+
+    monkeypatch.setattr(record.os, "fchown", failing_fchown)
+    # Test process files are owned by the invoking uid already; present
+    # them as root-owned so the finally safety-net sees the mismatch.
+    import types
+    real_stat = record.os.stat
+
+    def root_owned_stat(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if kwargs.get("dir_fd") is not None and kwargs.get(
+                "follow_symlinks") is False:
+            return types.SimpleNamespace(
+                st_dev=st.st_dev, st_ino=st.st_ino,
+                st_mode=st.st_mode, st_uid=0, st_gid=0,
+            )
+        return st
+
+    monkeypatch.setattr(record.os, "stat", root_owned_stat)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "cannot chown" in err
+    assert "leaving it root-owned" in err
+    assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"
+    json_text = (env.outdir / "cap.json").read_text()
+    assert json.loads(json_text)["traceEvents"]
+    assert failed["n"] >= 1
+
+
+def test_signal_handler_installed_before_state_artifact(
+        env, monkeypatch, capsys):
+    import signal as _signal
+    real_save = record.save_state
+    seen = {}
+
+    def saving_and_signal(sysfs_root=None):
+        handler = _signal.getsignal(_signal.SIGINT)
+        seen["handler"] = handler
+        assert callable(handler)
+        assert handler is not _signal.default_int_handler
+        handler(_signal.SIGINT, None)
+        return real_save(sysfs_root)
+
+    monkeypatch.setattr(record, "save_state", saving_and_signal)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 130
+    assert seen.get("handler") is not None
+    assert not (env.outdir / "cap.tracepoint-state.txt").exists()
+    assert not (env.outdir / "cap.dat").exists()
+    assert not (env.outdir / "cap.json").exists()
+    assert _invocations(env) == []

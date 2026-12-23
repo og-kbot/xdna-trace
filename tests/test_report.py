@@ -226,3 +226,28 @@ def test_report_json_output_rejects_nonfinite_summary(
     assert "cannot format summary" in err
     assert "NaN" not in capsys.readouterr().out
     assert "Traceback" not in err
+
+
+def test_report_rejects_overflowing_json_number_in_event(tmp_path, capsys):
+    bad = tmp_path / "overflow.json"
+    bad.write_text(
+        '{"traceEvents":[{"name":"x","ph":"i","ts":1e999,"pid":1,'
+        '"tid":1,"args":{"comm":"c"}}]}'
+    )
+    rc = main(_args(str(bad)))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "non-finite JSON number" in err
+    assert "Traceback" not in err
+
+
+def test_report_deeply_nested_clock_clean_error(tmp_path, capsys):
+    bad = tmp_path / "deep-clock.json"
+    bad.write_text(
+        '{"traceEvents":[],"clock":' + "[" * 5000 + "]" * 5000 + "}"
+    )
+    rc = main(_args(str(bad)))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "error:" in err

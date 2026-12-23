@@ -483,3 +483,116 @@ def test_correlate_rejects_nan_in_sse_payload(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "non-standard JSON constant" in err
     assert "Traceback" not in err
+
+
+# --- strict JSON overflow / CLI boundary follow-ups -----------------------
+
+def test_correlate_rejects_overflowing_json_number_in_clock(tmp_path, capsys):
+    bad = tmp_path / "overflow-clock.json"
+    bad.write_text(
+        '{"traceEvents":[],"clock":{"realtime_ns":1e999,"monotonic_ns":1}}'
+    )
+    journal = tmp_path / "j.txt"
+    journal.write_text("")
+    argv = ["correlate", str(bad), "--journal", str(journal),
+            "-o", str(tmp_path / "m.json")]
+    rc = correlate.main(build_parser().parse_args(argv))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "non-finite JSON number" in err
+    assert "Traceback" not in err
+
+
+def test_correlate_rejects_overflowing_json_number_in_trace_event(
+        tmp_path, capsys):
+    bad = tmp_path / "overflow-event.json"
+    bad.write_text(
+        '{"traceEvents":[{"name":"x","ph":"i","ts":1e999,"pid":1,'
+        '"tid":1,"args":{}}],"clock":{"realtime_ns":1,'
+        '"monotonic_ns":1,"journal_tz_offset_s":-18000}}'
+    )
+    journal = tmp_path / "j.txt"
+    journal.write_text("")
+    argv = ["correlate", str(bad), "--journal", str(journal),
+            "-o", str(tmp_path / "m.json")]
+    rc = correlate.main(build_parser().parse_args(argv))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "non-finite JSON number" in err
+    assert "Traceback" not in err
+
+
+def test_correlate_ignores_overflowing_sidecar_with_warning(
+        tmp_path, capsys):
+    trace = tmp_path / "trace.json"
+    trace.write_text(open(f"{FIX}/ma2-pair1.json").read())
+    sidecar = tmp_path / "trace.power.jsonl"
+    sidecar.write_text(
+        '{"v":1,"clock":{"drift_ns":0}}\n'
+        '{"v":1,"ts_trace_us":1e999,"power_mw":100}\n'
+    )
+    out = tmp_path / "m.json"
+    rc = run_correlate(str(trace), f"{FIX}/ma2-lemond-journal.txt", out=out)
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "ignoring power sidecar" in err
+    assert "non-finite JSON number" in err
+    assert "Traceback" not in err
+
+
+def test_correlate_rejects_overflowing_sse_number_cleanly(tmp_path, capsys):
+    bad_sse = tmp_path / "overflow.jsonl"
+    bad_sse.write_text(
+        'data: {"usage":{"completion_tokens":1e999}}\ndata: [DONE]\n'
+    )
+    out = tmp_path / "m.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt",
+        out=out, sse=[str(bad_sse)],
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "non-finite JSON number" in err
+    assert "Traceback" not in err
+
+
+def test_correlate_build_merged_overflow_clean_error(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        correlate, "build_merged",
+        lambda *a, **k: (_ for _ in ()).throw(
+            OverflowError("number overflow")
+        ),
+    )
+    out = tmp_path / "m.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt", out=out
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "cannot build correlated trace" in err
+    assert "Traceback" not in err
+
+
+def test_cli_boundary_catches_valueerror_and_overflowerror(
+        monkeypatch, capsys):
+    from xdna_trace import cli, report as report_mod
+
+    class Args:
+        trace = "x.json"
+        json = False
+        correlated = None
+        phases = False
+
+    monkeypatch.setattr(report_mod, "main",
+                        lambda args: (_ for _ in ()).throw(ValueError("bad")))
+    assert cli.main(["report"]) == 1
+    err = capsys.readouterr().err
+    assert "invalid input" in err and "Traceback" not in err
+
+    monkeypatch.setattr(report_mod, "main",
+                        lambda args: (_ for _ in ()).throw(
+                            OverflowError("huge")))
+    assert cli.main(["report"]) == 1
+    err = capsys.readouterr().err
+    assert "invalid input" in err and "Traceback" not in err

@@ -12,6 +12,7 @@ trace fixture is ~31 MiB) while still bounding memory use; tests and
 callers may monkeypatch the module constants if needed.
 """
 import json
+import math
 import os
 import stat
 
@@ -34,8 +35,25 @@ def _reject_constant(value):
     )
 
 
+def _reject_nonfinite_float(value):
+    try:
+        parsed = float(value)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"invalid JSON number {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(
+            f"non-finite JSON number {value!r} is not allowed "
+            "(overflow or NaN/Infinity)"
+        )
+    return parsed
+
+
 def loads_strict(text):
-    return json.loads(text, parse_constant=_reject_constant)
+    return json.loads(
+        text,
+        parse_constant=_reject_constant,
+        parse_float=_reject_nonfinite_float,
+    )
 
 
 def dumps_strict(obj, **kwargs):

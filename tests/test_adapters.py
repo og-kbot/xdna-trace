@@ -174,3 +174,25 @@ def test_journal_line_and_size_caps(monkeypatch):
     monkeypatch.setattr(journal, "MAX_JOURNAL_BYTES", 10)
     with pytest.raises(ValueError, match="too large"):
         journal.parse_journal(JOURNAL_TEXT)
+
+
+def test_sse_rejects_overflowing_json_number():
+    from xdna_trace.adapters import sse_workload as sse
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        sse.parse_sse('data: {"usage":{"completion_tokens":1e999}}\n')
+
+
+def test_jsonio_loads_strict_rejects_nonfinite_numbers():
+    from xdna_trace import jsonio
+    for text in ("1e999", "-1e999", '{"x": 1e309}'):
+        with pytest.raises(ValueError, match="non-finite JSON number"):
+            jsonio.loads_strict(text)
+    assert jsonio.loads_strict('{"x": 1.5, "y": 1e300}') == {
+        "x": 1.5, "y": 1e300
+    }
+
+
+def test_jsonio_dumps_strict_rejects_nonfinite():
+    from xdna_trace import jsonio
+    with pytest.raises(ValueError):
+        jsonio.dumps_strict({"x": float("inf")})

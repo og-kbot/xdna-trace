@@ -339,7 +339,7 @@ def main(args):
                 _, samples = power_mod.load_sidecar(sc)
             except (
                 ValueError, TypeError, KeyError, UnicodeDecodeError,
-                RecursionError, OSError,
+                RecursionError, OSError, OverflowError,
             ) as exc:
                 print(f"warning: ignoring power sidecar {sc}: {exc}",
                       file=sys.stderr)
@@ -360,7 +360,7 @@ def main(args):
                 ).get("correlation")
             except (
                 OSError, ValueError, RecursionError, AttributeError,
-                TypeError,
+                TypeError, OverflowError,
             ) as exc:
                 print(f"error: cannot read {args.correlated}: {exc}",
                       file=sys.stderr)
@@ -407,7 +407,9 @@ def main(args):
             out_text = jsonio.dumps_strict(summary, indent=2)
         else:
             out_text = _fmt(summary)
-    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+    except (
+        ValueError, TypeError, KeyError, OverflowError, RecursionError
+    ) as exc:
         print(f"error: {path}: cannot format summary: {exc}",
               file=sys.stderr)
         return 1
@@ -421,7 +423,7 @@ def main(args):
                 ).get("correlation")
             except (
                 OSError, ValueError, RecursionError, AttributeError,
-                TypeError,
+                TypeError, OverflowError,
             ) as exc:
                 print(f"error: cannot read {args.correlated}: {exc}",
                       file=sys.stderr)

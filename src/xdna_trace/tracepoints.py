@@ -20,8 +20,20 @@ def _sysfs_root(euid=None):
 
 
 # Injectable root : tests and doctor's fixture checks override the
-# module attribute; environment seams are ignored for root.
+# module attribute; environment seams are ignored for root. Remember
+# the seam value supplied at import so a privileged entry point can
+# revoke it if a non-root import later gains euid 0.
+_SYSFS_ROOT_FROM_ENV = paths.import_seam_value("XDNA_TRACE_SYSFS_ROOT")
 SYSFS_ROOT = _sysfs_root()
+
+
+def _refresh_for_root(euid=None):
+    """Force the hardcoded root default when a privileged entry runs."""
+    global SYSFS_ROOT
+    SYSFS_ROOT = paths.force_root_default(
+        SYSFS_ROOT, _SYSFS_ROOT_FROM_ENV, DEFAULT_SYSFS_ROOT, euid,
+        env_name="XDNA_TRACE_SYSFS_ROOT",
+    )
 
 SUBSYSTEM = "amdxdna"
 KNOWN_EVENTS = (

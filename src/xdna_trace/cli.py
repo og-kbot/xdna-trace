@@ -235,6 +235,9 @@ def main(argv=None):
     except (UnicodeDecodeError, UnicodeError) as exc:
         print(f"error: input is not valid UTF-8 text: {exc}", file=sys.stderr)
         return 1
+    except (ValueError, OverflowError) as exc:
+        print(f"error: invalid input: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

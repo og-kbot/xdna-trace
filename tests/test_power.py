@@ -167,3 +167,23 @@ def test_write_sidecar_rejects_nan_clock(tmp_path):
         with pytest.raises(ValueError):
             s.write_sidecar(fh, {"realtime_ns": float("nan"),
                                  "monotonic_ns": 0})
+
+
+def test_sidecar_rejects_overflowing_nonfinite_number(tmp_path):
+    p = _sidecar(
+        tmp_path,
+        '{"v":1,"ts_trace_us":1e999,"power_mw":100}',
+        "overflow.jsonl",
+    )
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        power.load_sidecar(p)
+
+
+def test_sidecar_rejects_overflowing_power_value(tmp_path):
+    p = _sidecar(
+        tmp_path,
+        '{"v":1,"ts_trace_us":1.0,"power_mw":1e999}',
+        "overflow-power.jsonl",
+    )
+    with pytest.raises(ValueError, match="non-finite JSON number"):
+        power.load_sidecar(p)

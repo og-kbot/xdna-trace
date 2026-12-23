@@ -98,12 +98,35 @@ def _record_lock_path(euid=None):
     return paths.seam_path("XDNA_TRACE_LOCK_PATH", DEFAULT_LOCK_PATH, euid)
 
 
+_SYSFS_ROOT_FROM_ENV = paths.import_seam_value("XDNA_TRACE_SYSFS_ROOT")
 SYSFS_ROOT = _record_sysfs_root()
 
 # Single-writer lock for global, destructive ftrace state. Two
 # concurrent records (or record vs perf/bpftrace fiddling with
 # tracefs) interleave save/enable/restore and trace-cmd reset.
+_LOCK_PATH_FROM_ENV = paths.import_seam_value("XDNA_TRACE_LOCK_PATH")
 LOCK_PATH = _record_lock_path()
+
+
+def _refresh_for_root(euid=None):
+    """Revoke import-time env-seam paths before any privileged entry.
+
+    A library caller can import these modules as non-root (honoring the
+    test seams) and later call record/recover/doctor with euid 0. Every
+    privileged entry point calls this guard; explicit test monkeypatches
+    of the module attributes are preserved (they differ from the import
+    seam value).
+    """
+    global SYSFS_ROOT, LOCK_PATH
+    SYSFS_ROOT = paths.force_root_default(
+        SYSFS_ROOT, _SYSFS_ROOT_FROM_ENV, DEFAULT_SYSFS_ROOT, euid,
+        env_name="XDNA_TRACE_SYSFS_ROOT",
+    )
+    LOCK_PATH = paths.force_root_default(
+        LOCK_PATH, _LOCK_PATH_FROM_ENV, DEFAULT_LOCK_PATH, euid,
+        env_name="XDNA_TRACE_LOCK_PATH",
+    )
+    tracepoints._refresh_for_root(euid)
 
 
 def _acquire_capture_lock(path=None):
@@ -163,9 +186,11 @@ def _validate_trace_cmd(path):
     if not os.path.isabs(path):
         return f"{path}: not an absolute path"
     try:
-        st = os.stat(path)
+        st = os.lstat(path)
     except OSError as exc:
         return f"{path}: {exc.strerror or exc}"
+    if stat.S_ISLNK(st.st_mode):
+        return f"{path}: symlink not allowed"
     if not stat.S_ISREG(st.st_mode):
         return f"{path}: not a regular file"
     if st.st_uid != 0:
@@ -174,6 +199,22 @@ def _validate_trace_cmd(path):
         return f"{path}: group/world writable"
     if not (st.st_mode & stat.S_IXUSR):
         return f"{path}: not executable by owner"
+    parent = os.path.dirname(os.path.realpath(path))
+    try:
+        pst = os.stat(parent)
+    except OSError as exc:
+        return f"{path}: parent {parent}: {exc.strerror or exc}"
+    if not stat.S_ISDIR(pst.st_mode):
+        return f"{path}: parent {parent} is not a directory"
+    if pst.st_uid != 0:
+        return (
+            f"{path}: parent directory {parent} is not owned by root "
+            f"(uid {pst.st_uid})"
+        )
+    if pst.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return (
+            f"{path}: parent directory {parent} is group/world writable"
+        )
     return None
 
 
@@ -361,16 +402,44 @@ def _open_output_dir(out_dir):
     """Open/create the output directory and keep a dir_fd.
 
     All artifact creation and ownership changes are done relative to
-    this fd, never by path string. Returns (dir_fd, created, stat).
+    this fd, never by path string. Creation is determined atomically:
+    only a successful os.mkdir of the leaf counts as record-created;
+    FileExistsError means it was pre-existing (or won a race) and is
+    never chowned. The leaf is opened O_DIRECTORY|O_NOFOLLOW so a
+    symlink planted at the output path is refused instead of followed.
+    Returns (dir_fd, created, stat).
     """
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
-    created = not os.path.isdir(out_dir)
-    os.makedirs(out_dir, exist_ok=True)
+    created = False
+    created_st = None
+    try:
+        os.mkdir(out_dir)
+        created = True
+    except FileExistsError:
+        created = False
+    except FileNotFoundError:
+        # Missing parent(s): create the parent chain, then still decide
+        # creation of the leaf with one atomic mkdir.
+        parent = os.path.dirname(os.path.abspath(out_dir))
+        os.makedirs(parent, exist_ok=True)
+        try:
+            os.mkdir(out_dir)
+            created = True
+        except FileExistsError:
+            created = False
+    if created:
+        created_st = os.lstat(out_dir)
     dir_fd = os.open(out_dir, flags)
     try:
         st = os.fstat(dir_fd)
         if not stat.S_ISDIR(st.st_mode):
             raise NotADirectoryError(out_dir)
+        if created_st is not None and (
+            (st.st_dev, st.st_ino) != (created_st.st_dev, created_st.st_ino)
+        ):
+            raise OSError(
+                f"output directory {out_dir} changed while opening"
+            )
     except BaseException:
         os.close(dir_fd)
         raise
@@ -385,14 +454,45 @@ def _ascii_digits(value):
     return isinstance(value, str) and value.isascii() and value.isdigit()
 
 
+_MAX_SUDO_ID = 0xFFFFFFFF - 1  # ids below (uid_t)-1 are usable
+_MAX_ID_DIGITS = len(str(_MAX_SUDO_ID))
+
+
+def _parse_sudo_id(value, name):
+    """Parse one sudo id strictly (length-capped, range-checked)."""
+    if not _ascii_digits(value) or len(value) > _MAX_ID_DIGITS:
+        raise SudoEnvError(
+            f"malformed sudo environment: {name} must be a valid "
+            "non-negative integer in range"
+        )
+    try:
+        parsed = int(value)
+    except (ValueError, OverflowError) as exc:
+        # e.g. Python's int digit limit; fail closed as a clean exit 2.
+        raise SudoEnvError(
+            f"malformed sudo environment: {name} is not a valid integer"
+        ) from exc
+    if parsed == 0:
+        raise SudoEnvError(
+            f"malformed sudo environment: {name} must not be 0"
+        )
+    if parsed > _MAX_SUDO_ID:
+        raise SudoEnvError(
+            f"malformed sudo environment: {name} out of range "
+            f"(must be < {0xFFFFFFFF})"
+        )
+    return parsed
+
+
 def _sudo_ids_strict():
     """(uid, gid) for the invoking sudo user, (None, None) on a root console.
 
     Fail closed: once either SUDO_UID or SUDO_GID is present, BOTH must
-    be present, non-negative ASCII integers in uid_t range, and
-    SUDO_UID must not be 0. Any malformed/partial environment raises
-    SudoEnvError; the caller must refuse the capture before touching
-    tracefs or launching the workload.
+    be present, positive ASCII integers below (uid_t)-1 (no 0 uid or
+    gid, no reserved 0xFFFFFFFF, no huge strings that trip int limits).
+    Any malformed/partial environment raises SudoEnvError; the caller
+    must refuse the capture before touching tracefs or launching the
+    workload.
     """
     if os.geteuid() != 0:
         return None, None
@@ -407,22 +507,8 @@ def _sudo_ids_strict():
             "refusing to run the workload or chown outputs to an "
             "ambiguous user"
         )
-    uid_s = os.environ.get("SUDO_UID", "")
-    gid_s = os.environ.get("SUDO_GID", "")
-    if not (_ascii_digits(uid_s) and _ascii_digits(gid_s)):
-        raise SudoEnvError(
-            "malformed sudo environment: SUDO_UID and SUDO_GID must be "
-            "non-negative integers"
-        )
-    uid, gid = int(uid_s), int(gid_s)
-    if uid == 0:
-        raise SudoEnvError(
-            "malformed sudo environment: SUDO_UID must not be 0"
-        )
-    if uid > 0xFFFFFFFF or gid > 0xFFFFFFFF:
-        raise SudoEnvError(
-            "malformed sudo environment: SUDO_UID/SUDO_GID out of range"
-        )
+    uid = _parse_sudo_id(os.environ.get("SUDO_UID", ""), "SUDO_UID")
+    gid = _parse_sudo_id(os.environ.get("SUDO_GID", ""), "SUDO_GID")
     return uid, gid
 
 
@@ -494,13 +580,35 @@ def _open_artifact(dir_fd, name, chown_target=None):
         raise
 
 
+def _validate_staging_root(root=None):
+    """Verify the staging parent is a root-owned sticky directory."""
+    root = STAGING_ROOT if root is None else root
+    if not os.path.isabs(root):
+        raise OSError(f"staging root {root} is not an absolute path")
+    try:
+        st = os.lstat(root)
+    except OSError as exc:
+        raise OSError(f"staging root {root}: {exc.strerror or exc}") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"staging root {root} is not a directory")
+    if st.st_uid != 0:
+        raise OSError(
+            f"staging root {root} is not owned by root (uid {st.st_uid})"
+        )
+    if not (st.st_mode & stat.S_ISVTX):
+        raise OSError(f"staging root {root} is not sticky")
+    return st
+
+
 def _create_staging_dir():
     """Fresh root-owned private staging dir for trace-cmd extract/report.
 
-    Created under the fixed STAGING_ROOT (/tmp, root-owned sticky) with
-    mode 0700 so trace-cmd never receives a path inside the user's output
-    directory. Cleaned up by the caller in a finally block.
+    The fixed STAGING_ROOT (/tmp) must be a root-owned sticky directory
+    (checked before use); the private dir is created with mode 0700 so
+    trace-cmd never receives a path inside the user's output directory.
+    Cleaned up by the caller in a finally block.
     """
+    _validate_staging_root()
     path = tempfile.mkdtemp(prefix="xdna-trace-stage-", dir=STAGING_ROOT)
     try:
         os.chmod(path, 0o700)
@@ -542,8 +650,31 @@ def _verify_final_dat(dir_fd, dat_name, dat_fd):
         )
 
 
+class _InstallAborted(TraceCmdError):
+    """Second signal arrived while copying staging .dat into final fd."""
+
+
+def _unlink_dat_if_ours(dir_fd, dat_name, dat_fd):
+    """Unlink dat_name only when it still names dat_fd's inode."""
+    try:
+        fst = os.fstat(dat_fd)
+        est = os.stat(dat_name, dir_fd=dir_fd, follow_symlinks=False)
+        if (est.st_dev, est.st_ino) == (fst.st_dev, fst.st_ino):
+            os.unlink(dat_name, dir_fd=dir_fd)
+    except OSError:
+        pass
+
+
 def _install_staging_dat(staging_dat, dir_fd, dat_fd, dat_name):
-    """Copy the verified staging .dat into the pre-created final fd."""
+    """Copy the verified staging .dat into the pre-created final fd.
+
+    Checks the abort flag before and during the copy loop; a second
+    signal aborts install promptly and unlinks the partial final
+    artifact (only if the entry still names our inode).
+    """
+    if _is_abort_requested():
+        _unlink_dat_if_ours(dir_fd, dat_name, dat_fd)
+        raise _InstallAborted("interrupted during trace install")
     sfd = os.open(staging_dat, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         sst = os.fstat(sfd)
@@ -552,16 +683,28 @@ def _install_staging_dat(staging_dat, dir_fd, dat_fd, dat_name):
                 f"extracted trace {staging_dat} is not a regular file"
             )
         _verify_final_dat(dir_fd, dat_name, dat_fd)
+        if _is_abort_requested():
+            _unlink_dat_if_ours(dir_fd, dat_name, dat_fd)
+            raise _InstallAborted("interrupted during trace install")
         os.ftruncate(dat_fd, 0)
         os.lseek(dat_fd, 0, os.SEEK_SET)
         while True:
+            if _is_abort_requested():
+                _unlink_dat_if_ours(dir_fd, dat_name, dat_fd)
+                raise _InstallAborted("interrupted during trace install")
             chunk = os.read(sfd, 65536)
             if not chunk:
                 break
             view = memoryview(chunk)
             while view:
+                if _is_abort_requested():
+                    _unlink_dat_if_ours(dir_fd, dat_name, dat_fd)
+                    raise _InstallAborted("interrupted during trace install")
                 n = os.write(dat_fd, view)
                 view = view[n:]
+        if _is_abort_requested():
+            _unlink_dat_if_ours(dir_fd, dat_name, dat_fd)
+            raise _InstallAborted("interrupted during trace install")
         _verify_final_dat(dir_fd, dat_name, dat_fd)
     finally:
         os.close(sfd)
@@ -760,6 +903,7 @@ def _suggest_sudo_command(args, cmd):
 
 def main(args):
     global TRACE_CMD
+    _refresh_for_root()
     try:
         return _record_main(args)
     except Exception as exc:
@@ -819,6 +963,10 @@ def _record_main(args):
         return 2
     if not _require_trace_cmd():
         return 2
+    # Install handlers before any artifact/state file is created so a
+    # signal during pre-capture setup still unwinds through cleanup and
+    # cannot leave a stray root-owned state snapshot behind.
+    _install_signal_handlers()
 
     prefix = args.prefix or f"./xdna-trace-{datetime.now():%Y%m%d-%H%M%S}"
     dat = prefix + DAT_SUFFIX
@@ -945,6 +1093,14 @@ def _record_main(args):
             file=sys.stderr,
         )
 
+        if _interrupted_sig is not None:
+            print(
+                f"warning: interrupted by signal {_interrupted_sig} "
+                "before capture started; no trace was taken",
+                file=sys.stderr,
+            )
+            return 128 + _interrupted_sig
+
         # Save state BEFORE enabling anything.
         try:
             state = save_state(SYSFS_ROOT)
@@ -954,6 +1110,13 @@ def _record_main(args):
                 file=sys.stderr,
             )
             return 2
+        if _interrupted_sig is not None:
+            print(
+                f"warning: interrupted by signal {_interrupted_sig} "
+                "before capture started; no trace was taken",
+                file=sys.stderr,
+            )
+            return 128 + _interrupted_sig
         try:
             state_fh = _open_artifact(dir_fd, state_name, artifact_owner)
             state_created = True
@@ -964,6 +1127,13 @@ def _record_main(args):
         except OSError as exc:
             print(f"error: cannot write {state_path}: {exc}", file=sys.stderr)
             return 2
+        if _interrupted_sig is not None:
+            print(
+                f"warning: interrupted by signal {_interrupted_sig} "
+                "before capture started; no trace was taken",
+                file=sys.stderr,
+            )
+            return 128 + _interrupted_sig
 
         # Pre-create the final .dat relative to dir_fd and keep the fd
         # open across the capture. trace-cmd never writes to this path;
@@ -978,8 +1148,14 @@ def _record_main(args):
         except OSError as exc:
             print(f"error: cannot create {dat}: {exc}", file=sys.stderr)
             return 2
+        if _interrupted_sig is not None:
+            print(
+                f"warning: interrupted by signal {_interrupted_sig} "
+                "before capture started; no trace was taken",
+                file=sys.stderr,
+            )
+            return 128 + _interrupted_sig
 
-        _install_signal_handlers()
         try:
             # sample the clock pair BEFORE tracing starts so
             # the realtime<->monotonic offset covers the whole capture.
@@ -1282,7 +1458,7 @@ def _record_main(args):
                     if exit_code in (0, 4):
                         exit_code = 3
             if (_interrupted_sig is not None and not partial_notice
-                    and not json_created and (dat_installed or extract_ok)):
+                    and not json_created and dat_installed):
                 print(
                     f"warning: interrupted by signal {_interrupted_sig}: "
                     f"partial trace saved to {dat} — not a complete export "
@@ -1386,12 +1562,13 @@ def _record_main(args):
                     continue
                 try:
                     if not _fchown_fd(afd, artifact_owner):
-                        try:
-                            ast = os.fstat(afd)
-                            if ast.st_uid == 0:
-                                os.unlink(name, dir_fd=dir_fd)
-                        except OSError:
-                            pass
+                        print(
+                            f"warning: cannot chown {name} to uid "
+                            f"{artifact_owner[0]}:{artifact_owner[1]}; "
+                            "leaving it root-owned rather than deleting "
+                            "valid output evidence",
+                            file=sys.stderr,
+                        )
                 finally:
                     try:
                         os.close(afd)
@@ -1474,6 +1651,7 @@ def _validate_state_schema(state):
 
 def recover(args):
     global TRACE_CMD
+    _refresh_for_root()
     try:
         return _recover(args)
     except Exception as exc:

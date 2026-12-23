@@ -43,7 +43,20 @@ def _accel_root(euid=None):
     return paths.seam_path("XDNA_TRACE_ACCEL_ROOT", DEFAULT_ACCEL_ROOT, euid)
 
 
+_ACCEL_ROOT_FROM_ENV = paths.import_seam_value("XDNA_TRACE_ACCEL_ROOT")
 ACCEL_ROOT = _accel_root()
+
+
+def _refresh_for_root(euid=None):
+    """Revoke import-time env-seam paths before any privileged doctor run."""
+    global ACCEL_ROOT
+    ACCEL_ROOT = paths.force_root_default(
+        ACCEL_ROOT, _ACCEL_ROOT_FROM_ENV, DEFAULT_ACCEL_ROOT, euid,
+        env_name="XDNA_TRACE_ACCEL_ROOT",
+    )
+    tracepoints._refresh_for_root(euid)
+    record._refresh_for_root(euid)
+
 
 MIN_KERNEL = (6, 14)
 MIN_TRACE_CMD = (3, 4)
@@ -391,6 +404,7 @@ def _unavailable(result, cause):
 
 def run():
     """Run all checks. Returns ({verdict, checks}, rc)."""
+    _refresh_for_root()
     results = [fn() for fn in CHECKS]
     
     by_id = {r["id"]: r for r in results}

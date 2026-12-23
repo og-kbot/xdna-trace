@@ -171,7 +171,7 @@ def load_sidecar(path):
             continue
         try:
             obj = jsonio.loads_strict(line)
-        except (ValueError, RecursionError) as exc:
+        except (ValueError, OverflowError, RecursionError) as exc:
             raise ValueError(
                 f"{path}: bad JSON line {i + 1}: {exc}"
             ) from exc

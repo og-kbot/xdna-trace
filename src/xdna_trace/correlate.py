@@ -182,7 +182,7 @@ def main(args):
         trace = jsonio.load_json_path(
             args.trace, MAX_JSON_BYTES, desc="trace JSON"
         )
-    except (OSError, ValueError, RecursionError) as exc:
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
         print(f"error: cannot read trace {args.trace}: {exc}", file=sys.stderr)
         return 1
     if not isinstance(trace, dict) or not isinstance(
@@ -258,7 +258,7 @@ def main(args):
         spans = lemonade_journal.journal_spans_monotonic(
             trace, journal_text
         )
-    except (OSError, ValueError, RecursionError) as exc:
+    except (OSError, ValueError, OverflowError, RecursionError) as exc:
         print(f"error: cannot read journal {args.journal}: {exc}", file=sys.stderr)
         return 1
     if not spans:
@@ -278,7 +278,9 @@ def main(args):
     if sc:
         try:
             _, samples = power_mod.load_sidecar(sc)
-        except (ValueError, RecursionError, OSError, TypeError) as exc:
+        except (
+            ValueError, RecursionError, OSError, TypeError, OverflowError
+        ) as exc:
             print(f"warning: ignoring power sidecar {sc}: {exc}",
                   file=sys.stderr)
     else:
@@ -293,7 +295,7 @@ def main(args):
                 rec = sse_workload.parse_sse_file(path)
             except (
                 OSError, ValueError, TypeError, KeyError,
-                UnicodeDecodeError, RecursionError,
+                UnicodeDecodeError, RecursionError, OverflowError,
             ) as exc:
                 print(f"error: cannot read SSE sidecar {path}: {exc}", file=sys.stderr)
                 return 1
@@ -306,7 +308,16 @@ def main(args):
                 continue
             sse_records[spans[i].request_id] = rec
 
-    merged = build_merged(trace, joined, sse_records, samples)
+    try:
+        merged = build_merged(trace, joined, sse_records, samples)
+    except (
+        ValueError, TypeError, KeyError, OverflowError, RecursionError
+    ) as exc:
+        print(
+            f"error: cannot build correlated trace: {exc}",
+            file=sys.stderr,
+        )
+        return 1
 
     out = args.output
     if out is None:
@@ -319,7 +330,9 @@ def main(args):
     try:
         with open(out, "w") as fh:
             jsonio.dump_strict(merged, fh, separators=(",", ":"))
-    except (OSError, ValueError, TypeError) as exc:
+    except (
+        OSError, ValueError, TypeError, OverflowError, RecursionError
+    ) as exc:
         if not existed:
             try:
                 os.unlink(out)
