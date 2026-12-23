@@ -454,13 +454,28 @@ def test_workload_privileges_dropped_under_sudo(env, monkeypatch):
 
 
 
+def _fchown_spy(monkeypatch):
+    """Record fchown calls while resolving the still-open fd to a path."""
+    calls = []
+    real = record.os.fchown
+
+    def spy(fd, uid, gid):
+        assert os.fstat(fd)  # fd must still be open at chown time
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            target = None
+        calls.append((target, uid, gid))
+        return real(fd, uid, gid)
+
+    monkeypatch.setattr(record.os, "fchown", spy)
+    return calls
+
+
 def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     monkeypatch.setenv("SUDO_UID", "1000")
     monkeypatch.setenv("SUDO_GID", "1000")
-    chowned = []
-    monkeypatch.setattr(
-        record.os, "chown",
-        lambda p, u, g, follow_symlinks=True: chowned.append((p, u, g)))
+    chowned = _fchown_spy(monkeypatch)
     rc = _run_record(env, duration=0.2)
     assert rc == 0
     # all artifacts are owned by the invoking user — the .dat because
@@ -470,33 +485,35 @@ def test_artifacts_chowned_to_sudo_user(env, monkeypatch):
     # present); on hardware-less runners it is unlinked (n_ok == 0)
     # and must NOT be chowned (CI-caught host assumption).
     expected = {
-        (env.prefix + ".json", 1000, 1000),
-        (env.prefix + ".dat", 1000, 1000),
-        (env.prefix + ".tracepoint-state.txt", 1000, 1000),
+        os.path.realpath(env.prefix + ".json"),
+        os.path.realpath(env.prefix + ".dat"),
+        os.path.realpath(env.prefix + ".tracepoint-state.txt"),
     }
     if os.path.lexists(env.prefix + ".power.jsonl"):
-        expected.add((env.prefix + ".power.jsonl", 1000, 1000))
-    assert {(p, 1000, 1000) for p, _, _ in chowned} == expected
+        expected.add(os.path.realpath(env.prefix + ".power.jsonl"))
+    actual = {(os.path.realpath(p), u, g) for p, u, g in chowned if p}
+    assert actual == {(p, 1000, 1000) for p in expected}
     # S2: a directory that already existed before the run is never
     # chowned — `-o /etc/x` must not hand /etc to the invoking user
+    assert os.path.realpath(str(env.outdir)) not in {
+        os.path.realpath(p) for p, _, _ in chowned if p
+    }
 
 
 def test_output_dir_chowned_only_when_record_created_it(env, monkeypatch):
     monkeypatch.setenv("SUDO_UID", "1000")
     monkeypatch.setenv("SUDO_GID", "1000")
     monkeypatch.setattr(record.os, "geteuid", lambda: 0)
-    chowned = []
-    monkeypatch.setattr(
-        record.os, "chown",
-        lambda p, u, g, follow_symlinks=True: chowned.append((p, u, g)))
+    chowned = _fchown_spy(monkeypatch)
     rc = _run_record(env, prefix=str(env.tmp / "fresh" / "cap"),
                      duration=0.2)
     assert rc == 0
-    chowned_dirs = {p for p, _, _ in chowned
-                    if p.endswith("fresh")}
-    assert chowned_dirs, f"record-created output dir must be chowned back; got {chowned}"
+    dir_calls = [(p, u, g) for p, u, g in chowned
+                 if p and os.path.basename(p) == "fresh"]
+    assert len(dir_calls) == 1, f"created dir must be fchowned once; got {chowned}"
+    assert chowned[0][0] and os.path.basename(chowned[0][0]) == "fresh"
     # and the pre-existing parent directory is untouched
-    assert str(env.tmp) not in {p for p, _, _ in chowned}
+    assert str(env.tmp) not in {p for p, _, _ in chowned if p}
 
 
 def test_trace_cmd_error_carries_stderr(env, monkeypatch):
@@ -588,13 +605,21 @@ def test_refuses_symlinked_output(env, monkeypatch):
 
 
 def test_output_writes_use_nofollow(env):
-    """The write helper itself is O_NOFOLLOW|O_EXCL."""
+    """Artifact creation is dir_fd-relative O_NOFOLLOW|O_EXCL."""
     import xdna_trace.record as r
-    p = env.tmp / "out" / "new.json"
-    with r._safe_open_write(p) as fh:
-        fh.write("{}")
-    with pytest.raises(OSError):
-        r._safe_open_write(p)  # O_EXCL: no overwrite
+    dir_fd = os.open(env.outdir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with r._open_artifact(dir_fd, "new.json") as fh:
+            fh.write("{}")
+        with pytest.raises(OSError):
+            r._open_artifact(dir_fd, "new.json")  # O_EXCL: no overwrite
+        target = env.tmp / "victim"
+        os.symlink(str(target), str(env.outdir / "link.json"))
+        with pytest.raises(OSError):
+            r._open_artifact(dir_fd, "link.json")  # symlink refused
+        assert not target.exists()
+    finally:
+        os.close(dir_fd)
 
 
 def test_workload_env_scrubbed(monkeypatch):
@@ -701,7 +726,7 @@ def test_dat_replaced_during_capture_refused(env, monkeypatch, capsys):
         out = orig_stat(path, *a, **kw)
         if path == prefix2 + ".dat":
             dat_stat_calls["n"] += 1
-            if dat_stat_calls["n"] == 2:  # the pre-extract identity check
+            if dat_stat_calls["n"] == 1:  # the pre-extract identity check
                 import types
                 return types.SimpleNamespace(
                     st_dev=out.st_dev, st_ino=out.st_ino + 1)
@@ -711,7 +736,7 @@ def test_dat_replaced_during_capture_refused(env, monkeypatch, capsys):
     rc = record.main(args)
     assert rc == 3
     assert "was replaced" in capsys.readouterr().err
-    assert dat_stat_calls["n"] >= 2  # pre-create + pre-extract (+chown)
+    assert dat_stat_calls["n"] == 1  # pre-extract identity check
 
 
 def test_symlinked_output_dir_refused(env, monkeypatch, capsys):
@@ -734,15 +759,15 @@ def test_json_path_replaced_midcapture_handled(env, monkeypatch, capsys):
     clean rc=3 error, not a traceback (restore still runs)."""
     from xdna_trace.cli import build_parser
 
-    real_open = record._safe_open_write
-    json_path = env.prefix + ".json"
+    real_open = record._open_artifact
+    json_name = os.path.basename(env.prefix + ".json")
 
-    def open_spy(path, *a, **kw):
-        if path == json_path:
+    def open_spy(dir_fd, name, *a, **kw):
+        if name == json_name:
             raise FileExistsError(17, "planted")
-        return real_open(path, *a, **kw)
+        return real_open(dir_fd, name, *a, **kw)
 
-    monkeypatch.setattr(record, "_safe_open_write", open_spy)
+    monkeypatch.setattr(record, "_open_artifact", open_spy)
     args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "0.2"])
     rc = record.main(args)
     assert rc == 3
@@ -779,15 +804,15 @@ def test_lock_released_on_dat_precreate_failure(env, monkeypatch, capsys):
     in-process (regression for the G2 class)."""
     from xdna_trace.cli import build_parser
 
-    real_open = record._safe_open_write
-    dat_path = env.prefix + ".dat"
+    real_create = record._create_artifact_fd
+    dat_name = os.path.basename(env.prefix + ".dat")
 
-    def open_spy(path, *a, **kw):
-        if path == dat_path:
+    def create_spy(dir_fd, name):
+        if name == dat_name:
             raise OSError(13, "denied")
-        return real_open(path, *a, **kw)
+        return real_create(dir_fd, name)
 
-    monkeypatch.setattr(record, "_safe_open_write", open_spy)
+    monkeypatch.setattr(record, "_create_artifact_fd", create_spy)
     args = build_parser().parse_args(["record", "-o", env.prefix, "--duration", "0.2"])
     assert record.main(args) == 2
     # lock must be free again: we can take it right now
@@ -900,3 +925,140 @@ def test_interrupt_before_workload_spawn_does_not_launch(env, monkeypatch):
     # trace-cmd start/stop were spawned; the workload was not
     assert not any(i and i[0].endswith("sh") for i in spawned), spawned
 
+# --- P1-1 / P1-2 security hardening ----------------------------------------
+
+
+def _clear_seams(monkeypatch):
+    for name in ("XDNA_TRACE_SYSFS_ROOT", "XDNA_TRACE_LOCK_PATH",
+                 "XDNA_TRACE_ACCEL_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_env_seams_ignored_for_root_and_honored_nonroot(monkeypatch):
+    monkeypatch.setenv("XDNA_TRACE_SYSFS_ROOT", "/fake/sys")
+    monkeypatch.setenv("XDNA_TRACE_LOCK_PATH", "/fake/lock")
+    monkeypatch.setenv("XDNA_TRACE_ACCEL_ROOT", "/fake/accel")
+    from xdna_trace import doctor
+
+    assert record._record_sysfs_root(euid=0) == "/sys/kernel/tracing"
+    assert record._record_lock_path(euid=0) == "/run/xdna-trace.lock"
+    assert tracepoints._sysfs_root(euid=0) == "/sys/kernel/tracing"
+    assert doctor._accel_root(euid=0) == "/dev/accel"
+
+    assert record._record_sysfs_root(euid=1000) == "/fake/sys"
+    assert record._record_lock_path(euid=1000) == "/fake/lock"
+    assert tracepoints._sysfs_root(euid=1000) == "/fake/sys"
+    assert doctor._accel_root(euid=1000) == "/fake/accel"
+
+    _clear_seams(monkeypatch)
+    assert record._record_sysfs_root(euid=1000) == "/sys/kernel/tracing"
+    assert record._record_lock_path(euid=1000) == "/run/xdna-trace.lock"
+    assert tracepoints._sysfs_root(euid=1000) == "/sys/kernel/tracing"
+    assert doctor._accel_root(euid=1000) == "/dev/accel"
+
+
+def test_trace_marker_symlink_refused(env):
+    target = env.tmp / "victim"
+    target.write_text("do-not-touch\n")
+    env.marker.unlink()
+    os.symlink(str(target), str(env.marker))
+    rc = _run_record(env, duration=0.2)
+    assert rc == 0
+    assert target.read_text() == "do-not-touch\n"
+
+
+def test_capture_lock_rejects_symlink_and_fifo(env, monkeypatch, capsys):
+    target = env.tmp / "lock-target"
+    target.write_text("keep\n")
+    link = env.tmp / "lock-symlink"
+    os.symlink(str(target), str(link))
+    fh, err = record._acquire_capture_lock(str(link))
+    assert fh is None and err and "capture lock" in err
+    assert target.read_text() == "keep\n"
+
+    fifo = env.tmp / "lock-fifo"
+    os.mkfifo(str(fifo))
+    fh, err = record._acquire_capture_lock(str(fifo))
+    assert fh is None and err and "not a regular file" in err
+
+    monkeypatch.setattr(record, "LOCK_PATH", str(link))
+    rc = _run_record(env, duration=0.2)
+    assert rc == 2
+    assert "in progress" not in capsys.readouterr().err
+
+
+def test_capture_lock_mode_is_0600(env):
+    lock = env.tmp / "fresh-lock"
+    fh, err = record._acquire_capture_lock(str(lock))
+    assert err is None and fh is not None
+    try:
+        assert stat.S_IMODE(os.stat(lock).st_mode) == 0o600
+    finally:
+        fh.close()
+
+
+def test_preexisting_root_owned_dir_leaves_artifacts_root_owned(
+        env, monkeypatch, capsys):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+    real_open_dir = record._open_output_dir
+
+    def fake_open_dir(out_dir):
+        import types
+        fd, created, _st = real_open_dir(out_dir)
+        assert not created
+        return fd, created, types.SimpleNamespace(st_uid=0)
+
+    monkeypatch.setattr(record, "_open_output_dir", fake_open_dir)
+
+    def no_fchown(fd, uid, gid):
+        raise AssertionError("must not chown artifacts in a root-owned dir")
+
+    monkeypatch.setattr(record.os, "fchown", no_fchown)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "remain root-owned" in err
+
+
+def test_no_path_based_os_chown_remains(env, monkeypatch):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+
+    def fail_chown(*a, **kw):
+        raise AssertionError("path-based os.chown must not be called")
+
+    monkeypatch.setattr(record.os, "chown", fail_chown)
+    calls = _fchown_spy(monkeypatch)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 0
+    assert calls
+    import inspect
+    assert "os.chown" not in inspect.getsource(record)
+
+
+def test_power_sidecar_written_and_fchowned_while_fd_open(env, monkeypatch):
+    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_GID", "1000")
+
+    class FakeSampler:
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def write_sidecar(self, fh, clock):
+            fh.write('{"v": 1}\n')
+            return 1, 0
+
+    monkeypatch.setattr(record.power, "PowerSampler", FakeSampler)
+    calls = _fchown_spy(monkeypatch)
+    rc = _run_record(env, duration=0.2)
+    assert rc == 0
+    sidecar = env.outdir / "cap.power.jsonl"
+    assert sidecar.read_text().startswith('{"v": 1}')
+    sidecar_real = os.path.realpath(str(sidecar))
+    matching = [(p, u, g) for p, u, g in calls
+                if p and os.path.realpath(p) == sidecar_real]
+    assert matching and matching[0][1:] == (1000, 1000)

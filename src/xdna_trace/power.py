@@ -100,8 +100,9 @@ class PowerSampler:
     def write_sidecar(self, fh, clock):
         """Write the sidecar body to an already-opened file object.
 
-        record opens PREFIX.power.jsonl via _safe_open_write (root must
-        not follow a symlink planted by the dropped workload mid-run).
+        record opens PREFIX.power.jsonl through the output directory
+        fd (root must not follow a symlink planted by the dropped
+        workload mid-run).
         Header carries the FINAL clock dict (drift included).
         Returns (n_ok, n_err).
         """

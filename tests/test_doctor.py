@@ -259,3 +259,11 @@ def test_unprivileged_tracepoints_warn_never_fail(healthy, monkeypatch, capsys):
     assert tp["status"] == "warn", tp
     assert "sudo" in tp["fix"]
     assert report["verdict"] != "blocked"
+
+
+def test_accel_env_seam_ignored_for_root_and_honored_nonroot(monkeypatch):
+    monkeypatch.setenv("XDNA_TRACE_ACCEL_ROOT", "/fake/accel")
+    assert doctor._accel_root(euid=0) == "/dev/accel"
+    assert doctor._accel_root(euid=1000) == "/fake/accel"
+    monkeypatch.delenv("XDNA_TRACE_ACCEL_ROOT")
+    assert doctor._accel_root(euid=1000) == "/dev/accel"

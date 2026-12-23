@@ -9,11 +9,19 @@ probe is drift detection, not a dynamic parser.
 import os
 import re
 
-# Injectable root : tests and doctor's fixture checks
-# override via XDNA_TRACE_SYSFS_ROOT; default is the live tracefs.
-SYSFS_ROOT = os.environ.get(
-    "XDNA_TRACE_SYSFS_ROOT", "/sys/kernel/tracing"
-)
+from . import paths
+
+DEFAULT_SYSFS_ROOT = "/sys/kernel/tracing"
+
+
+def _sysfs_root(euid=None):
+    """Root ignores the test seam; non-root may inject a fake tree."""
+    return paths.seam_path("XDNA_TRACE_SYSFS_ROOT", DEFAULT_SYSFS_ROOT, euid)
+
+
+# Injectable root : tests and doctor's fixture checks override the
+# module attribute; environment seams are ignored for root.
+SYSFS_ROOT = _sysfs_root()
 
 SUBSYSTEM = "amdxdna"
 KNOWN_EVENTS = (
@@ -45,13 +53,14 @@ class TracepointDrift(Exception):
     expected set (never a silent misparse)."""
 
 
-def list_events(sysfs_root=SYSFS_ROOT):
+def list_events(sysfs_root=None):
     """Names of tracepoints under events/<SUBSYSTEM>/.
 
     Raises PermissionError when tracefs itself is unreadable (it is
     mode 0700 root:root on most distros) — the caller can distinguish
     that from a genuinely absent driver.
     """
+    sysfs_root = SYSFS_ROOT if sysfs_root is None else sysfs_root
     base = os.path.join(sysfs_root, "events", SUBSYSTEM)
     return sorted(
         d for d in os.listdir(base)
@@ -59,7 +68,7 @@ def list_events(sysfs_root=SYSFS_ROOT):
     )
 
 
-def probe(sysfs_root=SYSFS_ROOT):
+def probe(sysfs_root=None):
     """Check the amdxdna tracepoint set against KNOWN_EVENTS.
 
     Returns (formats, unknown): formats is a dict {event:
@@ -72,6 +81,7 @@ def probe(sysfs_root=SYSFS_ROOT):
     Raises TracepointDrift only for events the parser NEEDS that are
     missing — that breaks parsing outright.
     """
+    sysfs_root = SYSFS_ROOT if sysfs_root is None else sysfs_root
     try:
         found = list_events(sysfs_root)
     except PermissionError:

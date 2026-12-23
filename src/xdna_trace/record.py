@@ -51,6 +51,7 @@ import pwd
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -60,15 +61,28 @@ from . import parse, paths, power, tracepoints
 from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
 
-# Module-level so tests can inject a fake /sys root. The env override
-# keeps doctor and the commands reading the same
-# roots — they cannot disagree about what "present" means.
-SYSFS_ROOT = os.environ.get("XDNA_TRACE_SYSFS_ROOT", tracepoints.SYSFS_ROOT)
+# Module-level so tests can inject a fake /sys root. Root ALWAYS
+# uses the hardcoded default; the env seam is honored only when not
+# running as root. doctor and the commands read the same roots so
+# they cannot disagree about what "present" means.
+DEFAULT_SYSFS_ROOT = tracepoints.DEFAULT_SYSFS_ROOT
+DEFAULT_LOCK_PATH = "/run/xdna-trace.lock"
+
+
+def _record_sysfs_root(euid=None):
+    return paths.seam_path("XDNA_TRACE_SYSFS_ROOT", DEFAULT_SYSFS_ROOT, euid)
+
+
+def _record_lock_path(euid=None):
+    return paths.seam_path("XDNA_TRACE_LOCK_PATH", DEFAULT_LOCK_PATH, euid)
+
+
+SYSFS_ROOT = _record_sysfs_root()
 
 # Single-writer lock for global, destructive ftrace state. Two
 # concurrent records (or record vs perf/bpftrace fiddling with
 # tracefs) interleave save/enable/restore and trace-cmd reset.
-LOCK_PATH = os.environ.get("XDNA_TRACE_LOCK_PATH", "/run/xdna-trace.lock")
+LOCK_PATH = _record_lock_path()
 
 
 def _acquire_capture_lock(path=None):
@@ -76,14 +90,33 @@ def _acquire_capture_lock(path=None):
 
     Returns (lock_fh, error): (fh, None) on success, (None, None)
     when another capture holds the lock, (None, message) when the
-    lock cannot be used at all (read-only /run, odd permissions) —
-    callers must not treat that as 'capture in progress'.
+    lock cannot be used at all (read-only /run, odd permissions, a
+    symlink/FIFO/device at the lock path) — callers must not treat
+    that as 'capture in progress'.
     """
     path = LOCK_PATH if path is None else path
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-        fh = os.fdopen(fd, "w")
+        fd = os.open(
+            path,
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
     except OSError as exc:
+        return None, f"cannot open capture lock {path}: {exc}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            return None, (
+                f"cannot use capture lock {path}: not a regular file"
+            )
+        os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "r+")
+    except OSError as exc:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
         return None, f"cannot open capture lock {path}: {exc}"
     try:
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -241,12 +274,76 @@ def _run(argv, capture=False):
     return out
 
 
-def _safe_open_write(path):
-    """Open path for writing as root, refusing symlinks and existing
-    files (O_NOFOLLOW|O_CREAT|O_EXCL). A root tool must never follow a
-    pre-planted symlink to an arbitrary target."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    return os.fdopen(fd, "w", encoding="utf-8")
+_ARTIFACT_OPEN_FLAGS = (
+    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+)
+
+
+def _open_output_dir(out_dir):
+    """Open/create the output directory and keep a dir_fd.
+
+    All artifact creation and ownership changes are done relative to
+    this fd, never by path string. Returns (dir_fd, created, stat).
+    """
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+    created = not os.path.isdir(out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    dir_fd = os.open(out_dir, flags)
+    try:
+        st = os.fstat(dir_fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise NotADirectoryError(out_dir)
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd, created, st
+
+
+def _sudo_owner_ids():
+    """(uid, gid) to chown output artifacts to under sudo, or None."""
+    if os.geteuid() != 0:
+        return None
+    uid_s = os.environ.get("SUDO_UID")
+    gid_s = os.environ.get("SUDO_GID")
+    if not uid_s or not gid_s:
+        return None
+    try:
+        uid, gid = int(uid_s), int(gid_s)
+    except ValueError:
+        return None
+    if uid < 0 or gid < 0:
+        return None
+    return uid, gid
+
+
+def _fchown_fd(fd, owner):
+    """Best-effort fchown while fd is open; ownership is convenience."""
+    if owner is None:
+        return
+    try:
+        os.fchown(fd, owner[0], owner[1])
+    except OSError:
+        pass
+
+
+def _create_artifact_fd(dir_fd, name):
+    """Create a new artifact relative to dir_fd, refusing symlinks and
+    overwrites (O_NOFOLLOW|O_CREAT|O_EXCL)."""
+    return os.open(name, _ARTIFACT_OPEN_FLAGS, 0o644, dir_fd=dir_fd)
+
+
+def _open_artifact(dir_fd, name, chown_target=None):
+    """Open a new artifact via dir_fd, fchowning it while still open."""
+    fd = _create_artifact_fd(dir_fd, name)
+    try:
+        _fchown_fd(fd, chown_target)
+        return os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
 
 
 def _refuse_existing_outputs(dat, json_path, state_path, power_path):
@@ -273,6 +370,10 @@ _ENV_SCRUB = (
     "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH",
     "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME", "PYTHONINSPECT",
     "PYTHONBREAKPOINT", "PYTHONFAULTHANDLER", "PYTHONWARNINGS",
+    # test/root seams — the workload must not inherit privileged-path
+    # overrides even though root code ignores them independently
+    "XDNA_TRACE_SYSFS_ROOT", "XDNA_TRACE_LOCK_PATH",
+    "XDNA_TRACE_ACCEL_ROOT",
     # sudo's own bookkeeping — the workload is not sudo anymore
     "SUDO_COMMAND", "SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_PS1",
 )
@@ -307,21 +408,6 @@ def _sudo_target_ids():
         if uid != 0:
             return uid, gid
     return None, None
-
-def _chown_to_sudo_user(paths, out_dir=None):
-    """Chown output artifacts (and the output directory, when record
-    created it) back to the sudo-invoking user."""
-    uid_s = os.environ.get("SUDO_UID")
-    gid_s = os.environ.get("SUDO_GID")
-    if os.geteuid() == 0 and uid_s and gid_s:
-        for p in list(paths) + ([out_dir] if out_dir else []):
-            try:
-                if os.path.lexists(p):
-                    os.chown(p, int(uid_s), int(gid_s),
-                             follow_symlinks=False)
-            except (OSError, ValueError):
-                pass  # ownership is convenience, never worth failing on
-
 
 def _run_workload(cmd, duration):
     """Run the user's workload (privileges dropped) or sleep it out.
@@ -444,8 +530,12 @@ def main(args):
     dat = prefix + DAT_SUFFIX
     json_path = prefix + JSON_SUFFIX
     state_path = prefix + STATE_SUFFIX
-
     power_path = prefix + power.POWER_SUFFIX
+    base_name = os.path.basename(os.path.abspath(prefix))
+    dat_name = base_name + DAT_SUFFIX
+    json_name = base_name + JSON_SUFFIX
+    state_name = base_name + STATE_SUFFIX
+    power_name = base_name + power.POWER_SUFFIX
     if _refuse_existing_outputs(dat, json_path, state_path, power_path):
         return 2
 
@@ -474,9 +564,40 @@ def main(args):
             f"linked work dir), pass its resolved path instead",
             file=sys.stderr,
         )
+        lock_fh.close()
         return 2
-    out_dir_created = not os.path.isdir(out_dir)
-    os.makedirs(out_dir, exist_ok=True)
+    try:
+        dir_fd, out_dir_created, dir_stat = _open_output_dir(out_dir)
+    except OSError as exc:
+        print(f"error: cannot open output directory {out_dir}: {exc}",
+              file=sys.stderr)
+        lock_fh.close()
+        return 2
+
+    chown_owner = _sudo_owner_ids()
+    artifact_owner = None
+    if chown_owner is not None:
+        uid, gid = chown_owner
+        if out_dir_created:
+            try:
+                os.fchown(dir_fd, uid, gid)
+                artifact_owner = chown_owner
+            except OSError as exc:
+                print(
+                    f"warning: cannot chown created output directory "
+                    f"{out_dir} to uid {uid}: {exc}; artifacts will "
+                    "remain root-owned",
+                    file=sys.stderr,
+                )
+        elif dir_stat.st_uid == uid:
+            artifact_owner = chown_owner
+        else:
+            print(
+                f"note: output directory {out_dir} is owned by uid "
+                f"{dir_stat.st_uid}, not invoking user uid {uid}; "
+                "output artifacts will remain root-owned",
+                file=sys.stderr,
+            )
 
     # drift check (live mode only): fail before touching
     # state when parser-required events are missing; warn on unknown
@@ -485,6 +606,7 @@ def main(args):
         _, unknown_events = tracepoints.probe(SYSFS_ROOT)
     except tracepoints.TracepointDrift as exc:
         print(f"error: {exc}", file=sys.stderr)
+        os.close(dir_fd)
         lock_fh.close()
         return 2
     if unknown_events:
@@ -512,10 +634,17 @@ def main(args):
             f"error: cannot read tracepoint state under {SYSFS_ROOT}: {exc}",
             file=sys.stderr,
         )
+        os.close(dir_fd)
         lock_fh.close()
         return 2
-    with _safe_open_write(state_path) as fh:
-        json.dump(state, fh, indent=1, sort_keys=True)
+    try:
+        with _open_artifact(dir_fd, state_name, artifact_owner) as fh:
+            json.dump(state, fh, indent=1, sort_keys=True)
+    except OSError as exc:
+        print(f"error: cannot write {state_path}: {exc}", file=sys.stderr)
+        os.close(dir_fd)
+        lock_fh.close()
+        return 2
 
     # Pre-create the .dat so trace-cmd extract cannot be aimed at a
     # symlink planted during the (possibly minutes-long) workload.
@@ -526,11 +655,16 @@ def main(args):
     # at directories writable by untrusted users.
     dat_created = False
     try:
-        _safe_open_write(dat).close()
+        dat_fd = _create_artifact_fd(dir_fd, dat_name)
+        try:
+            dat_stat = os.fstat(dat_fd)
+            _fchown_fd(dat_fd, artifact_owner)
+        finally:
+            os.close(dat_fd)
         dat_created = True
-        dat_stat = os.stat(dat, follow_symlinks=False)
     except OSError as exc:
         print(f"error: cannot create {dat}: {exc}", file=sys.stderr)
+        os.close(dir_fd)
         lock_fh.close()
         return 2
 
@@ -558,14 +692,31 @@ def main(args):
         # bracket the capture with trace_marker events whose wall/mono
         # we know exactly; parse computes the true offset from them.
         try:
-            marker_fh = open(os.path.join(SYSFS_ROOT, "trace_marker"), "w")
-            marker_fh.write(
-                f"XDNA-TRACE-MARK wall={time.time_ns()} "
-                f"mono={time.monotonic_ns()}\n"
+            marker_fd = os.open(
+                os.path.join(SYSFS_ROOT, "trace_marker"),
+                os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
             )
-            marker_fh.flush()
         except OSError:
             marker_fh = None
+        else:
+            try:
+                marker_fh = os.fdopen(marker_fd, "w")
+            except OSError:
+                os.close(marker_fd)
+                marker_fh = None
+        if marker_fh is not None:
+            try:
+                marker_fh.write(
+                    f"XDNA-TRACE-MARK wall={time.time_ns()} "
+                    f"mono={time.monotonic_ns()}\n"
+                )
+                marker_fh.flush()
+            except OSError:
+                try:
+                    marker_fh.close()
+                except OSError:
+                    pass
+                marker_fh = None
         workload_rc = _run_workload(cmd, args.duration)
 
         if marker_fh is not None:
@@ -628,7 +779,7 @@ def main(args):
         trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
         trace["clock"]["journal_tz_name"] = list(time.tzname)
         try:
-            with _safe_open_write(json_path) as fh:
+            with _open_artifact(dir_fd, json_name, artifact_owner) as fh:
                 parse.dump(trace, fh)
         except OSError as exc:
             raise TraceCmdError(
@@ -680,43 +831,52 @@ def main(args):
                 print(f"  {f}", file=sys.stderr)
             if exit_code == 0:
                 exit_code = 3
-        _chown_to_sudo_user([json_path, dat, state_path],
-                            out_dir if out_dir_created else None)
         # v0.6.0: power sidecar — written with the final clock dict;
         # on early failure (before tracing started) there are no
         # samples, so the file is only written when sampling began.
         if sampler_started:
             try:
-                with _safe_open_write(power_path) as fh:
+                with _open_artifact(dir_fd, power_name) as fh:
                     n_ok, n_err = sampler.write_sidecar(fh, clock)
+                    if n_ok:
+                        _fchown_fd(fh.fileno(), artifact_owner)
                 if n_err:
                     print(
                         f"warning: {n_err} power sample(s) failed "
                         "(recorded in the sidecar)",
                         file=sys.stderr,
                     )
-                if n_ok:
-                    _chown_to_sudo_user([power_path])
-                else:
-                    os.unlink(power_path)
+                if not n_ok:
+                    os.unlink(power_name, dir_fd=dir_fd)
             except OSError as exc:
                 print(f"warning: cannot write {power_path}: {exc} — "
                       "energy figures will be unavailable",
                       file=sys.stderr)
         if marker_fh is not None:
             marker_fh.close()
-        lock_fh.close()
         if (dat_created and not started
-                and exit_code in (3, 130)
-                and not os.path.lexists(prefix + JSON_SUFFIX)):
+                and exit_code in (3, 130)):
             # a failed capture leaves the pre-created empty .dat behind
             # only if nothing replaced it; remove our empty file to
             # avoid confusing recover/refuse logic on re-run
             try:
-                if os.stat(dat, follow_symlinks=False).st_size == 0:
-                    os.unlink(dat)
+                try:
+                    os.stat(json_name, dir_fd=dir_fd,
+                            follow_symlinks=False)
+                    json_exists = True
+                except FileNotFoundError:
+                    json_exists = False
+                if not json_exists:
+                    st = os.stat(dat_name, dir_fd=dir_fd,
+                                 follow_symlinks=False)
+                    if ((st.st_dev, st.st_ino)
+                            == (dat_stat.st_dev, dat_stat.st_ino)
+                            and st.st_size == 0):
+                        os.unlink(dat_name, dir_fd=dir_fd)
             except OSError:
                 pass
+        os.close(dir_fd)
+        lock_fh.close()
 
     if _interrupted_sig is not None and exit_code in (0, 3, 4):
         exit_code = 128 + _interrupted_sig
