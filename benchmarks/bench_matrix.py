@@ -154,7 +154,7 @@ def extract_five(correlated_path, journal_path, prefix):
     if req is None:
         return None
     usage = parse_telemetry(journal_path) or {}
-    _, samples = power.load_sidecar(prefix + power.POWER_SUFFIX)
+    _, samples, _clks = power.load_sidecar(prefix + power.POWER_SUFFIX)
     in_win = [p for t, p in samples
               if req["start_ns"] / 1000 <= t <= req["end_ns"] / 1000]
     # derived here (not correlate): the token count comes from the

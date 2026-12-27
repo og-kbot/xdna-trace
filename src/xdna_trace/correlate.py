@@ -277,7 +277,7 @@ def main(args):
     sc = power_mod.find_sidecar(args.trace)
     if sc:
         try:
-            _, samples = power_mod.load_sidecar(sc)
+            _, samples, _clks = power_mod.load_sidecar(sc)
         except (
             ValueError, RecursionError, OSError, TypeError, OverflowError
         ) as exc:

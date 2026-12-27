@@ -136,6 +136,8 @@ can exceed 100% when hardware contexts overlap. The per-lane lines
 below it are each capped at 100%:
 
 ```
+Frame:              tool 0.10.x | kernel 6.14.5 | trace-cmd 3.4.0
+                    NPU clk over window: p10/p50/p90 1261/1267/1267 MHz (484 sidecar samples)
 NPU busy:           161.3%  (job run->signaling-fence pairs / window; aggregate, lanes below)
   lane hwctx.200001.15: 68.8%  (254 jobs)
   lane hwctx.200001.11: 28.3%  (127 jobs)
@@ -145,6 +147,17 @@ Mailbox IRQ:        382            (1.00 per job)
 Trace window:       3.235 s
 Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.200001.11 (127)
 ```
+
+The `Frame:` section (spec: docs/FRAME-SPEC.md) discloses the capture
+conditions every number below it sits in; aggregate busy can exceed
+100% when hardware contexts overlap (the per-lane lines below are
+interval-union per hwctx, each <=100%): tool/kernel/trace-cmd
+versions, device identity (PCI id, firmware version), the tracepoints
+enabled, the NPU clock distribution over the window (p10/p50/p90 from
+the power sidecar — the fact that makes cross-run utilization
+comparisons honest), and one fixed definitions line. It carries no
+hostname or username. Pre-frame traces (tool < 0.10) disclose the
+absence instead of backfilling.
 
 - Aggregate busy may exceed 100%: it sums job durations over the
   window, and jobs overlap across hardware contexts. The

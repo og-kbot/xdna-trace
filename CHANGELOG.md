@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- report/record: frame disclosure block (spec:
+  docs/FRAME-SPEC.md). `record` writes a `frame` dict into the trace
+  JSON — tool/kernel/trace-cmd versions, accel device, PCI id, sysfs
+  fw_version (best-effort, null when not exposed; never guessed),
+  tracepoints enabled (known + unknown newer-kernel events), power
+  sampling interval. `report` renders a `Frame:` section first, in
+  text and `--json` from the same dict, plus the NPU clock
+  distribution over the window (p10/p50/p90 nearest-rank from the
+  sidecar's `npu_clk_mhz` — hard feature: computed strictly, absence
+  disclosed with the reason, never silently omitted) and one shared
+  DEFINITIONS_NOTE constant ("event-derived, NOT FLOPs-vs-peak").
+  No hostname/username (test-asserted). Pre-frame traces disclose
+  `frame: null`; no backfill. One extra `trace-cmd --version` probe
+  at JSON-write time (invocation contract test updated to 6).
+  `load_sidecar` now returns (header, samples, clks); `nearest_rank`
+  hoisted to spans.py so latency and clock percentiles share one
+  definition. 6 new frame tests; 323 total, fully offline.
+
 - upstream: amdxdna tracepoint documentation patch v4 sent
   2026-12-21 (reply to Sashiko review of v3; corrects job-lifecycle
   execution contexts/ordering). Thread:

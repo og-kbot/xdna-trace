@@ -251,3 +251,153 @@ def test_report_deeply_nested_clock_clean_error(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "Traceback" not in err
     assert "error:" in err
+
+
+# --- Frame disclosure (docs/FRAME-SPEC.md) ----------------------------------
+
+import io
+import sys as _sys
+
+from xdna_trace.report import build_frame, fmt_frame
+
+
+def _trace_with_frame(frame=None):
+    """Minimal instant-event trace; optionally carries a frame block."""
+    return {
+        "traceEvents": [
+            {"name": "xdna_job", "ph": "i", "ts": 1.0, "pid": 1, "tid": -1,
+             "args": {"fence_ctx": 9, "fence_seqno": 1, "phase": "job run",
+                      "hwctx": "hwctx.1.1"}},
+            {"name": "xdna_job", "ph": "i", "ts": 2000.0, "pid": 1,
+             "tid": -1,
+             "args": {"fence_ctx": 9, "fence_seqno": 1,
+                      "phase": "signaling fence", "hwctx": "hwctx.1.1"}},
+        ],
+        "clock": {},
+        **({"frame": frame} if frame is not None else {}),
+    }
+
+
+def _sidecar(tmp_path, n=6, clk=1250, mhz_values=None):
+    """Write PREFIX.power.jsonl next to t.json; return (trace, clks)."""
+    tp = tmp_path / "t.power.jsonl"
+    lines = ['{"v":1,"clock":{"drift_ns":0},"interval_ms":250,"kernel":"t"}']
+    mhz_values = mhz_values or [clk] * n
+    clks = []
+    for k, m in enumerate(mhz_values):
+        ts = 100.0 + k * 100.0
+        lines.append(json.dumps({
+            "v": 1, "t_mono_ns": int(ts * 1000), "ts_trace_us": ts,
+            "power_mw": 2000, "npu_clk_mhz": m,
+        }, separators=(",", ":")))
+        clks.append((ts, m))
+    tp.write_text("\n".join(lines) + "\n")
+    return tmp_path / "t.json", clks
+
+
+def test_frame_absent_old_trace_disclosed(tmp_path, capsys):
+    """Acceptance 2: pre-frame traces get frame:null + disclosed line,
+    exit 0."""
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps(_trace_with_frame()))
+    rc = main(_args(str(p), json_flag=True))
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["frame"]["capture"] is None
+    rc2 = main(_args(str(p)))
+    assert rc2 == 0
+    assert "not recorded (pre-frame capture" in capsys.readouterr().out
+
+
+def test_frame_capture_rendered_verbatim(tmp_path, capsys):
+    """Acceptance 1: capture block passes through verbatim; JSON == text
+    facts."""
+    cap = {
+        "frame_version": 1, "tool_version": "0.10.0",
+        "kernel": "6.14.5", "trace_cmd": "3.4.0",
+        "accel_device": "/dev/accel/accel0", "pci_id": "0x1022:0x17f0",
+        "fw_version": "1.2.3", "tracepoints_enabled": ["xdna_job"],
+        "power_sampling": {"interval_ms": 250, "present": True},
+    }
+    p, clks = _sidecar(tmp_path)
+    p.write_text(json.dumps(_trace_with_frame(cap)))
+    rc = main(_args(str(p), json_flag=True))
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["frame"]["capture"] == cap
+    assert out["frame"]["npu_clk_mhz"] == {
+        "p10": 1250, "p50": 1250, "p90": 1250, "n": 6}
+    text_out = capsys
+    rc2 = main(_args(str(p)))
+    assert rc2 == 0
+    txt = text_out.readouterr().out
+    assert "tool 0.10.0 | kernel 6.14.5 | trace-cmd 3.4.0" in txt
+    assert "pci 0x1022:0x17f0 | fw 1.2.3" in txt
+    assert "tracepoints: xdna_job" in txt
+    assert "p10/p50/p90 1250/1250/1250 MHz (6 sidecar samples)" in txt
+
+
+def test_frame_clock_scattered_values(tmp_path):
+    """Clock stats are nearest-rank over the sidecar grid, not invented."""
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps(_trace_with_frame({})))
+    # clks through the module, as load_sidecar returns them
+    clks = [(i * 100.0, m) for i, m in enumerate(
+        [1100, 1150, 1200, 1250, 1300, 1400, 1500, 1600, 1700, 1800])]
+    f = build_frame({"frame": {}}, clks, True)
+    assert f["npu_clk_mhz"] == {
+        "p10": 1100, "p50": 1300, "p90": 1700, "n": 10}
+
+
+def test_frame_clock_absence_disclosed_with_reason(tmp_path, capsys):
+    """Hard feature, disclosed both ways: no sidecar vs empty-clock
+    sidecar — each states WHY."""
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps(_trace_with_frame({"tool_version": "x"})))
+    rc = main(_args(str(p)))
+    assert rc == 0
+    assert "clock not sampled" in capsys.readouterr().out
+    # sidecar present but every clock sample null
+    p2, _ = _sidecar(tmp_path / "sub" if False else tmp_path, mhz_values=[None] * 3) \
+        if False else (tmp_path / "u.json", [])
+    tp = tmp_path / "u.power.jsonl"
+    lines = ['{"v":1,"clock":{"drift_ns":0},"interval_ms":250,"kernel":"t"}']
+    for k in range(3):
+        ts = 100.0 + k * 100.0
+        lines.append(json.dumps({
+            "v": 1, "t_mono_ns": int(ts * 1000), "ts_trace_us": ts,
+            "power_mw": 2000, "npu_clk_mhz": None,
+        }, separators=(",", ":")))
+    tp.write_text("\n".join(lines) + "\n")
+    p2.write_text(json.dumps(_trace_with_frame({"tool_version": "x"})))
+    rc = main(_args(str(p2)))
+    assert rc == 0
+    assert "no NPU clock samples" in capsys.readouterr().out
+
+
+def test_frame_definitions_shared_constant():
+    """Acceptance 4: text and JSON render the SAME definitions string."""
+    f = build_frame({}, [], False)
+    assert f["definitions"] == __import__(
+        "xdna_trace.report", fromlist=["DEFINITIONS_NOTE"]
+    ).DEFINITIONS_NOTE
+    lines = fmt_frame(f)
+    assert any(f["definitions"] in ln for ln in lines)
+
+
+def test_frame_no_hostname_no_username(tmp_path, capsys):
+    """Acceptance 6: privacy — no hostname/username anywhere."""
+    import getpass, socket
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps(_trace_with_frame({
+        "tool_version": "0.10.0", "kernel": "6.14.5",
+        "trace_cmd": "3.4.0", "accel_device": "/dev/accel/accel0",
+        "pci_id": "0x1022:0x17f0", "fw_version": "9.9.9",
+        "tracepoints_enabled": ["xdna_job"],
+        "power_sampling": {"interval_ms": 250, "present": False},
+    })))
+    rc = main(_args(str(p)))
+    assert rc == 0
+    out = capsys.readouterr().out
+    for secret in (socket.gethostname(), getpass.getuser()):
+        assert secret not in out

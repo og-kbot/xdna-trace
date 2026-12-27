@@ -33,9 +33,20 @@ import math
 import os
 import sys
 
-from . import jsonio, paths, power as power_mod
+from . import jsonio, paths, power as power_mod, spans
 
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
+
+# The frame's definitions line (FRAME-SPEC.md): ONE string, rendered
+# into both the text and --json output so note and number cannot
+# drift. "Event-derived, NOT FLOPs-vs-peak" is deliberate: the XDNA2
+# grid config is not public, so no peak is claimed.
+DEFINITIONS_NOTE = (
+    "busy = sum(job run->fence) / window (aggregate, lanes overlap); "
+    "per-lane = interval-union per hwctx (<=100%); latency = per-job; "
+    "percentiles nearest-rank; event-derived, NOT FLOPs-vs-peak"
+)
+FRAME_VERSION_NOTE = "frame: not recorded (pre-frame capture; xdna-trace < 0.10)"
 
 # Input size cap (documented in SECURITY.md); module-level alias is
 # inspectable/monkeypatchable by callers/tests.
@@ -43,10 +54,9 @@ MAX_JSON_BYTES = jsonio.MAX_JSON_BYTES
 
 
 def _nearest_rank(sorted_vals, pct):
-    if not sorted_vals:
-        return None
-    rank = max(1, math.ceil(pct / 100.0 * len(sorted_vals)))
-    return sorted_vals[rank - 1]
+    # delegates to the shared spans.nearest_rank — one percentile
+    # definition everywhere (report latency and power clock stats)
+    return spans.nearest_rank(sorted_vals, pct)
 
 
 def _union_duration_us(intervals):
@@ -201,8 +211,79 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
     return summary
 
 
+def build_frame(trace, clks, sidecar_present):
+    """Assemble the frame disclosure dict (FRAME-SPEC.md).
+
+    `trace['frame']` is the verbatim record-time capture block (None
+    for pre-frame traces — disclosed, never backfilled). `clks` are
+    the sidecar's (ts, mhz) samples; the clock line is a HARD part of
+    the frame: computed whenever the sidecar yields samples, and its
+    absence — no sidecar, or a sidecar with no readable clock samples
+    — is stated with the reason, never silently omitted.
+    """
+    raw = trace.get("frame")
+    capture = dict(raw) if isinstance(raw, dict) else None
+    stats = power_mod.clock_stats(clks)
+    if stats is not None:
+        clk_note = None
+    elif not sidecar_present:
+        clk_note = "no power sidecar for this capture — clock not sampled"
+    else:
+        clk_note = "power sidecar present but yielded no NPU clock samples"
+    return {
+        "capture": capture,
+        "npu_clk_mhz": stats,
+        "npu_clk_note": clk_note,
+        "definitions": DEFINITIONS_NOTE,
+    }
+
+
+def fmt_frame(frame):
+    """Human format for the frame — FIRST section of report output,
+    so every number below is read inside the frame."""
+    lines = []
+    cap = frame.get("capture")
+    if cap is None:
+        lines.append(f"Frame:              {FRAME_VERSION_NOTE}")
+    else:
+        def _s(v):
+            return str(v) if v is not None else "n/a"
+        lines.append(
+            f"Frame:              tool {_s(cap.get('tool_version'))} | "
+            f"kernel {_s(cap.get('kernel'))} | "
+            f"trace-cmd {_s(cap.get('trace_cmd'))}"
+        )
+        lines.append(
+            f"                    device {_s(cap.get('accel_device'))} | "
+            f"pci {_s(cap.get('pci_id'))} | fw {_s(cap.get('fw_version'))}"
+        )
+        tps = cap.get("tracepoints_enabled")
+        tp = ", ".join(tps) if tps else "n/a"
+        lines.append(f"                    tracepoints: {tp}")
+    clk = frame.get("npu_clk_mhz")
+    if clk is not None:
+        lines.append(
+            f"                    NPU clk over window: "
+            f"p10/p50/p90 {clk['p10']}/{clk['p50']}/{clk['p90']} MHz "
+            f"({clk['n']} sidecar samples)"
+        )
+    else:
+        lines.append(f"                    NPU clk: {frame['npu_clk_note']}")
+    lines.append(f"                    definitions: {frame['definitions']}")
+    return lines
+
+
 def _fmt(summary):
     lines = []
+    # frame is a HARD section of report output (FRAME-SPEC.md); direct
+    # summarize() callers get the disclosed absence, not a KeyError
+    frame = summary.get("frame") or {
+        "capture": None,
+        "npu_clk_mhz": None,
+        "npu_clk_note": "n/a (frame not computed by this call)",
+        "definitions": DEFINITIONS_NOTE,
+    }
+    lines.extend(fmt_frame(frame))
     lines.append(
         f"NPU busy:           {summary['busy_pct']:.1f}%"
         f"  ({BUSY_WINDOW_NOTE}"
@@ -332,11 +413,15 @@ def main(args):
             path, MAX_JSON_BYTES, desc="trace JSON"
         )
         # v0.6.0: power sidecar is enrichment — absent => warn, never fail
+        # (the frame's clock line DISCLOSES the absence — hard feature,
+        # FRAME-SPEC.md — but report still exits 0)
         samples = None
+        clks = None
         sc = power_mod.find_sidecar(path)
+        sidecar_present = sc is not None
         if sc:
             try:
-                _, samples = power_mod.load_sidecar(sc)
+                _, samples, clks = power_mod.load_sidecar(sc)
             except (
                 ValueError, TypeError, KeyError, UnicodeDecodeError,
                 RecursionError, OSError, OverflowError,
@@ -396,6 +481,7 @@ def main(args):
             completion_tokens=completion_tokens,
             decode_span_us=decode_span_us,
             request_spans_us=request_spans_us)
+        summary["frame"] = build_frame(trace, clks, sidecar_present)
     except (
         ValueError, TypeError, KeyError, UnicodeDecodeError,
         RecursionError, OSError, OverflowError,
