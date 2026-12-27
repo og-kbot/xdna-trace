@@ -22,7 +22,12 @@ vetoed on sight (session precedent: the frame-spec detour).
 
 ## xdna-trace candidates
 
-### CAND-1 — Driver-queue vs device-time split
+### CAND-1 — Driver-queue vs device-time split — SHIPPED 2026-12-27
+- Implemented: commits 8ec5454 + 997be95; spec docs/CAND1-SPEC.md;
+  glm-5.4 review approve-with-nits, nits fixed; 333 tests pass.
+  Real-capture validation: anomaly tripwire fired on the 120 s capture
+  (2 fence-without-sent) — plausible trace-cmd event loss; per spec,
+  'report this trace'.
 - Source: LITERATURE-NOTES §[7] (tracepoint inventory; `sent to device`
   phase, already captured by parse.py, unused by report).
 - Use case: blame a slow token to host submission (run→sent) vs
