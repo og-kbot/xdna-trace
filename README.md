@@ -143,6 +143,9 @@ NPU busy:           161.3%  (job run->signaling-fence pairs / window; aggregate,
   lane hwctx.200001.11: 28.3%  (127 jobs)
 Jobs:               381  (dispatch 117.8/s)
 Latency p50/p95/max 16.32 / 17.80 / 18.33 ms
+Split (complete jobs): submit p50/max 0.023/0.071 ms
+                       device p50/p95/max 15.70/17.76/18.15 ms
+No-fence jobs:         2  (failed submit or trace truncation — indistinguishable)
 Mailbox IRQ:        382            (1.00 per job)
 Trace window:       3.235 s
 Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.200001.11 (127)

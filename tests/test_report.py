@@ -544,3 +544,57 @@ def test_e4_ignores_sent_ts_additive_key(trace_json):
     assert json.dumps(section_new, sort_keys=True) == json.dumps(
         section_old, sort_keys=True)
     assert note_new == note_old
+
+
+def test_split_stray_classes_counted_and_disclosed(tmp_path):
+    """Review amendment (CAND1-SPEC): sent+fence without run (head
+    truncation) and run-without-sent (dropped event) must be counted
+    and disclosed — a job may not vanish from every number."""
+    from xdna_trace import report as report_mod
+    ev = [
+        {"name": "xdna_job", "ph": "i", "ts": 1.0, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 1, "fence_seqno": 1, "phase": "job run",
+                  "hwctx": "hwctx.1.1"}},
+        {"name": "xdna_job", "ph": "i", "ts": 2000.0, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 1, "fence_seqno": 1,
+                  "phase": "sent to device", "hwctx": "hwctx.1.1"}},
+        {"name": "xdna_job", "ph": "i", "ts": 3000.0, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 1, "fence_seqno": 1,
+                  "phase": "signaling fence", "hwctx": "hwctx.1.1"}},
+        # head-truncated: sent+fence, no run
+        {"name": "xdna_job", "ph": "i", "ts": 1.5, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 2, "fence_seqno": 2,
+                  "phase": "sent to device", "hwctx": "hwctx.1.1"}},
+        {"name": "xdna_job", "ph": "i", "ts": 2.5, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 2, "fence_seqno": 2,
+                  "phase": "signaling fence", "hwctx": "hwctx.1.1"}},
+        # run-only: dropped sent event
+        {"name": "xdna_job", "ph": "i", "ts": 3.0, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 3, "fence_seqno": 3, "phase": "job run",
+                  "hwctx": "hwctx.1.1"}},
+    ]
+    s = report_mod.summarize({"traceEvents": ev, "clock": {}})
+    assert s["split"]["n_complete"] == 1
+    assert s["split"]["n_no_run"] == 1
+    assert s["split"]["n_run_only"] == 1
+    text = report_mod._fmt(s)
+    assert "head-truncated" in text and "run-only" in text
+    # jobs counted = complete + all disclosed strays
+    assert s["jobs"] == 1  # busy/latency base unchanged
+
+
+def test_split_zero_complete_with_sent_renders_n_a(tmp_path):
+    """Sent events present but zero complete jobs -> n/a fields, no
+    crash (mirror of test_report_text_survives_zero_job_pairs)."""
+    from xdna_trace import report as report_mod
+    ev = [
+        {"name": "xdna_job", "ph": "i", "ts": 1.0, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 9, "fence_seqno": 1, "phase": "job run",
+                  "hwctx": "hwctx.1.1"}},
+        {"name": "xdna_job", "ph": "i", "ts": 2.0, "pid": 1, "tid": -1,
+         "args": {"fence_ctx": 9, "fence_seqno": 1,
+                  "phase": "sent to device", "hwctx": "hwctx.1.1"}},
+    ]
+    s = report_mod.summarize({"traceEvents": ev, "clock": {}})
+    text = report_mod._fmt(s)
+    assert "submit p50/max n/a/n/a ms" in text

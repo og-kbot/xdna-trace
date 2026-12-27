@@ -1,9 +1,16 @@
 # CAND-1 spec — submit vs device time split (driver-queue vs device)
 
-*Status: draft — operator sign-off pending (2026-12-27). Backlog ref:
-docs/BACKLOG.md CAND-1 (verdict SPEC-NOW). Evidence: docs/LITERATURE-
-NOTES.md §[7] + docs/HARVEST-DIFF.md §2 (pass-B-only semantics, adopted);
-emission facts re-verified against torvalds/linux master
+*Status: implemented (2026-12-27; commit 8ec5454, glm-5.4 review
+approved-with-nits, nits fixed in-session same day). Amendment from
+review: two stray pair classes the spec originally left uncounted —
+sent+fence WITHOUT run (capture opened mid-job) and run WITHOUT sent
+in a sent-bearing trace (dropped event) — are now counted and
+disclosed (`n_no_run`, `n_run_only`); JSON gains `anomaly_note`
+(null when zero). All other review nits fixed (docstring wording,
+README example, zero-complete test). Backlog ref:
+docs/BACKLOG.md CAND-1 (SHIPPED). Evidence: docs/LITERATURE-
+NOTES.md §[7] + docs/HARVEST-DIFF.md §2 (pass-B-only semantics,
+adopted); emission facts re-verified against torvalds/linux master
 drivers/accel/amdxdna/aie2_ctx.c (file:line cites below are from the
 fetched master copy, /tmp/harvest-b/A5_ctx.c, 2026-12-27).*
 
@@ -59,6 +66,10 @@ phase exists for the same fence key. Three pair classes result:
   (disclosed ambiguity: failed submit vs truncated capture).
 - **anomaly**: fence without sent (should not happen per the source;
   counted under `n_anomaly` if it ever does — disclosed, never hidden).
+- **stray classes (review amendment)**: `n_no_run` = sent+fence without
+  run (capture opened mid-job — head-side analogue of no_fence) and
+  `n_run_only` = run without sent, in a sent-bearing trace (dropped
+  event). Both counted and disclosed; neither attributes any time.
 
 ### Output contract
 
@@ -77,7 +88,8 @@ No-fence jobs:         3  (failed submit or trace truncation — indistinguishab
 "split": {
   "submit_ms":   {"p50": 0.012, "max": 0.031},
   "device_ms":   {"p50": 16.31, "p95": 17.80, "max": 18.32},
-  "n_complete": 857, "n_no_fence": 3, "n_anomaly": 0
+  "n_complete": 857, "n_no_fence": 3, "n_anomaly": 0,
+  "n_no_run": 0, "n_run_only": 0, "anomaly_note": null
 }
 ```
 

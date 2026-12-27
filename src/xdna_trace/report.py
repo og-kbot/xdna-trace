@@ -3,7 +3,8 @@
 Job pairing rule:
 jobs are paired from `xdna_job` instant events keyed by fence
 (fence_ctx, fence_seqno); start = phase "job run", end = phase
-"signaling fence" (job completion). Busy % is strictly
+"signaling fence" (the firmware-response handler entry, emitted BEFORE
+dma_fence_signal — not the completion instant). Busy % is strictly
 sum(end - start) / trace window from these event pairs — never
 median * count. The trace window is last - first timestamp over all
 parsed instant events.
@@ -188,10 +189,13 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
         proc["hwctx"][d.get("hwctx")] = proc["hwctx"].get(d.get("hwctx"), 0) + 1
 
     # CAND-1: submit vs device time split (docs/CAND1-SPEC.md). One
-    # fence-keyed grouping (`groups` above), three pair classes:
-    # complete (run+sent+fence), no_fence (run+sent, no fence),
-    # anomaly (fence without sent). Old traces with zero sent events
-    # omit the section with a disclosed note, never invented.
+    # fence-keyed grouping (`groups` above), pair classes: complete
+    # (run+sent+fence), no_fence (run+sent, no fence), anomaly (fence
+    # without sent), plus the review-amendment stray classes n_no_run
+    # (sent+fence, no run: capture opened mid-job) and n_run_only
+    # (run without sent in a sent-bearing trace: dropped event) —
+    # counted and disclosed, never attributed time. Old traces with
+    # zero sent events omit the section with a disclosed note.
     any_sent = any("sent_ts" in d for d in groups.values())
     split = None
     split_note = None
@@ -210,6 +214,14 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
             d for d in groups.values()
             if "end" in d and "sent_ts" not in d
         ]
+        no_run = [
+            d for d in groups.values()
+            if "end" in d and "sent_ts" in d and "run" not in d
+        ]
+        run_only = [
+            d for d in groups.values()
+            if "run" in d and "sent_ts" not in d and "end" not in d
+        ]
         submit_ms = sorted(
             (d["sent_ts"] - d["run"]) / 1000.0 for d in complete)
         device_ms = sorted(
@@ -227,6 +239,11 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
             "n_complete": len(complete),
             "n_no_fence": len(no_fence),
             "n_anomaly": len(anomaly),
+            "n_no_run": len(no_run),
+            "n_run_only": len(run_only),
+            "anomaly_note": (
+                "fence without sent-to-device — unexpected per driver "
+                "source; report this trace" if anomaly else None),
             "definitions": SPLIT_DEFINITIONS_NOTE,
         }
 
@@ -405,8 +422,14 @@ def _fmt(summary):
         if sp["n_anomaly"] > 0:
             lines.append(
                 f"Anomaly jobs:          {sp['n_anomaly']}  "
-                "(fence without sent-to-device — unexpected per driver "
-                "source; report this trace)"
+                f"({sp['anomaly_note']})"
+            )
+        if sp["n_no_run"] or sp["n_run_only"]:
+            lines.append(
+                f"Partial jobs:          {sp['n_no_run']} head-truncated "
+                "(sent+fence, no run), "
+                f"{sp['n_run_only']} run-only (dropped sent) — counted, "
+                "never attributed time"
             )
         lines.append(
             f"Split definitions:     {sp['definitions']}"
