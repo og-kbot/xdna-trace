@@ -112,9 +112,15 @@ Rules per line:
 - **Definitions** are one fixed string, defined once as a module
   constant next to `BUSY_WINDOW_NOTE` and used by both text and JSON
   renderers (DRY — the note and the number cannot drift apart).
-  The "event-derived, NOT FLOPs-vs-peak" clause is deliberate: the
-  tool does not publish a TOPS peak it cannot measure (XDNA2 grid
-  config is not public — see FURTHER_READING [14]), so it says so.
+  The "event-derived, NOT FLOPs-vs-peak" clause is deliberate: trace
+  events carry durations, not MAC counts — a %-of-peak figure is not
+  computable from trace data, period. (Erratum, 2026-12-27: an earlier
+  draft justified the refusal via "XDNA2 grid config is not public";
+  the AIEHalide PACT '26 paper §5.1 publishes the grid — 4×8 = 32
+  tiles, 512 int8 MACs/cycle — and computes peaks from it, so that
+  rationale was wrong. The missing-FLOPs reason above is the real
+  one. Also corrected: the paper runs 16 of 20 XDNA cores — 4×4 of
+  the 4×5 array, one shim tile unavailable — not "16 of 32".)
 - **E4 / correlate sections** keep their own disclosures (already
   implemented); the frame is the shared header, not a replacement.
 
