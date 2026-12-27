@@ -7,8 +7,11 @@ candidate cites its evidence in docs/LITERATURE-NOTES.md (section refs).
 Nothing here is committed work — a candidate only moves to "spec'd" when
 it has its own spec file in docs/ and the operator signed off.
 
-Harvest status: 6 of 14 references read ([9][6][7][8][1][2]); remaining
-[3][4][5][10][11][12][13][14] delegated.
+Harvest status: COMPLETE — 14 of 14 references read and logged in
+docs/LITERATURE-NOTES.md (Tiers 1–2: [9][6][7][8][1][2]; Tiers 3–4:
+[3][4][5][10][11][12][13][14]). Errata logged: 5+ vs the original
+annotations across tiers. Spot-checks passed on headline numbers ([2]
+38.05 TOPS, [3] ridge points 101.0/33.7/25.2 FLOP/B).
 
 Framing (operator, 2026-12-27): xdna-trace is the framing device for the
 broader XDNA2 ecosystem research, not the only destination. Candidates may
@@ -36,6 +39,10 @@ vetoed on sight (session precedent: the frame-spec detour).
   leaves GEMV to future work); this measures it.
 - Cost: new optional metadata input + disclosed bounds computation;
   model omissions (firmware, DRAM latency, NoC) must be stated.
+  Tier 3–4 amendment: metadata should optionally include fusion/design
+  provenance (layer-by-layer vs fused, which memory level intermediates
+  live in) — [3] Table 2 shows the binding level (shim 101.0 vs MemTile
+  33.7 vs compute 25.2 FLOP/B ridge on XDNA2) depends on it.
 - Verdict: SPEC-NEXT (directly serves the bottleneck question).
 
 ### CAND-3 — Peak-basis disclosure in frame (amendment to FRAME-SPEC)
@@ -77,6 +84,30 @@ vetoed on sight (session precedent: the frame-spec detour).
   bench-markdown contribution to [2]'s authors / MLIR-AIE community.
 - Verdict: OPEN — depends on CAND-2 existing first.
 
+### SEP-3 — Job-shape fingerprint calibration (fused vs unfused)
+- Source: LITERATURE-NOTES §[3] (fusion level changes jobs-per-request
+  and binding level), §[11] (STEEL prefill design), §[13] (MLIR-AIR
+  155-line MHA, 373 vs 834 µs incl. dispatch) — plus the host NPU.
+- Use case: run controlled fused/unfused IRON/MLIR-AIR workloads on the
+  host NPU, capture with xdna-trace, and test whether job counts/lanes/
+  duration-scaling can fingerprint which mapping class ran — turning the
+  synthesis addendum's "hypothesis pending controlled measurements" into
+  a measured result. Feeds CAND-2 and possibly an upstream writeup.
+- Verdict: OPEN — first concrete use of the host-NPU testing capability;
+  needs a small spec (which designs, how many shapes, success criteria).
+
+### SEP-4 — Cross-paper calibration note (clocks and bases disagree)
+- Source: LITERATURE-NOTES errata: [1] 1.65 GHz vs [2] 1.8 GHz XDNA2
+  peak basis; [14] repeats "grid not public" + 1.5 GHz + 10–12 MB SRAM,
+  contradicting public geometry and [6]; [10] omits warmup; [2]
+  system-level numbers are 100-run wall-clock averages incl. dispatch.
+- Use case: a short standalone note (blog/upstream mail) documenting
+  that XDNA2 performance claims in the literature carry incompatible
+  peak bases — the exact CAND-3 discipline, pointed outward. Positions
+  xdna-trace's frame disclosure as the fix.
+- Verdict: OPEN — cheap, writing-only; do after CAND-3 so the tool
+  practices what the note preaches.
+
 ## Rejected / vetoed
 (none yet)
 
@@ -87,3 +118,8 @@ vetoed on sight (session precedent: the frame-spec detour).
   (commit 93b211f). Operator rule adopted: agent selection is the
   operator's call; primary source before digest; candidate without use
   case is vetoed.
+- 2026-12-27: harvest complete (14/14). Tiers 1–2 + 3–4 delegated to
+  builder (opencode deepseek-v4.1-flash; Tier 1 initially ran spark —
+  operator corrected agent selection, builder directed thereafter).
+  BACKLOG.md is the continuity artifact: this session accumulates and
+  triages; specs are farmed out, reviewed here, then committed.
