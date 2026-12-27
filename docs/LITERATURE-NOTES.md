@@ -311,3 +311,393 @@ future lane, not this substrate), or roofline-style modeling with the
 XDNA2 parameters from the architecture papers — the trace gives the
 measured time, the model gives the memory/compute attribution, and the
 two meet only through disciplined disclosure of peaks and assumptions.
+
+## [1] Architecture-Aware Models of AI Engines (ICPP '25) — status: read 2026-12-27
+
+Sources read: full 10-page paper, ACM DOI 10.1145/3754598.3754612,
+from the OSTI author copy (https://www.osti.gov/servlets/purl/3377165).
+The ACM full-text URL returned HTTP 403 (bot-blocked); the OSTI copy is
+the same ICPP '25 paper (pp. 531–540), with all tables/figures intact.
+Full title is "Architecture-Aware Models of AI Engines for
+High-Performance Matrix Matrix Multiplication" (Binder, Low, Low).
+Scope: AIE-ML (the architecture under XDNA/XDNA2), evaluated on
+Ryzen 7840HS (XDNA 1) and Ryzen AI HX 370 (XDNA 2), programmed via
+IRON / MLIR-AIE.
+
+Claims: existing CPU matrix-engine analytical models (Tukanov et al.)
+are insufficient for AIE-ML because local-memory load bandwidth, not
+just functional-unit latency, constrains register tiling; adding
+memory-structure, channel-bandwidth, latency, and array-level
+constraints yields actionable tiling/scheduling rules and near-peak
+GEMM kernels. Evaluated against AMD's MLIR-AIE reference implementation.
+
+Facts:
+
+- Architecture parameter table (Table 1, "Hardware parameters for
+  AIE-ML architectures"): XDNA / XDNA2 — R_vec vector regs 24/24;
+  R_acc accumulator regs 36/40; P_tiles compute tiles 16/32;
+  P_S2MM = 2/2; P_MM2S = 2/2; M_tiles memory tiles 4/8;
+  M_S2MM = M_MM2S = 6/6; I_tiles interface tiles 4/8;
+  I_S2MM = I_MM2S = 2/2; S channel bandwidth 4/8 B/cycle;
+  R main-memory read 16/16 B/cycle; W main-memory write 16/16 B/cycle.
+  Parameters sourced per paper from AIE-ML doc (AM020), compiler
+  assembly inspection, or microbenchmarks.
+- Compute tile (§2.1): VLIW (1 vector arithmetic + 2 load + 1 store
+  units), 256-bit vector and accumulator regs; wider operands by
+  grouping adjacent regs; 64 KB local scratchpad, 1 KB reserved for
+  stack → 63 KB usable for matrices (§3.3.3).
+- MMAC instruction table (Table 2): XDNA1 int8→int32 4×8×8 (A_v=1,
+  B_v=2, C_v=4, L_MMAC=2); int16→int64 4×4×4 (1,1,4,2);
+  bf16→fp32 4×8×4 (2,2,2,3). XDNA2 int8→int32 8×8×8 (2,2,8,2);
+  int16 4×4×8 (1,2,8,2); bf16/bfp16 8×8×8 (2,2,8,L_MMAC="*",
+  not specified). XDNA2 also adds bfp16 datapath (unused by authors).
+- Memory tile (§2.2): staging area for main-memory input/output,
+  broadcast/scatter/gather across compute tiles; 4D DMA addressing
+  vs 3D for compute/interface tiles; 6 in + 6 out channels each.
+- Interface tile (§2.3): 4/8 tiles with 2 in + 2 out channels each,
+  sharing R/W main-memory bandwidth; R/W exceed one channel's S, so
+  multiple streams are needed to saturate main memory.
+- Analytical model inputs (all needed to predict a kernel's cycles):
+  from Table 1/§2: R_vec, R_acc, P_tiles, P_S2MM, P_MM2S, M_tiles,
+  M_S2MM/M_MM2S, I_tiles, I_S2MM/I_MM2S, S, R, W; from Table 2:
+  MMAC shape m_v×k_v×n_v, register counts A_v/B_v/C_v, latency L_MMAC;
+  dtype byte sizes T_in/T_out; local-memory capacity 63 KB; plus
+  programmer-chosen/derived tiling: m_r, n_r, k_r, m_local, n_local,
+  k_local, grid m_g×n_g, algorithm (Stationary C or Stationary B),
+  and buffering factor (double vs single). Clock is not an input to
+  the cycle equations (§3–4); §5 converts cycles to peak by assuming
+  1 GHz (XDNA 1) and 1.65 GHz (XDNA 2).
+- Register-tile constraints (§3.1–3.2): (m_r·n_r)·C_v ≤ R_acc;
+  m_r·n_r ≥ L_MMAC; load hiding m_r·A_v + n_r·B_v ≤ m_r·n_r (Eq. 1);
+  input-register capacity k_r·(m_r·A_v + n_r·B_v) ≤ R_vec (Eq. 2).
+  Model conservatively ignores the 2 load units because bank conflicts
+  are not explicitly controllable.
+- Remote/local-memory model (§3.3): per-tile compute cycles
+  m_local·n_local·k_local / (m_v·k_v·n_v) (Eq. 3); Stationary C needs
+  m_local,n_local ≥ m_v·k_v·n_v·T_in / S (Eq. 4); Stationary B adds
+  n_local ≥ m_v·k_v·n_v·T_in/S and k_local ≥ m_v·k_v·n_v·T_out/S
+  (Eq. 5); double-buffered capacity inequalities ≤ 63 KB (§3.3.3).
+- Array model (§4): grid m_g×n_g with SUMMA-style row/col broadcast;
+  interface-channel pressure reduced by staging/broadcast/scatter/
+  gather through memory tiles (§4.2); main-memory constraints Eq. 6–10;
+  Stationary B is only usable when K < k_local under ObjectFIFO.
+- Could the model attribute a measured latency to memory-bound vs
+  compute-bound? In principle yes, but only if the measured kernel's
+  tiling/grid/algorithm/dtype are known: compute Eqs. 3/6–9 give a
+  compute-time lower bound, while Eqs. 4/5/7/10 give channel/main-memory
+  time lower bounds; the larger term identifies the binding resource.
+  From trace alone (job duration, no shape/tiling/dtype) it cannot:
+  xdna-trace does not observe M/K/N, dtype, m_r/n_r/k_local, grid,
+  or Stationary C/B choice. It also predicts cycles, not ERT/firmware/
+  dispatch overhead; comparing to measured job spans therefore bounds
+  the array part only.
+
+Numbers, with conditions (all from [1]; hardware = Ryzen 7840HS
+"XDNA 1" / Ryzen AI HX 370 "XDNA 2"; clock = 1.0 GHz / 1.65 GHz
+assumed for peak conversion, §5):
+
+- Table 1 parameter deltas: compute tiles 16→32; memory tiles 4→8;
+  interface tiles 4→8; accumulator regs 36→40; channel bandwidth S
+  4→8 B/cycle; main-memory R/W 16→16 B/cycle (unchanged).
+- Table 2 MMAC throughput shapes/latencies: as listed above; note
+  XDNA2 bf16 L_MMAC not reported.
+- Register-tile validation (Fig. 2, §5.1): k_local=256, single compute
+  tile, kernel efficiency = MMAC count / measured cycles; model-valid
+  green-border register tiles achieve 91–97% of peak MMAC throughput
+  (caption). Drops occur when output registers exceed R_acc; XDNA1
+  int8/bf16 with m_r=1 or n_r=1 fall to ~half throughput due to
+  two-load bandwidth, not observed on XDNA2 (512-bit loads).
+- Abstract headline accuracy: "up to 95% of compute peak" with data
+  in local memory and "above 90%" with data in main memory. The body
+  tabulates only selected cases (no 90%+ main-memory table in §5);
+  treat the main-memory figure as an abstract-level claim.
+- Single-tile remote-memory validation (Fig. 3, §5.2): int16, M≈N≈512
+  varying K=k_local, K=64..512, timed on host CPU, main memory assumed
+  not the bottleneck; Stationary C/B curves show memory-boundedness
+  for small tiles and larger-K gains for model-chosen tiles.
+- Small-K MMM (Fig. 4, §5.3.1; wall/attained peak vs shape; XDNA1
+  4×4 compute grid; XDNA2 2×16 grid): XDNA1 K=64 → up to 24% peak
+  int8, 25% bf16; K=128 → 50% int8/bf16, 89% int16; K=256 → 94%
+  int16, 82% int8, 89% bf16 (peak = 1 MMAC/cycle/core, all cores).
+  XDNA2 in §5.3.2 at local tile 120×64×64 reaches ~48% of peak.
+- Square MMM (Fig. 5, §5.3.2; XDNA1 4×4 grid, XDNA2 4×8 grid):
+  XDNA1 chosen m_local=n_local=96, k_local=56; XDNA2 240×4×120
+  hits Eq. 7 constraints only with k_local=4 (poor compute amortization),
+  while half-size 120×64×64 gives ~48% peak.
+- Evaluation stack (§5): MLIR-AIE, Ryzen AI Software v1.3.1, XRT
+  v2.19; measurement method for Fig. 2–5 not fully specified in paper
+  (Fig. 2 reports modeled/measured MMAC-per-cycle efficiency; no
+  warmup protocol stated). Peak basis: 1 MMAC/cycle per core, all
+  cores used, at 1.0/1.65 GHz.
+
+Gaps: no ERT/command-processor, DMA descriptor, or firmware timing in
+the model; no dispatch/host overhead; no measured model error table
+against real kernel latencies (accuracy is expressed as % of compute
+peak); no LLM attention/decoder shapes; no hardware counters or trace
+unit used; memory-system model treats main memory as aggregate R/W
+B/cycle, not DRAM latency/NoC contention, and flags this as future work
+(§6). Model needs shape/dtype/tiling metadata xdna-trace does not see.
+
+Feature candidates:
+
+1. Optional roofline-bound annotation for correlated captures (use case:
+   explain why a job's latency changes across models/quantization) —
+   if the user supplies dtype and layer GEMM dims (M,K,N) as workload
+   metadata, compute a disclosed cycle lower bound from Table 1/Table 2
+   and classify memory-bound vs compute-bound; never inferred from
+   trace alone, always labeled external-metadata-derived.
+2. "Shape-vs-duration" sanity check in report (use case: flag jobs far
+   above the array roofline lower bound as orchestration/scheduling
+   overhead candidates) — same metadata input; residual = measured
+   sent→fence minus max(compute_bound, memory_bound) per job, with the
+   model's omissions (firmware, NoC, DRAM latency) disclosed as the
+   explanation for positive residuals.
+3. Frame disclosure of peak assumption (use case: make any future
+   %-of-peak figure honest) — adopt Table 1 peak basis (cores × MMAC/
+   cycle × clock) alongside clock distribution; directly aligned with
+   FRAME-SPEC's "not FLOPs-vs-peak" caveat.
+
+Errata/notes (vs FURTHER_READING [1] annotation): the annotation's
+parameter delta matches Table 1 exactly (compute tiles 16→32, memory
+tiles 4→8, acc regs 36→40, channel bandwidth 4→8 B/cycle), with two
+nuances: (a) "compute tiles 16" is the model's usable tile count, not
+the physical XDNA core count — [2] §3.1 and the kernel doc give XDNA a
+4×5 = 20-core array, and [2] §4.2.1 explains the last column has no
+ShimTile so 4×4 is used; the paper's Table 1 silently encodes that
+16-tile usable grid. (b) "roofline-style models" is loose: the paper
+is an inequality-based analytical tiling/bandwidth model, not a
+roofline plot; its accuracy is "91–97% of peak MMAC throughput" for
+the register-tile model (Fig. 2) and "up to 95% local / >90% main
+memory" in the abstract, not a general per-kernel latency predictor.
+Paper title is longer than the annotation's short title. The ACM page
+is bot-blocked; this read was the OSTI PDF author copy.
+
+## [2] GEMM Across Ryzen AI Generations (arXiv) — status: read 2026-12-27
+
+Sources read: full HTML v1 of arXiv:2512.13282
+(https://arxiv.org/html/2512.13282v1), submitted 2025-12-15; arXiv
+lists only v1. Actual title: "Striking the Balance: GEMM Performance
+Optimization Across Generations of Ryzen™ AI NPUs" (Taka, Roesti,
+Melber, Vasireddy, Denolf, Marculescu; UT Austin + AMD). To get the
+mechanical trace-unit access path, followed the paper's own refs to
+the MLIR-AIE programming guide §4a/§4b ("Timers" and "Trace",
+Xilinx/mlir-aie main branch) and noted where the paper itself is silent.
+
+Claims: a common analytical + profiling methodology optimizes GEMM on
+XDNA and XDNA2; tiling is chosen by single-core compute/DMA inequalities
+and then balanced against system-level DRAM bandwidth; exploiting
+multi-dimensional DMA layout transforms, contiguous k_mt loads, output
+stationary mapping, and overlapped BD reconfiguration reaches
+state-of-the-art int8/bf16 GEMM throughput on both generations.
+
+Facts — data movement / command-processor model:
+
+- Architecture (§3.1, Fig. 1): XDNA 20 compute cores in 4×5 array;
+  XDNA2 32 cores in 4×8; CompTile L1 = 64 KB/tile; MemTile L2 =
+  512 KB/tile; ShimTiles form the DRAM interface row; DMAs exist in
+  all tile types, connected via configurable stream switches; an
+  on-chip command processor schedules/orchestrates data movement and
+  kernel/switch/DMA (re)configuration at runtime. (No command-processor
+  instruction set or driver interface is documented.)
+- DMA channels (§3.2): CompTile and ShimTile each have 2 MM2S + 2 S2MM
+  channels; MemTile has 6 MM2S + 6 S2MM. Source MM2S reads memory and
+  pushes to stream switches; destination S2MM writes stream to memory.
+  Transfers are programmed as buffer descriptors (BDs) containing
+  size, addresses, and lock acquire/release; hardware lock units
+  synchronize DMA with cores/DRAM. CompTile/ShimTile support 3D
+  addressing, MemTile supports 4D; address generation is at 32-bit
+  granularity, so sub-32-bit element layout changes need core shuffle
+  instructions (§4.3).
+- Measured job-shape explanation (§4.2–4.4, Fig. 3, 5): output-stationary
+  mapping; inputs double-buffered in L1 and L2, output C single-buffered
+  in L1; A broadcast across array rows, B across columns; MemTiles
+  stage/broadcast inputs and gather four output C tiles per column before
+  ShimTile write-out (MemTiles have 6 S2MM channels vs ShimTile 2).
+  Each ShimTile has a sequential input task queue and 16 BDs; a BD task
+  emits a completion token the command processor waits on to synchronize
+  DRAM transfers (§4.4). Steady-state design keeps 15/16 BDs live and
+  reconfigured retired BDs only after output-BD completion.
+- Single-core model (§4.5.1, Eqs. 1–5): C_comp = m_ct·k_ct·n_ct /
+  (eff·peak_MACs); CA_comm/CB_comm = tile bytes / DMA_BW; compute-bound
+  constraint C_comp ≥ {CA_comm, CB_comm}; L1 capacity with 63 KB
+  usable (64 KB − 1 KB stack), double-buffered A/B + single-buffered C.
+  System model (§4.5.2, Eqs. 6–10): DRAM reads A_mem = M·K·N·ty(A)/
+  (n_ct·n_cols), B_mem = M·K·N·ty(B)/(m_ct·m_rows), C_mem = M·N·ty(C);
+  T_comp = 2·M·K·N/(eff·peak_TOPS); T_mem = (A_mem+B_mem+C_mem)/DRAM_BW;
+  optimum at T_comp ≈ T_mem (inverse compute/memory trade-off).
+
+Facts — hardware trace unit (mechanical, as used/documented in the
+paper's cited source):
+
+- What the paper actually says (§5.1): "Performance is assessed via
+  hardware profiling utilizing the NPU trace unit [AMD 2025t = AM020;
+  AMD 2025s = MLIR-AIE §4b], thereby enabling cycle accurate
+  measurements." That is the entire method description in the paper;
+  it uses this for single-core GEMM tables/figures, not for the
+  whole-array sweeps. Whole-array results (§5.2) use host wall-clock
+  average of 100 runs (includes OS overhead, NPU dispatch, etc.).
+- Access path per the cited MLIR-AIE §4b guide: trace is a design/
+  compile-time feature, not an amdxdna ioctl, tracefs event, or
+  post-hoc driver hook. In IRON you mark workers/tiles (Worker(...,
+  trace=1) or prog.enable_trace(trace_size, workers=[...],
+  memtile_events=..., shimtile_events=...)); this lowers configuration
+  writes (trace control registers per tile, packet routing through
+  stream switches to a ShimTile DMA, ShimTile DMA writing to DDR)
+  into the design's lowered `input_with_addresses.mlir`. On the host,
+  XRT allocates a host buffer BO for trace (appended as a trailing
+  runtime_sequence arg, or reuse_output_buffer into the tail of the
+  last output buffer), host code syncs it FROM_DEVICE after the kernel
+  run, writes raw `trace.txt`. A Python parser (`aie.utils.trace.
+  parse.py --input trace.txt --mlir input_with_addresses.mlir --output
+  trace.json`) decodes raw packets using the lowered register-write
+  MLIR, emits Chrome-trace/Perfetto JSON.
+- Granularity/output: cycle-accurate hardware event stream per traced
+  tile; selects 8 core-tile events per core tile (e.g. INSTR_EVENT_0/1,
+  INSTR_VECTOR, MEMORY_STALL, STREAM_STALL, LOCK_STALL, ACTIVE, plus
+  PortEvent PORT_RUNNING/IDLE/STALLED/TLAST on 8 monitor slots), plus
+  memtile/shimtile event lists; two core encoding modes: EventTime
+  (cycles/intervals, default) and EventPC (program counter, order-only
+  instant events, no cycle summary). Output is cycle timestamps and
+  event/port IDs, parsed to per-tile Perfetto tracks.
+- Restrictions (guide §4b + paper implications): requires the kernel/
+  design to be compiled with trace enabled (so cannot attach to existing
+  closed workload binaries like Lemonade/xdnn without rebuilding them);
+  parser requires the exact lowered `input_with_addresses.mlir`; fixed
+  trace buffer size (`trace_size`), finite preallocated DDR buffer
+  (overflow/drop policy not documented in guide; guide notes empty/zero
+  output if packets not routed correctly); 8 event slots per tile class
+  and 8 port monitor slots; Phoenix vs Strix colshift differs (1 vs 0);
+  packet flow ID must match Trace Control 1; EVENT_PC is not cycle
+  timestamps. No process/job-scoped filtering is described — tracing
+  covers the instrumented design's tiles.
+- Measured DMA-vs-compute split evidence: the paper gives ablations, not
+  a per-cycle DMA/compute breakdown. §5.2.1: on XDNA2 ~4K int8-int8,
+  wall-clock attainment is ~3% below single-core-throughput-implied
+  peak, attributed mainly to single-buffered C DMA at end of each K
+  reduction plus small (<10% of kernel time, <0.15% of whole ~4K GEMM)
+  zeroing kernel and host/dispatch overhead; verified with NPU tracing.
+  §5.3.2 single-vs-double C buffer: int8-int16 XDNA2 30.77 vs 26.1 TOPS
+  (+18%); XDNA 3.12 vs 2.76 TOPS (+13%). §5.3.3 overlapped vs sequential
+  BD reconfiguration: XDNA2 int8-int16 30.77 vs 22.21 TOPS (28% loss
+  without overlap); XDNA ~27% loss. §5.3.1 full-design reconfiguration
+  latency 3.4 ms (XDNA) / 4.9 ms (XDNA2), comparable to ~4K int8-int16
+  XDNA2 GEMM 5.2 ms. §5.2.1 microbenchmarked effective DRAM BW available
+  to NPU ≈15 GB/s (XDNA) and ≈50 GB/s (XDNA2).
+- Decode vs prefill/embedding: the paper does not benchmark LLM
+  decode/prefill/embedding. It does report roofline sweeps (§5.2.3,
+  Figs. 7–8): low arithmetic intensity (small/unsuitable shapes) is
+  severely memory-bound; performance stabilizes after a threshold ARI;
+  BB column-major is 4.8%/4.4%/0.57% faster (XDNA int8-int8/int8-int16/
+  bf16) and 19.1%/25.2%/8.7% faster (XDNA2) than row-major; XDNA2
+  int8-int16 ARI>1600 variability 5% col-major vs 19% row-major; §5.3.4
+  explicitly leaves GEMV to future work. Hypothesis (not paper claim):
+  decode's M≈1 GEMV-like GEMMs sit below the paper's GEMM sweep and
+  are memory-bound (hence loader/interpretation of job time gains from
+  the memory-bound regime), while prefill/embedding with larger M sit
+  nearer the compute-bound plateau; the paper provides no decode job
+  timings, so this mapping must be labeled hypothesis until measured.
+
+Numbers, with conditions (all from [2]; machines: Minisforum UM790 Pro,
+Ryzen 9 7940HS "Phoenix Point" = XDNA; ASRock 4×4 Box, Ryzen AI 7 350
+"Krackan Point" = XDNA2; both dual-channel DDR5-5600, Ubuntu 24.04,
+XRT; NPUs in turbo mode; system-level numbers are wall-clock average
+of 100 runs; warmup count not stated; single-core numbers via NPU
+hardware trace; BB column-major unless noted):
+
+- Single-core top kernels (Table 1, int8/bf16, L1 94–98% of 64 KB):
+  XDNA int8-int8 64×232×64 → 233.0 MACs/cycle (97% L1, 62.0 KB);
+  int8-int16 64×216×64 → 217.6; int8-int32 48×280×48 → 192.0;
+  bf16 64×104×64 → 112.6. XDNA2 int8-int8 64×232×64 → 450.6;
+  int8-int16 64×216×64 → 419.8; int8-int32 48×280×48 → 384.0;
+  bf16 48×152×48 → 158.1. (Note the same kernel size strings appear
+  for both generations; paper reports per-device MACs/cycle.)
+- Whole-array balanced kernels (Tables 2–3, ~4K GEMM, column-major B):
+  XDNA int8-int8 112×112×112 → 6.52 actual / 6.80 peak TOPS, GEMM
+  4032×4032×4032; int8-int16 96×112×96 → 5.85/6.14, 4224×4032×4224;
+  bf16 96×56×96 → 3.12/3.19, 4224×4032×4224. XDNA2 int8-int8
+  144×72×144 → 37.35/39.52, 4032×4320×4608; int8-int16 128×72×112 →
+  30.77/35.39, 4096×4320×4480; int8-int32 96×64×96 → 24.74/29.49;
+  bf16 112×48×96 → 14.52/15.81, 4032×4224×4608. L2 usage 47–51%
+  XDNA (Table 2) and 49–61% XDNA2 (Table 3).
+- Sweep maxima (§5.2.3, matrices multiple of native size up to 8K,
+  400+ points, BB col-major): XDNA up to 6.76 int8-int8, 6.05
+  int8-int16, 4.57 int8-int32, 3.14 bf16 TOPS; XDNA2 up to 38.05
+  int8-int8, 31.52 int8-int16, 25.31 int8-int32, 14.71 bf16 TOPS.
+- Peak/clock assumptions (§5.2.1): 1.0 GHz (XDNA) and 1.8 GHz (XDNA2)
+  identified via XDNA driver commands; XDNA2 int8-int16 kernel peak
+  48.36 TOPS; if optimal single-core kernel used without system
+  balancing, only 17.86 TOPS (~4K int8-int16) — memory-bound.
+  (Note [1] used 1.65 GHz for XDNA2; different paper, different basis.)
+- Microbenchmark §5.2.1: effective DRAM BW ~15 GB/s (XDNA), ~50 GB/s
+  (XDNA2), imitating GEMM DRAM↔NPU traffic.
+- Contiguous k_mt (§5.2.2, Fig. 6; ~4K, col-major B): XDNA bf16
+  k_mt = k_ct = 56 gives 1.27 TOPS; saturation at k_mt=224; native
+  GEMM 384×224×384 for bf16; XDNA2 int8-int16 k_mt=432, native
+  512×432×896; non-optimized AMD example is 2.4× (XDNA) / 3.6×
+  (XDNA2) slower for the Fig. 6 data types.
+- Reconfiguration/overlap penalties (§5.3.1–5.3.3): full design
+  reconfig 3.4 ms (XDNA) / 4.9 ms (XDNA2); single vs double C buffer
+  +18% (XDNA2 int8-int16) / +13% (XDNA) on ~4K; non-overlapped BD
+  reconfig −28% (XDNA2 int8-int16 22.21 vs 30.77 TOPS) and −27% (XDNA).
+- Native array dimensions: XDNA2 int8-int16 native GEMM 512×432×896;
+  XDNA bf16 native 384×224×384 (§5.2.2) — conditions for those GEMMs.
+
+Gaps: no driver/ioctl/API detail for the trace unit in the paper
+itself (only the MLIR-AIE §4b reference); no trace-buffer overflow or
+timing-overhead characterization; no per-cycle DMA-vs-compute
+attribution across the array; no decode/prefill/GEMV benchmark (GEMV
+explicitly future work, §5.3.4); warmup protocol for the 100-run
+averages not stated; number of timed iterations for single-core trace
+measurements not stated; only two mini-PC SKUs tested; results include
+host OS/dispatch overhead by design (§5.2) so cannot be compared
+directly with xdna-trace's device-side sent→fence spans without
+subtracting dispatch.
+
+Feature candidates:
+
+1. Re-instrumented hardware-trace validation lane (use case: calibrate
+   xdna-trace's indivisible sent→fence bracket on controlled GEMMs) —
+   not a general production capture; build a small benchmark design
+   with IRON `enable_trace`, collect cycle-accurate DMA port-running
+   vs vector-event timelines from an XRT buffer, and use them to bound
+   how much of a production job's span is DMA vs compute on matching
+   shapes; requires compiling the benchmark workload (existing
+   Lemonade jobs are not traceable this way).
+2. Shape-aware roofline disclosure in report (use case: separate
+   memory-bound vs compute-bound tokens) — if operator supplies model
+   layer dims/dtype, disclose ARI regime and arithmetic potential from
+   Eqs. 6–10 with DRAM_BW and clock disclosed; label decode mapping
+   as hypothesis until measured.
+3. BD/command-processor pressure heuristic (use case: flag jobs whose
+   shapes imply >16 ShimTile BDs or BD reconfiguration) — hypothesis
+   only from paper §4.4; not observable in current tracepoints, so
+   would need workload metadata; keep as a future interrogation target,
+   not a report claim.
+
+Errata/notes (vs FURTHER_READING [2] annotation):
+
+- Title in annotation is shortened; paper is "Striking the Balance:
+  GEMM Performance Optimization Across Generations of Ryzen™ AI NPUs".
+  Only arXiv v1 exists (no v2).
+- "They exploit the NPU's hardware trace unit for cycle-accurate
+  profiling" is true only for the single-core measurements (§5.1);
+  whole-array/system-level results (§5.2) use host wall-clock averages
+  of 100 runs including OS/dispatch overhead. The trace unit is not a
+  driver/ioctl/tracefs lane: the paper's own MLIR-AIE §4b ref shows it
+  is compiled into the design (trace config lowered into the kernel,
+  output routed via ShimTile DMA into an XRT host BO, then decoded by
+  a parser that needs the lowered MLIR). It cannot be attached to
+  arbitrary existing NPU workloads without recompiling/re-instrumenting
+  them — so "possible future capture lane alongside tracefs" is
+  overstated for xdna-trace's current production workloads; it is a
+  benchmark/validation lane.
+- "They document the command-processor-driven data movement model —
+  ShimTile DMAs, MemTile L2 staging — that explains the job shapes
+  xdna-trace records": the paper documents DMAs, BDs, task queues and
+  MemTile staging well, but only mentions the on-chip command processor
+  at architecture-overview level; it never connects that model to
+  amdxdna jobs, ERT/firmware, or xdna-trace job shapes, and gives no
+  command-processor instruction/API detail. Any mapping from its
+  "command processor" to ERT/firmware job execution is hypothesis, not
+  a paper fact.
+- "systematic methodology ... using IRON" is accurate (§3.3, §4.5).
