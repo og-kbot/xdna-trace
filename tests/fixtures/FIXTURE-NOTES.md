@@ -23,6 +23,11 @@ the same workload class.
 ## Event counts (regression anchors)
 
 - `xdna_job`: 3432 (857 complete job run→complete pairs → 857 bars)
+- CAND-1 split anchors (computed once from this fixture, see
+  tests/test_report.py): 857 complete (run+sent+fence), 2 no-fence
+  (run+sent, no fence), 0 anomaly (fence without sent). Submit
+  (run→sent) p50/max = 0.023 / 0.071 ms; device (sent→fence)
+  p50/p95/max = 15.698 / 17.760 / 18.145 ms (nearest-rank).
 - `mbox_set_tail` 859 / `mbox_rx_worker` 856 / `mbox_set_head` 857
 - `mbox_irq_handle`: 16
 - `amdxdna_debug_point`: 2575 — **NOT parsed by the prototype** (its

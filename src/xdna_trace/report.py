@@ -48,6 +48,17 @@ DEFINITIONS_NOTE = (
 )
 FRAME_VERSION_NOTE = "frame: not recorded (pre-frame capture; xdna-trace < 0.10)"
 
+# CAND-1 split definitions (docs/CAND1-SPEC.md §Definitions): ONE
+# string rendered into both text and --json from the same dict, same
+# rule as FRAME-SPEC's DEFINITIONS_NOTE. The frame's definitions line
+# is NOT extended; the split carries its own note where it appears.
+SPLIT_DEFINITIONS_NOTE = (
+    "submit = job run -> sent to device (attempted submit; unconditional "
+    "emission incl. error path, aie2_ctx.c L468); device = sent to device -> "
+    "signaling fence (handler entry, BEFORE dma_fence_signal, L232/L237); "
+    "no-fence jobs = failed submit OR trace truncation (indistinguishable)"
+)
+
 # Input size cap (documented in SECURITY.md); module-level alias is
 # inspectable/monkeypatchable by callers/tests.
 MAX_JSON_BYTES = jsonio.MAX_JSON_BYTES
@@ -75,12 +86,12 @@ def _union_duration_us(intervals):
     return total + cur_e - cur_s
 
 
-def job_pairs(events):
-    """Fence pairing shared by summarize() and phases.py (E4) — one
-    definition of the rule everywhere, never a fork: xdna_job instant
-    events keyed by (fence_ctx, fence_seqno); run = phase "job run",
-    end = phase "signaling fence". Pairs carry op for the E4
-    cycle-purity check; default summarize output is unchanged."""
+def _job_groups(events):
+    """Fence-keyed grouping shared by job_pairs() and the CAND-1 split
+    in summarize() — one definition of the pairing rule, never forked:
+    xdna_job instant events keyed by (fence_ctx, fence_seqno);
+    run = phase "job run", end = phase "signaling fence", and for
+    CAND-1 sent_ts = phase "sent to device" (attempted submit)."""
     jobs = {}
     for e in events:
         if e["name"] != "xdna_job":
@@ -95,7 +106,25 @@ def job_pairs(events):
                      op=a.get("op"), args=a)
         elif a["phase"] == "signaling fence":
             d["end"] = e["ts"]
-    return [d for d in jobs.values() if "run" in d and "end" in d]
+        elif a["phase"] == "sent to device":
+            # CAND-1: additive key; phases.py ignores unknown keys
+            d["sent_ts"] = e["ts"]
+    return jobs
+
+
+def _complete_pairs(groups):
+    return [d for d in groups.values() if "run" in d and "end" in d]
+
+
+def job_pairs(events):
+    """Fence pairing shared by summarize() and phases.py (E4) — one
+    definition of the rule everywhere, never a fork: xdna_job instant
+    events keyed by (fence_ctx, fence_seqno); run = phase "job run",
+    end = phase "signaling fence". Pairs carry op for the E4
+    cycle-purity check and sent_ts (CAND-1) when a "sent to device"
+    phase exists for the same fence key; default summarize output is
+    unchanged apart from the additive split section."""
+    return _complete_pairs(_job_groups(events))
 
 
 def summarize(trace, samples=None, phases=False, completion_tokens=None,
@@ -116,7 +145,8 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
     ts_all = [e["ts"] for e in events]
     window_us = max(ts_all) - min(ts_all)
 
-    pairs = job_pairs(events)
+    groups = _job_groups(events)
+    pairs = _complete_pairs(groups)
 
     durations_ms = sorted((d["end"] - d["run"]) / 1000.0 for d in pairs)
     busy_us = sum(d["end"] - d["run"] for d in pairs)
@@ -157,6 +187,49 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
         proc["jobs"] += 1
         proc["hwctx"][d.get("hwctx")] = proc["hwctx"].get(d.get("hwctx"), 0) + 1
 
+    # CAND-1: submit vs device time split (docs/CAND1-SPEC.md). One
+    # fence-keyed grouping (`groups` above), three pair classes:
+    # complete (run+sent+fence), no_fence (run+sent, no fence),
+    # anomaly (fence without sent). Old traces with zero sent events
+    # omit the section with a disclosed note, never invented.
+    any_sent = any("sent_ts" in d for d in groups.values())
+    split = None
+    split_note = None
+    if not any_sent:
+        split_note = "no sent-to-device events in trace — split unavailable"
+    else:
+        complete = [
+            d for d in groups.values()
+            if "run" in d and "end" in d and "sent_ts" in d
+        ]
+        no_fence = [
+            d for d in groups.values()
+            if "run" in d and "sent_ts" in d and "end" not in d
+        ]
+        anomaly = [
+            d for d in groups.values()
+            if "end" in d and "sent_ts" not in d
+        ]
+        submit_ms = sorted(
+            (d["sent_ts"] - d["run"]) / 1000.0 for d in complete)
+        device_ms = sorted(
+            (d["end"] - d["sent_ts"]) / 1000.0 for d in complete)
+        split = {
+            "submit_ms": {
+                "p50": _nearest_rank(submit_ms, 50),
+                "max": submit_ms[-1] if submit_ms else None,
+            },
+            "device_ms": {
+                "p50": _nearest_rank(device_ms, 50),
+                "p95": _nearest_rank(device_ms, 95),
+                "max": device_ms[-1] if device_ms else None,
+            },
+            "n_complete": len(complete),
+            "n_no_fence": len(no_fence),
+            "n_anomaly": len(anomaly),
+            "definitions": SPLIT_DEFINITIONS_NOTE,
+        }
+
     n = len(pairs)
     summary = {
         "busy_pct": 100.0 * busy_us / window_us if window_us else 0.0,
@@ -175,6 +248,10 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
             per_process.values(), key=lambda p: -p["jobs"]
         ),
     }
+    if split is not None:
+        summary["split"] = split
+    elif split_note is not None:
+        summary["split_note"] = split_note
     # v0.6.0: derived energy per job (D3) — omitted entirely when the
     # sidecar is absent or a job window has <2 samples (never invented)
     if samples:
@@ -308,6 +385,34 @@ def _fmt(summary):
         f"Latency p50/p95/max {_num(lat['p50'])} / {_num(lat['p95'])} / "
         f"{_num(lat['max'])} ms"
     )
+    if "split" in summary:
+        sp = summary["split"]
+        sub = sp["submit_ms"]
+        dev = sp["device_ms"]
+        lines.append(
+            f"Split (complete jobs): submit p50/max "
+            f"{_num(sub['p50'], '.3f')}/{_num(sub['max'], '.3f')} ms"
+        )
+        lines.append(
+            f"                       device p50/p95/max "
+            f"{_num(dev['p50'], '.2f')}/{_num(dev['p95'], '.2f')}/"
+            f"{_num(dev['max'], '.2f')} ms"
+        )
+        lines.append(
+            f"No-fence jobs:         {sp['n_no_fence']}  "
+            "(failed submit or trace truncation — indistinguishable)"
+        )
+        if sp["n_anomaly"] > 0:
+            lines.append(
+                f"Anomaly jobs:          {sp['n_anomaly']}  "
+                "(fence without sent-to-device — unexpected per driver "
+                "source; report this trace)"
+            )
+        lines.append(
+            f"Split definitions:     {sp['definitions']}"
+        )
+    elif summary.get("split_note"):
+        lines.append(f"note: {summary['split_note']}")
     irqpj = _num(summary["irq_per_job"])
     lines.append(
         f"Mailbox IRQ:        {summary['mailbox_irq']}"

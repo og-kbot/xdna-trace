@@ -6,6 +6,10 @@ Fixture anchors (xdna_job run->signaling-fence pairs):
     busy  = sum(dur)/window  = 154.9035 %
     p50 / p95 / max (nearest-rank) = 15.730 / 17.773 / 18.157 ms
     dispatch = 857 / 5.983780   = 143.22 /s
+    CAND-1 split (submit = run->sent, device = sent->fence):
+    857 complete, 2 no-fence (run+sent, no fence), 0 anomaly
+    submit p50 / max                 = 0.023 / 0.071 ms
+    device p50 / p95 / max           = 15.698 / 17.760 / 18.145 ms
     mailbox IRQ (parsed mbox_irq_handle) = 856, 0.9988 per job
     (post comm-regex fix: '<idle>-0' lines now parse; was 16)
     per-process: flm-real-200002: 857 jobs across 5 hwctx lanes
@@ -19,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from conftest import load_report_text
+from xdna_trace import report as report_mod
 from xdna_trace.report import find_trace, main, summarize
 
 FIXTURE = Path(__file__).parent / "fixtures" / "trace-cmd-report-1b-demo.txt"
@@ -43,6 +48,34 @@ def test_summarize_anchors(trace_json):
     assert s["mailbox_irq"] == 856
     assert round(s["irq_per_job"], 4) == 0.9988
     assert round(s["window_s"], 6) == 5.983780
+
+
+def test_split_anchors(trace_json):
+    """CAND-1 fixture anchors (computed once from the seed fixture,
+    recorded in FIXTURE-NOTES like the busy/latency anchors)."""
+    s = summarize(json.loads(trace_json.read_text()))
+    split = s["split"]
+    assert split["n_complete"] == 857
+    assert split["n_no_fence"] == 2
+    assert split["n_anomaly"] == 0
+    assert round(split["submit_ms"]["p50"], 3) == 0.023
+    assert round(split["submit_ms"]["max"], 3) == 0.071
+    assert round(split["device_ms"]["p50"], 3) == 15.698
+    assert round(split["device_ms"]["p95"], 3) == 17.760
+    assert round(split["device_ms"]["max"], 3) == 18.145
+    assert split["definitions"] == report_mod.SPLIT_DEFINITIONS_NOTE
+
+
+def test_split_definitions_single_source(trace_json):
+    """CAND-1 DoD 2: text and --json render the SAME constant from the
+    same split dict; the note is defined once (grep-able)."""
+    s = summarize(json.loads(trace_json.read_text()))
+    split = s["split"]
+    assert split["definitions"] == report_mod.SPLIT_DEFINITIONS_NOTE
+    text = report_mod._fmt(s)
+    assert report_mod.SPLIT_DEFINITIONS_NOTE in text
+    src = Path(report_mod.__file__).read_text()
+    assert src.count("no-fence jobs = failed submit OR trace truncation") == 1
 
 
 def test_busy_is_pair_sum_not_median_times_count(trace_json):
@@ -102,6 +135,9 @@ def test_report_text_output(trace_json, capsys):
     assert "lane hwctx.200001.15: 63.2%  (432 jobs)" in out
     assert "Jobs:               857" in out
     assert "15.73 / 17.77 / 18.16 ms" in out
+    assert "Split (complete jobs): submit p50/max 0.023/0.071 ms" in out
+    assert "device p50/p95/max 15.70/17.76/18.14 ms" in out
+    assert "No-fence jobs:         2" in out
     assert "Mailbox IRQ:        856" in out
     assert "flm-real-200002: 857 jobs" in out
 
@@ -112,6 +148,10 @@ def test_report_json_output(trace_json, capsys):
     data = json.loads(capsys.readouterr().out)
     assert data["jobs"] == 857
     assert data["latency_ms"]["p50"] == 15.730
+    assert data["split"]["n_complete"] == 857
+    assert data["split"]["n_no_fence"] == 2
+    assert data["split"]["n_anomaly"] == 0
+    assert data["split"]["definitions"] == report_mod.SPLIT_DEFINITIONS_NOTE
     assert data["mailbox_irq"] == 856
     lane = {l["hwctx"]: l for l in data["busy_pct_by_lane"]}
     assert round(lane["hwctx.200001.15"]["busy_pct"], 3) == 63.185
@@ -401,3 +441,106 @@ def test_frame_no_hostname_no_username(tmp_path, capsys):
     out = capsys.readouterr().out
     for secret in (socket.gethostname(), getpass.getuser()):
         assert secret not in out
+
+
+# --- CAND-1: submit vs device split (docs/CAND1-SPEC.md) -------------------
+
+def _job(ts, ctx, seq, phase, hwctx="hwctx.1.1"):
+    return {
+        "name": "xdna_job", "ph": "i", "ts": ts, "pid": 1, "tid": -1,
+        "args": {"fence_ctx": ctx, "fence_seqno": seq, "phase": phase,
+                 "hwctx": hwctx},
+    }
+
+
+def _write_trace(tmp_path, events):
+    p = tmp_path / "trace.json"
+    p.write_text(json.dumps({"traceEvents": events, "clock": {}}))
+    return p
+
+
+def test_split_no_fence_disclosed(tmp_path, capsys):
+    """CAND-1 DoD 3: run+sent without a fence is counted and disclosed
+    in both text and --json; exit 0."""
+    events = [
+        _job(0.0, 1, 1, "job run"),
+        _job(100.0, 1, 1, "sent to device"),
+        _job(2100.0, 1, 1, "signaling fence"),
+        _job(3000.0, 1, 2, "job run"),
+        _job(3100.0, 1, 2, "sent to device"),
+    ]
+    p = _write_trace(tmp_path, events)
+    assert main(_args(str(p), json_flag=True)) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["split"]["n_complete"] == 1
+    assert data["split"]["n_no_fence"] == 1
+    assert data["split"]["n_anomaly"] == 0
+    assert main(_args(str(p))) == 0
+    out = capsys.readouterr().out
+    assert "Split (complete jobs):" in out
+    assert "No-fence jobs:         1" in out
+    assert "failed submit or trace truncation — indistinguishable" in out
+
+
+def test_split_anomaly_fence_without_sent(tmp_path, capsys):
+    """CAND-1 DoD 4: fence without sent-to-device -> anomaly count plus
+    the driver-source disclosure note, exit 0."""
+    events = [
+        _job(0.0, 1, 1, "job run"),
+        _job(100.0, 1, 1, "sent to device"),
+        _job(2100.0, 1, 1, "signaling fence"),
+        _job(4000.0, 1, 2, "job run"),
+        _job(6000.0, 1, 2, "signaling fence"),
+    ]
+    p = _write_trace(tmp_path, events)
+    assert main(_args(str(p), json_flag=True)) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["split"]["n_anomaly"] == 1
+    assert data["split"]["n_complete"] == 1
+    assert main(_args(str(p))) == 0
+    out = capsys.readouterr().out
+    assert "Anomaly jobs:          1" in out
+    assert "fence without sent-to-device — unexpected per driver source" in out
+    assert "report this trace" in out
+
+
+def test_split_old_trace_omitted_with_note(tmp_path, capsys):
+    """CAND-1 DoD 5: zero sent-to-device events -> split section omitted
+    entirely + disclosed note, exit 0 (never invented)."""
+    events = [
+        _job(0.0, 1, 1, "job run"),
+        _job(2000.0, 1, 1, "signaling fence"),
+    ]
+    p = _write_trace(tmp_path, events)
+    assert main(_args(str(p), json_flag=True)) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "split" not in data
+    assert data["split_note"] == (
+        "no sent-to-device events in trace — split unavailable")
+    assert main(_args(str(p))) == 0
+    out = capsys.readouterr().out
+    assert "Split (complete jobs):" not in out
+    assert "note: no sent-to-device events in trace — split unavailable" in out
+
+
+def test_e4_ignores_sent_ts_additive_key(trace_json):
+    """CAND-1 DoD 6: job_pairs' new sent_ts key is additive; E4's
+    phase decomposition is identical with the key stripped."""
+    from xdna_trace import phases
+    trace = json.loads(trace_json.read_text())
+    events = [e for e in trace["traceEvents"]
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    pairs = report_mod.job_pairs(events)
+    assert pairs and all("sent_ts" in d for d in pairs)
+    stripped = [
+        {k: v for k, v in d.items() if k != "sent_ts"} for d in pairs
+    ]
+    ts = [e["ts"] for e in events]
+    span = (min(ts), max(ts))
+    section_new, note_new = phases.decompose(
+        pairs, events, completion_tokens=857, span_us=span)
+    section_old, note_old = phases.decompose(
+        stripped, events, completion_tokens=857, span_us=span)
+    assert json.dumps(section_new, sort_keys=True) == json.dumps(
+        section_old, sort_keys=True)
+    assert note_new == note_old

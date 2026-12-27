@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- report: CAND-1 submit vs device time split (spec:
+  docs/CAND1-SPEC.md). `report.job_pairs()` now records the additive
+  `sent_ts` from `sent to device` phases using the same fence-keyed
+  pairing (one definition shared with the E4 path; phases.py ignores
+  the unknown key); `summarize()` builds a `split` object
+  (`submit_ms` p50/max, `device_ms` p50/p95/max, `n_complete`,
+  `n_no_fence`, `n_anomaly`, `definitions`) with nearest-rank
+  percentiles from `spans.nearest_rank`. Text adds the split lines
+  after Latency; both text and `--json` render one shared
+  `SPLIT_DEFINITIONS_NOTE` constant. Run+sent no-fence jobs are
+  counted and disclosed (failed submit or trace truncation —
+  indistinguishable); fence-without-sent anomalies print a count and
+  note; old traces with zero sent-to-device events omit the split
+  with a disclosed note, exit 0. Frame untouched. E4 `--phases`
+  section and correlate outputs verified byte-identical pre/post on
+  the fixture corpus. 6 new report tests (fixture anchors + synthetic
+  no-fence/anomaly/old-trace/definitions/E4-additive); 331 total,
+  fully offline.
+
 - report/record: frame disclosure block (spec:
   docs/FRAME-SPEC.md). `record` writes a `frame` dict into the trace
   JSON — tool/kernel/trace-cmd versions, accel device, PCI id, sysfs

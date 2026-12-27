@@ -166,6 +166,18 @@ absence instead of backfilling.
   ceiling.
 - Latency is per-job (one decode token is several jobs),
   nearest-rank percentiles.
+- With `sent to device` events in the trace, a split follows the
+  latency line (spec: `docs/CAND1-SPEC.md`): `Split (complete jobs):
+  submit p50/max ... ms` is host submission cost (run→sent, the
+  attempted-submit emission incl. error path) and `device
+  p50/p95/max ... ms` is firmware+device life (sent→signaling fence,
+  handler entry, not completion). `No-fence jobs: N (failed submit or
+  trace truncation — indistinguishable)` counts run+sent jobs with no
+  fence; a fence without sent-to-device is an `Anomaly jobs` count plus
+  a note to report the trace. Both text and `--json` render the same
+  `SPLIT_DEFINITIONS_NOTE`; `--json` adds a `split` object. Old traces
+  with zero `sent to device` events omit the split with a disclosed
+  note instead.
 - Mailbox IRQ ~1.00/job is the firmware-IPC round trip per job.
 - With a power sidecar present, a derived per-job energy median is
   appended (`Energy/job (derived) ... mJ`); it integrates only the
