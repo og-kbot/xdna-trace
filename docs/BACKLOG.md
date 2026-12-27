@@ -27,7 +27,11 @@ vetoed on sight (session precedent: the frame-spec detour).
   phase, already captured by parse.py, unused by report).
 - Use case: blame a slow token to host submission (run→sent) vs
   device/firmware (sent→fence); RESULTS.md workflow step 2.
-- Cost: report arithmetic only; no new capture.
+- Cost: report arithmetic only; no new capture. Pass-B semantics
+  (HARVEST-DIFF §2): "sent to device" is emitted unconditionally
+  (also on submit error) — treat as attempted-submit; "signaling
+  fence" is handler entry, before dma_fence_signal; job-free op is
+  lossy (forced DEFAULT_IO).
 - Verdict: SPEC-NOW (operator green-light pending since 2026-12-27).
 
 ### CAND-2 — Operator-metadata roofline bounds (memory-bound vs compute-bound)
@@ -108,6 +112,17 @@ vetoed on sight (session precedent: the frame-spec detour).
 - Verdict: OPEN — cheap, writing-only; do after CAND-3 so the tool
   practices what the note preaches.
 
+### CAND-5 — Per-job fixed-overhead intercept in report
+- Source: pass B only, found twice independently (A1 §4 ~3 µs/tile
+  calibrated overhead term; B8 §5 small-job crossover where launch+
+  transfer+mailbox dominates). Surfaced by HARVEST-DIFF §4.
+- Use case: separate device time from fixed host/mailbox/setup cost —
+  "the NPU is slow" vs "the path to the NPU is slow"; audit A1's
+  overhead calibration against our captures. Includes a doctor-style
+  per-machine capability probe for the sensor ABI (settles the B8
+  "no AMD power info" contradiction empirically).
+- Verdict: candidate — spec after CAND-1 (needs its bracket).
+
 ## Rejected / vetoed
 (none yet)
 
@@ -123,3 +138,10 @@ vetoed on sight (session precedent: the frame-spec detour).
   operator corrected agent selection, builder directed thereafter).
   BACKLOG.md is the continuity artifact: this session accumulates and
   triages; specs are farmed out, reviewed here, then committed.
+- 2026-12-27: pass B (blind, second family) run per operator direction —
+  ember-builder (opencode-go/muse-ember-1.1; new producer-contract agent
+  definition after the reviewer-role agent correctly declined to
+  produce). HARVEST-DIFF.md written by the session (agreed division:
+  diff is judgment work, kept in-session). CAND-1 amended with pass-B
+  semantics; CAND-5 added; CAND-2/CAND-3 confidence raised by
+  independent convergence.
