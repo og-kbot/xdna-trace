@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- report: CAND-2 metadata-driven bound classification (spec:
+  docs/CAND2-SPEC.md). New pure stdlib-only module
+  `src/xdna_trace/bounds.py` (no I/O): YAML-subset metadata parser
+  (top-level `key: value` + `- {k: v, ...}` flow-mapping layers, no
+  PyYAML), named hard sanity gates (blob-size ratio [0.5,1.5],
+  positive-int shapes, dtype_bytes > 0, class set, at least one
+  layer), DRAM/compute floors with [2] constants cited, 1-D gap
+  clusterer (25% of cluster running range), greedy |log R| matcher,
+  table-driven H1/H2/H3/mixed verdict with pre-registered thresholds
+  (1.5 / 2.0 / >50% time weight), and tok/s cross-anchor (>2×
+  disagreement withholds verdict as "metadata suspect — bound claims
+  withheld", exit 0). `report --model-meta FILE [--model-blob-bytes N]`
+  adds the `Bound` text section after split and `summary["bound"]`
+  JSON (verbatim `model_meta`, constants/sources, thresholds,
+  assumption lines); malformed metadata/gate failures exit 1 with the
+  gate named; no metadata prints a note only. Optional
+  `--fixed-overhead-us` (off by default). README + FIXTURE-NOTES
+  updated; 49 new bounds tests + 5 new report tests; 387 total.
+
 - report: CAND-1 submit vs device time split (spec:
   docs/CAND1-SPEC.md). `report.job_pairs()` now records the additive
   `sent_ts` from `sent to device` phases using the same fence-keyed

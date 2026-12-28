@@ -69,3 +69,24 @@ suite pins POSIX `TZ=XXX5`, which is likewise UTC-5 (POSIX offsets
 run west-positive), so containment anchors are offset-exact. Zone
 identity matters for DST semantics even where offsets coincide; any
 fixture re-capture should restate this line for the new host.
+
+## CAND-2 synthetic bound-classification anchors (tests/test_bounds.py,
+   tests/test_report.py)
+
+No new capture fixture is added: CAND-2 tests construct synthetic
+events/metadata in-memory (the gemma3-1b numbers in docs/CAND2-SPEC.md
+are illustrative placeholders, not anchors). Pinned synthetic values:
+
+- Trimodal clusterer shape (observed 0–5 / 10–15 / 40–60 ms bands):
+  bands `[0.5,1,2,3,4,5]`, `[10..15]`, `[40..60 step 2]` -> 3 clusters,
+  medians 2.5 / 12.5 / 50.0 ms (n=23).
+- Report fixture metadata (`cand2-synthetic`), three gemv layers with
+  `dtype_bytes=1` and (n,k) = (100000,2000)/(100000,6000)/(100000,25000)
+  -> layer bytes 200M/600M/2.5G (sum 3.3G; blob 3,300,000,000, ratio
+  1.0); DRAM floors at BW 50 GB/s = 4.0 / 12.0 / 50.0 ms.
+- Synthetic trace device brackets (5 samples per band):
+  medians 4.80 / 15.60 / 55.00 ms -> R_mem 1.20 / 1.30 / 1.10, all
+  DRAM-binding, verdict H1 (100% matched time, R̄ 1.1477).
+- tok/s anchor: predicted 1000/(4+12+50) = 15.1515; observed 14.0 ->
+  ratio 1.082 (within 2× gate); observed 1.0 -> ratio 15.15 (withheld,
+  exit 0).

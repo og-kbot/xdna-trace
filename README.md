@@ -39,7 +39,7 @@ system and how to fix it. `--json` output suits bug reports:
 .venv/bin/xdna-trace doctor              # unprivileged: partial picture
 sudo .venv/bin/xdna-trace doctor         # full picture (root: sensors + tracepoint fields)
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
-.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json] [--phases]
+.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json] [--phases] [--model-meta FILE] [--model-blob-bytes N]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
 sudo .venv/bin/xdna-trace recover [STATE] [--reset] [--force]
 ```
@@ -185,6 +185,64 @@ absence instead of backfilling.
 - With a power sidecar present, a derived per-job energy median is
   appended (`Energy/job (derived) ... mJ`); it integrates only the
   jobs long enough to contain >= 2 samples, and prints how many.
+
+#### `--model-meta`: metadata-driven bound classification (CAND-2)
+
+`report --model-meta FILE [--model-blob-bytes N]` turns the duration
+clusters into a falsifiable memory-vs-compute verdict (spec:
+`docs/CAND2-SPEC.md`). The metadata file is an operator-supplied YAML
+subset: top-level `model`, optional `clock_basis_hz`, `dram_bw_gbps`,
+`model_blob_bytes`, and a `layers:` list of
+`- {name: ..., m: ..., n: ..., k: ..., dtype_bytes: ..., class: gemv|gemm|other}`
+entries. No YAML dependency: anything outside that shape is refused
+with a one-line error.
+
+Text adds a `Bound` section after the split block; `--json` adds
+`summary["bound"]`. On success it reports clusters from the existing
+fence-keyed sent→fence device brackets, greedy `|log R|` layer matching,
+the DRAM and compute floors (BW default 50 GB/s [2] §5.2.1; TOPS from
+[2] Tables 2–3 by dtype width), and a time-weighted verdict (H1
+DRAM-bound / H2 compute-bound / H3 neither floor explains / mixed
+partition). The metadata file is copied verbatim into
+`bound.model_meta`; all constants, sources, thresholds and assumption
+lines ship in both text and JSON. The optional
+`--fixed-overhead-us US` adds a fixed per-layer term to both floors
+(off by default).
+
+Hard sanity gates refuse bad metadata with exit 1 and name the failing
+gate (`[blob-size]`, `[layer-shape]`, `[dtype-bytes]`, `[layer-class]`,
+`[no-layers]`, `[layer-fields]`, `[layer-name]`, `[model]`,
+`[clock-basis]`, `[dram-bw]`, `metadata-syntax`): Σ(layer bytes) must
+fall within [0.5×, 1.5×] of the model blob size, shapes must be positive
+integers, `dtype_bytes > 0`, at least one layer, class in the allowed
+set. A metadata file that passes gates but disagrees with SSE-observed
+tok/s by more than 2× withholds the verdict with
+`metadata suspect — bound claims withheld` (exit 0, not a bad-input
+error).
+
+Without `--model-meta`, output carries the note
+`Bound: no model metadata supplied — bound classification unavailable
+(--model-meta FILE)` and old traces/JSON are otherwise unchanged.
+
+Example (format illustration; synthetic fixture values, not a capture):
+
+```bash
+xdna-trace report cand2-trace.json --model-meta cand2.meta.yaml --model-blob-bytes 3300000000
+```
+
+```
+Bound (cand2-synthetic, meta supplied: cand2.meta.yaml):
+  clusters: 3 (matched 3; unmatched 0)
+  band    4.8 ms  ≈ layer_a   R_mem 1.20  R_comp 448.20  → DRAM-bound
+  band   15.6 ms  ≈ layer_b   R_mem 1.30  R_comp 485.55  → DRAM-bound
+  band   55.0 ms  ≈ layer_c   R_mem 1.10  R_comp 410.85  → DRAM-bound
+  verdict: H1 (DRAM-bound) — 100% of matched token time, R̄ 1.15
+  tok/s: predicted 15.2 vs observed 14.0 (ratio 1.08; within gate)
+  assumptions: BW 50 GB/s (LITERATURE [2] §5.2.1 effective DRAM BW ~50 GB/s (XDNA2, Ryzen AI 7 350))
+               clocks: no sidecar clock samples — TOPS basis used uncorrected
+               weights-read floor only, activations omitted (R biased down)
+               ...
+```
 
 #### `--phases`: per-token job-phase decomposition (E4)
 

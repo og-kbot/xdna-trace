@@ -598,3 +598,216 @@ def test_split_zero_complete_with_sent_renders_n_a(tmp_path):
     s = report_mod.summarize({"traceEvents": ev, "clock": {}})
     text = report_mod._fmt(s)
     assert "submit p50/max n/a/n/a ms" in text
+
+
+# --- CAND-2: metadata-driven bound classification (docs/CAND2-SPEC.md) -----
+
+_CAND2_META = """# synthetic CAND-2 test metadata (hand-checkable, not gemma3-1b)
+model: cand2-synthetic
+clock_basis_hz: null
+dram_bw_gbps: null
+layers:
+  - {name: "layer_a", m: 1, n: 100000, k: 2000, dtype_bytes: 1, class: gemv}
+  - {name: "layer_b", m: 1, n: 100000, k: 6000, dtype_bytes: 1, class: gemv}
+  - {name: "layer_c", m: 1, n: 100000, k: 25000, dtype_bytes: 1, class: gemv}
+"""
+
+# DRAM floors at BW=50 GB/s: 4.0 / 12.0 / 50.0 ms; compute floors are
+# tiny, so binding = DRAM for all three.  Synthetic device brackets:
+#   band 1 median 4.80 ms  -> R_mem 1.20
+#   band 2 median 15.60 ms -> R_mem 1.30
+#   band 3 median 55.00 ms -> R_mem 1.10
+# predicted tok/s = 1000 / (4 + 12 + 50) = 15.1515...
+# observed 14.0 tok/s -> ratio 1.082 (within 2x gate)
+_CAND2_BANDS_MS = [
+    [4.70, 4.75, 4.80, 4.85, 4.90],
+    [15.50, 15.55, 15.60, 15.65, 15.70],
+    [54.50, 54.75, 55.00, 55.25, 55.50],
+]
+
+
+def _cand2_trace(tmp_path):
+    events = []
+    seq = 0
+    t = 0.0
+    for band in _CAND2_BANDS_MS:
+        for dur_ms in band:
+            dur_us = dur_ms * 1000.0
+            events.append(_job(t, 7, seq, "job run"))
+            events.append(_job(t + 100.0, 7, seq, "sent to device"))
+            events.append(_job(t + 100.0 + dur_us, 7, seq, "signaling fence"))
+            t += dur_us + 1000.0
+            seq += 1
+    p = tmp_path / "cand2-trace.json"
+    p.write_text(json.dumps({"traceEvents": events, "clock": {}}))
+    return p
+
+
+def _cand2_args(trace, meta=None, blob=None, json_flag=False,
+                correlated=None):
+    class A:
+        pass
+    a = A()
+    a.trace = str(trace)
+    a.json = json_flag
+    a.model_meta = str(meta) if meta is not None else None
+    a.model_blob_bytes = blob
+    a.fixed_overhead_us = None
+    a.correlated = str(correlated) if correlated is not None else None
+    a.phases = False
+    return a
+
+
+def _write_cand2_meta(tmp_path, text=_CAND2_META, name="cand2.meta.yaml"):
+    p = tmp_path / name
+    p.write_text(text)
+    return p
+
+
+def test_cand2_bound_fixture_anchors_and_provenance(tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    meta = _write_cand2_meta(tmp_path)
+    corr = tmp_path / "cand2.correlated.json"
+    corr.write_text(json.dumps({"correlation": {"requests": [
+        {"request_id": "req-1", "duration_s": 7.0, "jobs": 15,
+         "lane_max_pct": 50.0,
+         "completion_tokens": 100, "tok_per_s": 14.0},
+    ]}}))
+    rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                          json_flag=True, correlated=corr))
+    assert rc == 0
+    raw_out = capsys.readouterr().out
+    data = json.loads(raw_out.split("\nRequests (correlated):")[0])
+    b = data["bound"]
+    assert b["model"] == "cand2-synthetic"
+    assert b["meta_file"] == "cand2.meta.yaml"
+    # DoD 3: metadata file copied VERBATIM into JSON (provenance)
+    assert b["model_meta"] == meta.read_text()
+    assert b["clusters"] == {"n": 3, "matched": 3, "unmatched": 0}
+    assert [x["matched_layer"] for x in b["bands"]] == [
+        "layer_a", "layer_b", "layer_c"]
+    assert [round(x["median_ms"], 2) for x in b["bands"]] == [
+        4.80, 15.60, 55.00]
+    assert [round(x["r_mem"], 3) for x in b["bands"]] == [1.2, 1.3, 1.1]
+    assert all(x["binding"] == "DRAM" for x in b["bands"])
+    assert all(x["classification"] == "DRAM-bound" for x in b["bands"])
+    assert b["verdict"]["arm"] == "H1"
+    assert b["verdict"]["withheld"] is False
+    assert b["tok_s"]["predicted"] == pytest.approx(1000.0 / 66.0)
+    assert b["tok_s"]["observed"] == pytest.approx(14.0)
+    assert b["tok_s"]["ratio"] == pytest.approx((1000.0 / 66.0) / 14.0)
+    assert b["tok_s"]["within_gate"] is True
+    # constants + sources + thresholds + assumptions are all in JSON
+    c = b["constants"]
+    assert c["dram_bw_gbps"] == 50.0
+    assert "LITERATURE [2]" in c["dram_bw_source"]
+    assert c["thresholds"]["h1_mem_band_max"] == 1.5
+    assert c["thresholds"]["h3_floor_ratio"] == 2.0
+    assert c["thresholds"]["tok_s_gate_factor"] == 2.0
+    assert "LITERATURE [2] Table 3" in c["tops_by_dtype_used"]["1.0"]["source"]
+    joined = "\n".join(b["assumptions"])
+    assert "activations omitted" in joined
+    assert "BW 50 GB/s" in joined
+    assert "pre-registered" in joined
+
+    # text renders the same facts from the same dict
+    rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                           correlated=corr))
+    assert rc2 == 0
+    text = capsys.readouterr().out
+    assert "Bound (cand2-synthetic, meta supplied: cand2.meta.yaml):" in text
+    assert "clusters: 3 (matched 3; unmatched 0)" in text
+    assert "≈ layer_a" in text and "R_mem 1.20" in text
+    assert "verdict: H1 (DRAM-bound)" in text
+    assert "tok/s: predicted 15.2 vs observed 14.0" in text
+    assert "within gate" in text
+    for line in b["assumptions"]:
+        assert line in text
+
+
+def test_cand2_gate_failures_exit_1_named(tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    # ratio outside [0.5, 1.5] -> blob-size gate named
+    meta = _write_cand2_meta(tmp_path)
+    rc = main(_cand2_args(trace, meta, blob=100))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "[blob-size]" in err
+    assert "Traceback" not in err
+
+    # malformed YAML subset -> syntax error, exit 1, one-line
+    bad = _write_cand2_meta(tmp_path, "model: x\nlayers:\n  - not-a-flow\n",
+                            name="bad.meta.yaml")
+    rc = main(_cand2_args(trace, bad, blob=3_300_000_000))
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "metadata-syntax" in err
+    assert "Traceback" not in err
+
+    # each named gate from the metadata path
+    cases = [
+        ("no-layers", "model: x\nlayers:\n"),
+        ("layer-class", _CAND2_META.replace("class: gemv}", "class: conv}")),
+        ("layer-shape", _CAND2_META.replace("m: 1", "m: 0", 1)),
+        ("dtype-bytes", _CAND2_META.replace("dtype_bytes: 1", "dtype_bytes: 0", 1)),
+    ]
+    for gate, text in cases:
+        mp = _write_cand2_meta(tmp_path, text, name=f"{gate}.meta.yaml")
+        rc = main(_cand2_args(trace, mp, blob=3_300_000_000))
+        assert rc == 1, gate
+        err = capsys.readouterr().err
+        assert f"[{gate}]" in err, (gate, err)
+        assert "Traceback" not in err
+
+
+def test_cand2_absent_metadata_note_only(tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    rc = main(_cand2_args(trace))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert ("Bound: no model metadata supplied — bound classification "
+            "unavailable (--model-meta FILE)") in out
+    # JSON absent-metadata path keeps the old shape (no bound key)
+    rc = main(_cand2_args(trace, json_flag=True))
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "bound" not in data
+
+
+def test_cand2_old_trace_without_sent_no_crash(tmp_path, capsys):
+    events = [
+        _job(0.0, 1, 1, "job run"),
+        _job(2000.0, 1, 1, "signaling fence"),
+    ]
+    p = _write_trace(tmp_path, events)
+    rc = main(_cand2_args(p))
+    assert rc == 0
+    assert "no model metadata supplied" in capsys.readouterr().out
+
+
+def test_cand2_tok_s_gate_withholds_verdict_exit_0(tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    meta = _write_cand2_meta(tmp_path)
+    # observed 1.0 tok/s vs predicted 15.15 -> >2x disagreement
+    corr = tmp_path / "suspect.correlated.json"
+    corr.write_text(json.dumps({"correlation": {"requests": [
+        {"request_id": "req-1", "duration_s": 7.0, "jobs": 15,
+         "lane_max_pct": 50.0,
+         "completion_tokens": 100, "tok_per_s": 1.0},
+    ]}}))
+    rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                          json_flag=True, correlated=corr))
+    assert rc == 0
+    raw_out = capsys.readouterr().out
+    data = json.loads(raw_out.split("\nRequests (correlated):")[0])
+    b = data["bound"]
+    assert b["verdict"]["arm"] == "withheld"
+    assert b["verdict"]["withheld"] is True
+    assert b["verdict"]["reason"] == "metadata suspect — bound claims withheld"
+    assert b["tok_s"]["within_gate"] is False
+
+    rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000, correlated=corr))
+    assert rc2 == 0
+    text = capsys.readouterr().out
+    assert "metadata suspect — bound claims withheld" in text
+    assert "ratio" in text and "OUTSIDE gate" in text

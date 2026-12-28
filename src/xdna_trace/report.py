@@ -34,7 +34,7 @@ import math
 import os
 import sys
 
-from . import jsonio, paths, power as power_mod, spans
+from . import bounds as bounds_mod, jsonio, paths, power as power_mod, spans
 
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
 
@@ -126,6 +126,20 @@ def job_pairs(events):
     phase exists for the same fence key; default summarize output is
     unchanged apart from the additive split section."""
     return _complete_pairs(_job_groups(events))
+
+
+def device_bracket_durations_ms(trace):
+    """Complete sent->fence device brackets in ms, using the SAME
+    fence-keyed grouping (`_job_groups`) as the CAND-1 split — one
+    definition, never forked (CAND2-SPEC §Analysis)."""
+    events = [e for e in trace.get("traceEvents", [])
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    groups = _job_groups(events)
+    return [
+        (d["end"] - d["sent_ts"]) / 1000.0
+        for d in groups.values()
+        if "run" in d and "end" in d and "sent_ts" in d
+    ]
 
 
 def summarize(trace, samples=None, phases=False, completion_tokens=None,
@@ -436,6 +450,13 @@ def _fmt(summary):
         )
     elif summary.get("split_note"):
         lines.append(f"note: {summary['split_note']}")
+    if "bound" in summary:
+        lines.extend(fmt_bound(summary["bound"]))
+    else:
+        lines.append(
+            "Bound: no model metadata supplied — bound classification "
+            "unavailable (--model-meta FILE)"
+        )
     irqpj = _num(summary["irq_per_job"])
     lines.append(
         f"Mailbox IRQ:        {summary['mailbox_irq']}"
@@ -479,6 +500,81 @@ def find_trace(path_arg):
     # F-06: newest-mtime + name tie-break, the shared rule (paths.newest)
     # that recover also uses — one definition of "newest" everywhere.
     return paths.newest(candidates)
+
+
+def fmt_bound(bound):
+    """Human format for the CAND-2 Bound section (docs/CAND2-SPEC.md)."""
+    meta_name = bound.get("meta_file") or "metadata"
+    lines = [
+        f"Bound ({bound['model']}, meta supplied: {meta_name}):"
+    ]
+    c = bound["clusters"]
+    lines.append(
+        f"  clusters: {c['n']} (matched {c['matched']}; "
+        f"unmatched {c['unmatched']})"
+    )
+    for band in bound["bands"]:
+        if band["matched_layer"] is None:
+            lines.append(
+                f"  band {band['median_ms']:6.1f} ms  unmatched"
+            )
+        else:
+            lines.append(
+                f"  band {band['median_ms']:6.1f} ms  \u2248 "
+                f"{band['matched_layer']}   R_mem {band['r_mem']:.2f}  "
+                f"R_comp {band['r_comp']:.2f}  \u2192 "
+                f"{band['classification']}"
+            )
+    lay = bound["layers"]
+    if lay["unmatched"] or lay["unmodeled_other"]:
+        extra = []
+        if lay["unmatched"]:
+            extra.append("unmatched: " + ", ".join(lay["unmatched"]))
+        if lay["unmodeled_other"]:
+            extra.append("unmodeled (class other): "
+                         + ", ".join(lay["unmodeled_other"]))
+        lines.append(f"  layers: {lay['n']} ({'; '.join(extra)})")
+    v = bound["verdict"]
+    if v["arm"] == "mixed":
+        parts = []
+        for arm, p in sorted(v["partition"].items()):
+            parts.append(f"{arm} {p['pct']:.0f}% ({p['clusters']} clusters)")
+        lines.append(
+            f"  verdict: mixed — " + ", ".join(parts)
+        )
+    elif v["arm"] == "withheld":
+        lines.append(f"  verdict: {v['label']}")
+    else:
+        lines.append(
+            f"  verdict: {v['arm']} ({v['label']}) — "
+            f"{v['matched_time_pct']:.0f}% of matched token time, "
+            f"R\u0304 {v['r_weighted_mean']:.2f}"
+        )
+        if v.get("residual_path"):
+            lines.append("  residual path (H3):")
+            for item in v["residual_path"]:
+                lines.append(f"    - {item}")
+    ts = bound["tok_s"]
+    pred = ("n/a" if ts["predicted"] is None
+            else f"{ts['predicted']:.1f}")
+    obs = ("n/a" if ts["observed"] is None else f"{ts['observed']:.1f}")
+    if ts["ratio"] is not None:
+        gate = ("within gate" if ts["within_gate"]
+                else ts["note"])
+        lines.append(
+            f"  tok/s: predicted {pred} vs observed {obs} "
+            f"(ratio {ts['ratio']:.2f}; {gate})"
+        )
+    else:
+        lines.append(
+            f"  tok/s: predicted {pred} vs observed {obs} ({ts['note']})"
+        )
+    assumptions = bound["assumptions"]
+    if assumptions:
+        lines.append(f"  assumptions: {assumptions[0]}")
+        for a in assumptions[1:]:
+            lines.append(f"               {a}")
+    return lines
 
 
 def fmt_phases(pd):
@@ -565,7 +661,9 @@ def main(args):
         # summarize can compute the decomposition; the request section
         # below is unchanged
         correlation = None
-        if getattr(args, "phases", False) and args.correlated:
+        _need_corr = getattr(args, "phases", False) or getattr(
+            args, "model_meta", None)
+        if _need_corr and getattr(args, "correlated", None):
             try:
                 correlation = jsonio.load_json_path(
                     args.correlated, MAX_JSON_BYTES,
@@ -610,6 +708,51 @@ def main(args):
             decode_span_us=decode_span_us,
             request_spans_us=request_spans_us)
         summary["frame"] = build_frame(trace, clks, sidecar_present)
+        model_meta_path = getattr(args, "model_meta", None)
+        if model_meta_path:
+            try:
+                with open(model_meta_path, "r", encoding="utf-8") as fh:
+                    meta_text = fh.read(1_000_001)
+                if len(meta_text) > 1_000_000:
+                    print(
+                        f"error: {model_meta_path}: model metadata too "
+                        "large (>1 MB)", file=sys.stderr)
+                    return 1
+            except (OSError, UnicodeDecodeError) as exc:
+                print(
+                    f"error: cannot read model metadata {model_meta_path}: "
+                    f"{exc}", file=sys.stderr)
+                return 1
+            observed_tok_s = None
+            if correlation is not None:
+                observed_tok_s = bounds_mod.observed_tok_s_from_requests(
+                    correlation.get("requests", []))
+            clock_p50 = None
+            if clks:
+                cstats = power_mod.clock_stats(clks)
+                if cstats is not None:
+                    clock_p50 = cstats.get("p50")
+            overhead_us = getattr(args, "fixed_overhead_us", None)
+            try:
+                bound = bounds_mod.analyze_bound(
+                    meta_text,
+                    device_bracket_durations_ms(trace),
+                    blob_bytes=getattr(args, "model_blob_bytes", None),
+                    observed_tok_s=observed_tok_s,
+                    fixed_overhead_ms=(
+                        (overhead_us or 0.0) / 1000.0),
+                    clock_p50_mhz=clock_p50,
+                    meta_file=os.path.basename(model_meta_path),
+                )
+            except bounds_mod.BoundsError as exc:
+                print(f"error: {model_meta_path}: {exc}", file=sys.stderr)
+                return 1
+            summary["bound"] = bound
+        elif getattr(args, "model_blob_bytes", None) is not None:
+            print(
+                "error: --model-blob-bytes requires --model-meta FILE",
+                file=sys.stderr)
+            return 1
     except (
         ValueError, TypeError, KeyError, UnicodeDecodeError,
         RecursionError, OSError, OverflowError,

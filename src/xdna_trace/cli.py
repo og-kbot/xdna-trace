@@ -4,6 +4,7 @@ Usage:
   xdna-trace doctor [--json]
   xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
   xdna-trace report [TRACE.json] [--json] [--correlated M.json]
+                    [--model-meta FILE] [--model-blob-bytes N]
   xdna-trace correlate TRACE.json --journal F [--sse F ...]
   xdna-trace recover [STATE] [--reset]
 
@@ -78,6 +79,8 @@ def build_parser():
         "examples:\n"
         "  xdna-trace report                 # newest ./xdna-trace-*.json\n"
         "  xdna-trace report demo.json --json\n"
+        "  xdna-trace report demo.json --model-meta model.meta.yaml "
+        "--model-blob-bytes 1234567890\n"
         "MERGED.json is a correlate output (default: TRACE-stem"
         ".correlated.json) — run 'xdna-trace correlate --help' first",
     )
@@ -102,6 +105,29 @@ def build_parser():
         help="E4: per-token job-phase decomposition (requires "
         "--correlated; adds a phase_decomposition section — spec: "
         "docs/E4-SPEC.md)",
+    )
+    rep.add_argument(
+        "--model-meta",
+        default=None,
+        metavar="FILE",
+        help="CAND-2: operator-supplied per-model layer metadata (YAML "
+        "subset; spec: docs/CAND2-SPEC.md) — adds the Bound section",
+    )
+    rep.add_argument(
+        "--model-blob-bytes",
+        type=int,
+        default=None,
+        metavar="N",
+        help="model blob size in bytes for the metadata sanity gate "
+        "(overrides model_blob_bytes in metadata)",
+    )
+    rep.add_argument(
+        "--fixed-overhead-us",
+        type=float,
+        default=None,
+        metavar="US",
+        help="optional fixed per-layer overhead added to both floors "
+        "(microseconds; default off)",
     )
 
     cor = sub.add_parser(
