@@ -20,6 +20,20 @@
   gate named; no metadata prints a note only. Optional
   `--fixed-overhead-us` (off by default). README + FIXTURE-NOTES
   updated; 49 new bounds tests + 5 new report tests; 387 total.
+  Amendment v1.2 (telemetry-first T_token): `correlate` passes FLM
+  usage telemetry through to the correlated request dicts
+  (`decode_duration_s` from `decoding_duration`, `prefill_duration_s`
+  from `prefill_duration_ttft`, `prompt_tokens`; absent fields stay
+  absent, durations validated finite > 0 at the SSE edge). `report`
+  / `bounds.analyze_bound` select `T_token` per-capture: telemetry
+  (Σ decode_duration_s / Σ completion_tokens, label `telemetry`) when
+  every correlated request has telemetry, else de-queued device time /
+  completion tokens (label `span-dequeued`) with a note naming the
+  downgrade reason, else prior span behavior (label `span-raw`); source
+  and value disclosed in text and JSON (`bound.t_token_source`,
+  `bound.t_token_ms`). Bands/gates/verdict logic unchanged. 16 new
+  tests (telemetry parse/validation, correlate passthrough, bounds and
+  report all-present/any-missing/absent branches); 425 total.
 
 - report: CAND-1 submit vs device time split (spec:
   docs/CAND1-SPEC.md). `report.job_pairs()` now records the additive

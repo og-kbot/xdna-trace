@@ -204,11 +204,20 @@ Text adds a `Bound` section after the split block; `--json` adds
 primitive `end_i - max(sent_i, end_prev_same_lane)` (never raw
 sent→fence brackets, whose queue time double-counts pipelined jobs).
 The primary verdict is the per-token aggregate
-`R_agg = T_token / Σ_floors(full declared layer set, count-weighted)`,
-where `T_token` = correlated request device time / completion tokens
-from `--correlated` + SSE. Pre-registered bands: H1 DRAM-bound / H2
-compute-bound when `R_agg ∈ [1.0, 1.5]` for the larger Σ floor; H3
-when `R_agg > 2.0`; otherwise unclassified. Without a token count the
+`R_agg = T_token / Σ_floors(full declared layer set, count-weighted)`.
+`T_token` is source-labelled in both text and JSON
+(`bound.t_token_source`, `bound.t_token_ms`) with priority: (a)
+`telemetry` — Σ `decode_duration_s` / Σ `completion_tokens` over
+correlated requests when every correlated request carries FLM usage
+telemetry (`decode_duration_s` passed through by `correlate` from the
+SSE usage chunk's `decoding_duration`); (b) `span-dequeued` — de-queued
+correlated device time / Σ completion tokens, with `bound.t_token_note`
+naming why telemetry was not used (per-capture downgrade: any request
+missing telemetry downgrades the whole capture); (c) `span-raw` — prior
+span behavior when there are no correlated completion tokens at all.
+Pre-registered bands: H1 DRAM-bound / H2 compute-bound when
+`R_agg ∈ [1.0, 1.5]` for the larger Σ floor; H3 when `R_agg > 2.0`;
+otherwise unclassified. Without a token count the
 bands and floors are printed and the verdict is withheld with the named
 reason `no token count (pass --correlated with SSE)` (exit 0). The
 optional `--fixed-overhead-us US` (non-negative) adds a fixed per-layer
@@ -255,7 +264,8 @@ xdna-trace report cand2-trace.json --model-meta cand2.meta.yaml --model-blob-byt
 Bound (cand2-synthetic, meta supplied: cand2.meta.yaml):
   clusters: 3 (matched 3; unmatched 0)
   floors/token: DRAM 66.00 ms, compute 0.13 ms, binding 66.00 ms (count-weighted)
-  R_agg: T_token 75.40 ms / sum_floors 66.00 ms = 1.14
+  R_agg: T_token 75.40 ms / sum_floors 66.00 ms = 1.14  (source: span-dequeued)
+  T_token note: telemetry incomplete — missing decode_duration_s for req-1; using de-queued device time
   band    4.8 ms  ≈ layer_a   R_mem 1.20  R_comp 448.20  → DRAM-bound
   band   15.6 ms  ≈ layer_b   R_mem 1.30  R_comp 485.55  → DRAM-bound
   band   55.0 ms  ≈ layer_c   R_mem 1.10  R_comp 410.85  → DRAM-bound

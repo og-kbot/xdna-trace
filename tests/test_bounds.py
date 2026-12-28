@@ -652,6 +652,34 @@ def test_nits_fixed_overhead_and_name_list_and_clock_units():
     assert "1267 Hz" in "\n".join(out_hz["assumptions"])
 
 
+def test_analyze_bound_t_token_source_priority():
+    meta = _meta()
+    # all telemetry present: telemetry decode time wins over device time
+    out = bounds.analyze_bound(
+        meta, [0.024] * 5, blob_bytes=1_000_000, completion_tokens=2,
+        device_time_ms=100.0, decode_jobs=5, telemetry_decode_ms=48.0)
+    assert out["t_token_source"] == "telemetry"
+    assert out["t_token_ms"] == pytest.approx(24.0)
+    assert out["aggregate"]["t_token_ms"] == pytest.approx(24.0)
+    assert out["aggregate"]["t_token_source"] == "telemetry"
+    assert out["t_token_note"] is None
+    # missing telemetry downgrades to de-queued device time + note
+    down = bounds.analyze_bound(
+        meta, [0.024] * 5, blob_bytes=1_000_000, completion_tokens=2,
+        device_time_ms=100.0, decode_jobs=5,
+        telemetry_note="telemetry incomplete — missing req-2")
+    assert down["t_token_source"] == "span-dequeued"
+    assert down["t_token_ms"] == pytest.approx(50.0)
+    assert "req-2" in down["t_token_note"]
+    assert down["aggregate"]["t_token_note"] == down["t_token_note"]
+    # no correlated tokens at all -> prior span behavior label
+    bare = bounds.analyze_bound(
+        meta, [0.024] * 5, blob_bytes=1_000_000,
+        telemetry_note="ignored without tokens")
+    assert bare["t_token_source"] == "span-raw"
+    assert bare["t_token_ms"] is None
+
+
 def test_observed_tok_s_weighted_by_tokens():
     reqs = [
         {"completion_tokens": 100, "tok_per_s": 10.0},

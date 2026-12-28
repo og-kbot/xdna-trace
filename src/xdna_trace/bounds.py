@@ -860,8 +860,12 @@ def _assumptions(meta, dram_bw, dram_bw_source, clock_line, plan,
         "weights-read floor only, activations omitted (R biased down)",
         "weights not cacheable: L2 4 MB vs model >= 0.5 GB [2]/[6]",
         ("primary verdict: aggregate per-token R_agg = T_token / "
-         "sum_floors (count: weighted); T_token = correlated request "
-         "device time / completion tokens; de-queued job durations only"),
+         "sum_floors (count: weighted); T_token source priority: "
+         "telemetry (sum decode_duration_s / sum completion_tokens, "
+         "only when every correlated request has telemetry), else "
+         "de-queued device time / completion tokens (span-dequeued), "
+         "else prior span behavior (span-raw); de-queued job durations "
+         "only"),
         ("thresholds pre-registered: H1/H2 band 1.0–"
          f"{H1_MEM_BAND_MAX:g}, H3 R_agg > {H3_FLOOR_RATIO:g}, "
          f"per-band dominance > {VERDICT_DOMINANCE_PCT:g}% classified time "
@@ -893,7 +897,8 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
                   observed_tok_s=None, fixed_overhead_ms=0.0,
                   clock_p50_mhz=None, meta_file=None,
                   completion_tokens=None, device_time_ms=None,
-                  decode_jobs=None, capture=None, serialization=None):
+                  decode_jobs=None, capture=None, serialization=None,
+                  telemetry_decode_ms=None, telemetry_note=None):
     """Full pure pipeline: metadata gates -> de-queued bands -> per-token
     floors -> aggregate R_agg verdict -> structural gate (per-band detail)
     -> tok/s gate -> disclosure dict (amendment v1.1)."""
@@ -998,17 +1003,34 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
     matched_time_total = matched_total
 
     # --- aggregate per-token verdict (primary) ---------------------------
-    if device_time_ms is None and tokens is not None and durations_ms:
-        device_time_ms = sum(float(d) for d in durations_ms)
+    # CAND-2 amendment v1.2: T_token source priority is per-capture:
+    # telemetry (all requests carry decode_duration_s) -> de-queued
+    # device time -> prior span behavior.
     t_token_ms = None
-    if tokens is not None and device_time_ms is not None:
-        t_token_ms = float(device_time_ms) / tokens
+    t_token_note = None
+    if tokens is None:
+        t_token_source = "span-raw"
+    elif (telemetry_decode_ms is not None
+          and _is_number(telemetry_decode_ms)
+          and telemetry_decode_ms > 0):
+        t_token_source = "telemetry"
+        t_token_ms = float(telemetry_decode_ms) / tokens
+    else:
+        t_token_source = "span-dequeued"
+        t_token_note = telemetry_note or (
+            "no request decode telemetry — using de-queued device time")
+        if device_time_ms is None and durations_ms:
+            device_time_ms = sum(float(d) for d in durations_ms)
+        if device_time_ms is not None:
+            t_token_ms = float(device_time_ms) / tokens
     observed_input = observed_tok_s
     predicted_tok_s = (
         1000.0 / per_token_floor_ms if per_token_floor_ms else None)
     r_agg = None
     aggregate = {
         "t_token_ms": t_token_ms,
+        "t_token_source": t_token_source,
+        "t_token_note": t_token_note,
         "dram_floor_ms": sum_dram_ms,
         "compute_floor_ms": sum_compute_ms,
         "floor_ms": per_token_floor_ms,
@@ -1179,6 +1201,9 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
         "durations_source": (
             "de-queued per-job execution time: end_i - max(sent_i, "
             "end_prev_same_lane) over complete sent->fence device brackets"),
+        "t_token_ms": t_token_ms,
+        "t_token_source": t_token_source,
+        "t_token_note": t_token_note,
         "clusters": {
             "n": len(bands),
             "matched": matched_count,

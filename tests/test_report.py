@@ -1036,3 +1036,113 @@ def test_cand2_unmatched_layer_list_bounded_text():
     # bundled (1 job/token < 24 instances/token) lists all as unmatched
     text = "\n".join(report_mod.fmt_bound(bound))
     assert "and 4 more" in text  # 12 layers -> 8 shown + 4 more
+
+
+def _write_cand2_requests_corr(tmp_path, requests, name):
+    p = tmp_path / name
+    p.write_text(json.dumps({"correlation": {"requests": requests}}))
+    return p
+
+
+def test_cand2_t_token_telemetry_all_present_text_and_json(tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    meta = _write_cand2_meta(tmp_path)
+    corr = _write_cand2_requests_corr(tmp_path, [
+        {"request_id": "req-1", "duration_s": 0.4, "jobs": 8,
+         "lane_max_pct": 50.0, "completion_tokens": 2,
+         "prompt_tokens": 10, "decode_duration_s": 0.1,
+         "prefill_duration_s": 0.05},
+        {"request_id": "req-2", "duration_s": 0.4, "jobs": 7,
+         "lane_max_pct": 50.0, "completion_tokens": 3,
+         "prompt_tokens": 11, "decode_duration_s": 0.23,
+         "prefill_duration_s": 0.06},
+    ], "telemetry.correlated.json")
+    rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                          json_flag=True, correlated=corr))
+    assert rc == 0
+    data = json.loads(
+        capsys.readouterr().out.split("\nRequests (correlated):")[0])
+    b = data["bound"]
+    # sum decode 0.33 s / sum tokens 5 = 66 ms (not per-request average)
+    assert b["t_token_source"] == "telemetry"
+    assert b["t_token_ms"] == pytest.approx(66.0)
+    assert b["aggregate"]["t_token_ms"] == pytest.approx(66.0)
+    assert b["t_token_source"] == b["aggregate"]["t_token_source"]
+    assert b["verdict"]["arm"] == "H1"
+    assert b["verdict"]["r_agg"] == pytest.approx(1.0)
+    assert b["t_token_note"] is None
+
+    rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                           correlated=corr))
+    assert rc2 == 0
+    text = capsys.readouterr().out
+    assert "R_agg: T_token 66.00 ms" in text
+    assert "(source: telemetry)" in text
+    assert "T_token note:" not in text
+
+
+def test_cand2_t_token_any_missing_telemetry_downgrades_capture(
+        tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    meta = _write_cand2_meta(tmp_path)
+    corr = _write_cand2_requests_corr(tmp_path, [
+        {"request_id": "req-1", "duration_s": 0.4, "jobs": 8,
+         "lane_max_pct": 50.0, "completion_tokens": 2,
+         "prompt_tokens": 10, "decode_duration_s": 0.1,
+         "prefill_duration_s": 0.05},
+        {"request_id": "req-2", "duration_s": 0.4, "jobs": 7,
+         "lane_max_pct": 50.0, "completion_tokens": 3,
+         "prompt_tokens": 11},
+    ], "partial.correlated.json")
+    rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                          json_flag=True, correlated=corr))
+    assert rc == 0
+    data = json.loads(
+        capsys.readouterr().out.split("\nRequests (correlated):")[0])
+    b = data["bound"]
+    # whole capture downgraded: uses de-queued device time 377 / 5 = 75.4
+    assert b["t_token_source"] == "span-dequeued"
+    assert b["t_token_ms"] == pytest.approx(75.4)
+    assert b["aggregate"]["t_token_source"] == "span-dequeued"
+    assert "req-2" in b["t_token_note"]
+    assert "decode_duration_s" in b["t_token_note"]
+
+    rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                           correlated=corr))
+    assert rc2 == 0
+    text = capsys.readouterr().out
+    assert "(source: span-dequeued)" in text
+    assert "T_token note: telemetry incomplete" in text
+    assert "req-2" in text
+
+
+def test_cand2_t_token_absent_telemetry_and_no_tokens_labels(
+        tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    meta = _write_cand2_meta(tmp_path)
+    # correlated tokens but no telemetry at all -> span-dequeued with note
+    corr = _cand2_corr(tmp_path)
+    rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                          json_flag=True, correlated=corr))
+    assert rc == 0
+    data = json.loads(
+        capsys.readouterr().out.split("\nRequests (correlated):")[0])
+    b = data["bound"]
+    assert b["t_token_source"] == "span-dequeued"
+    assert b["t_token_ms"] == pytest.approx(75.4)
+    assert "telemetry incomplete" in b["t_token_note"]
+
+    # no correlated completion tokens at all -> span-raw label
+    rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                           json_flag=True))
+    assert rc2 == 0
+    data2 = json.loads(capsys.readouterr().out)
+    b2 = data2["bound"]
+    assert b2["t_token_source"] == "span-raw"
+    assert b2["t_token_ms"] is None
+    assert b2["verdict"]["arm"] == "withheld"
+
+    rc3 = main(_cand2_args(trace, meta, blob=3_300_000_000))
+    assert rc3 == 0
+    text = capsys.readouterr().out
+    assert "(source: span-raw)" in text

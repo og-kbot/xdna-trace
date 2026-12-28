@@ -84,6 +84,56 @@ def test_merged_json_structure(tmp_path):
     assert requests[0]["tok_per_s"] == pytest.approx(73 / 2.553, rel=1e-6)
 
 
+def test_correlate_passes_flm_usage_telemetry_through(tmp_path):
+    sse1 = tmp_path / "telemetry.jsonl"
+    sse1.write_text(
+        'data: {"choices":[{"delta":{"content":"hi"}}]}\n'
+        'data: {"choices":[{"delta":{}}],"usage":'
+        '{"prompt_tokens":17,"completion_tokens":9,'
+        '"decoding_duration":0.75,"prefill_duration_ttft":0.125}}\n'
+        'data: [DONE]\n'
+    )
+    sse2 = tmp_path / "plain.jsonl"
+    sse2.write_text(
+        'data: {"choices":[{"delta":{"content":"x"}}]}\n'
+        'data: [DONE]\n'
+    )
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json",
+        f"{FIX}/ma2-lemond-journal.txt",
+        out=out,
+        sse=[str(sse1), str(sse2)],
+    )
+    assert rc == 0
+    reqs = load(out)["correlation"]["requests"]
+    r1, r2 = reqs
+    assert r1["completion_tokens"] == 9
+    assert r1["prompt_tokens"] == 17
+    assert r1["decode_duration_s"] == pytest.approx(0.75)
+    assert r1["prefill_duration_s"] == pytest.approx(0.125)
+    assert r2["completion_tokens"] == 1
+    for key in ("prompt_tokens", "decode_duration_s", "prefill_duration_s"):
+        assert key not in r2
+
+
+def test_correlate_rejects_invalid_flm_telemetry(tmp_path, capsys):
+    bad = tmp_path / "bad-telemetry.jsonl"
+    bad.write_text(
+        'data: {"choices":[],"usage":{"completion_tokens":2,'
+        '"decoding_duration":0}}\n'
+    )
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt",
+        out=out, sse=[str(bad)],
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "decoding_duration" in err
+    assert "Traceback" not in err
+
+
 def test_per_request_job_counts_match_containment(tmp_path):
     out = tmp_path / "merged.json"
     rc = run_correlate(

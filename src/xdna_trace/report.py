@@ -176,6 +176,37 @@ def device_bracket_durations_ms(trace):
     return [r["dequeued_ms"] for r in dequeued_job_records(trace)]
 
 
+def request_decode_telemetry(correlation):
+    """Per-capture FLM decode telemetry (CAND-2 amendment v1.2).
+
+    Returns (decode_total_ms, note).  decode_total_ms is set ONLY when
+    every correlated request carries a valid decode_duration_s; any
+    missing/invalid request downgrades the whole capture (per-capture,
+    not per-request) and returns a note naming the missing requests."""
+    reqs = correlation.get("requests", []) if correlation else []
+    if not reqs:
+        return None, "no correlated requests with decode telemetry"
+    missing = []
+    total_s = 0.0
+    for r in reqs:
+        v = r.get("decode_duration_s") if isinstance(r, dict) else None
+        if (isinstance(v, bool) or not isinstance(v, (int, float))
+                or not math.isfinite(v) or v <= 0):
+            rid = r.get("request_id", "?") if isinstance(r, dict) else "?"
+            missing.append(str(rid))
+        else:
+            total_s += float(v)
+    if missing:
+        return None, (
+            "telemetry incomplete — missing decode_duration_s for "
+            + ", ".join(missing) + "; using de-queued device time")
+    if not math.isfinite(total_s) or total_s <= 0:
+        return None, (
+            "telemetry invalid — decode_duration_s total not positive; "
+            "using de-queued device time")
+    return total_s * 1000.0, None
+
+
 def bound_capture_context(trace, correlation, clks, sidecar_present,
                           phases=False):
     """De-queued records + correlated device time + structural/serialization
@@ -628,19 +659,24 @@ def fmt_bound(bound):
             f"{fl['per_token_binding_ms']:.2f} ms (count-weighted)"
         )
     agg = bound.get("aggregate", {})
+    src = bound.get("t_token_source") or agg.get("t_token_source") or "n/a"
     if agg.get("t_token_ms") is not None:
         lines.append(
-            f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
-            f"sum_floors {agg['floor_ms']:.2f} ms = "
-            f"{agg['r_agg']:.2f}" if agg.get("r_agg") is not None else
-            f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
-            f"sum_floors n/a"
+            (f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
+             f"sum_floors {agg['floor_ms']:.2f} ms = "
+             f"{agg['r_agg']:.2f}" if agg.get("r_agg") is not None else
+             f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
+             f"sum_floors n/a")
+            + f"  (source: {src})"
         )
     else:
         lines.append(
-            "  R_agg: T_token n/a — no token count (pass --correlated "
-            "with SSE)"
+            f"  R_agg: T_token n/a (source: {src}) — no token count "
+            "(pass --correlated with SSE)"
         )
+    tnote = bound.get("t_token_note") or agg.get("t_token_note")
+    if tnote:
+        lines.append(f"  T_token note: {tnote}")
     sg = bound.get("structural_gate", {})
     if sg.get("bundled"):
         lines.append(f"  {sg['message']}")
@@ -916,6 +952,8 @@ def main(args):
             ctx = bound_capture_context(
                 trace, correlation, clks, sidecar_present,
                 phases=getattr(args, "phases", False))
+            telemetry_decode_ms, telemetry_note = request_decode_telemetry(
+                correlation)
             try:
                 bound = bounds_mod.analyze_bound(
                     meta_text,
@@ -931,6 +969,8 @@ def main(args):
                     decode_jobs=ctx["decode_jobs"],
                     capture=ctx["capture"],
                     serialization=ctx["serialization"],
+                    telemetry_decode_ms=telemetry_decode_ms,
+                    telemetry_note=telemetry_note,
                 )
             except bounds_mod.BoundsError as exc:
                 print(f"error: {model_meta_path}: {exc}", file=sys.stderr)
