@@ -39,7 +39,19 @@ vetoed on sight (session precedent: the frame-spec detour).
   lossy (forced DEFAULT_IO).
 - Verdict: SPEC-NOW (operator green-light pending since 2026-12-27).
 
-### CAND-2 — Operator-metadata roofline bounds (memory-bound vs compute-bound)
+### CAND-2 — Operator-metadata roofline bounds (memory-bound vs compute-bound) — IMPLEMENTED (amendment v1.1), preliminary verdict H3
+- Implemented: commits eba48d6 (superseded) + 4fa1811 (amendment v1.1);
+  spec docs/CAND2-SPEC.md. glm-5.4 review REJECTED the first verdict
+  path (C1 bracket double-count 1.62x, C2 void per-layer matching,
+  C3 gate-vs-H3 conflict) — amendment implements the aggregate path:
+  R_agg = T_token / sum floors, de-queued brackets, bundled gate,
+  physical gate direction. 409 tests pass.
+- Preliminary measured result (placeholder metadata, DISCLOSED as
+  such): R_agg ~5.5 on the 200tok gemma3-1b capture; full-blob floor
+  estimate ~4.0 — H3 direction: neither published floor explains
+  decode; effective BW ~12.6 GB/s vs 50 microbenchmarked. Real
+  verdict awaits authored per-layer metadata (count-exact instances,
+  real FLM byte-widths) and the residual-path instruments.
 - Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
   §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
 - Use case: THE memory question — classify jobs/request spans as
