@@ -154,3 +154,27 @@ Market context (not papers): Ryzen AI 400 "Gorgon Point" = same
 XDNA2 NPU at higher clocks (60 TOPS), CES 2026 — confirms the
 ecosystem-scale claim and that our findings remain on-current
 silicon.
+
+## Wave-2 additions from the Exa dashboard audit (2026-12-27)
+
+Found by reviewing the actual harvest queries (queries.md, dashboard
+paste) — the audit paid out in both directions: query shapes were
+confirmed sound for architecture/compiler/driver, and absent for
+energy/measurement (hence ranks 15-17), AND the result lists contained
+three items the harvest never picked up:
+
+ 21. Unlocking the AMD NPU for ML Training on the Client Using
+     Bare-Metal-Programming Tools (arXiv 2504.03083, Rosti & Franz)
+     — was IN the harvest result list, never picked up. Training on
+     client NPU; bare-metal programming angle.
+
+ 22. accel/amdxdna: firmware debug buffer (mainline UAPI, merged)
+     — torvalds master amdxdna_accel.h now defines FW_BUF_TRACE and
+     FW_BUF_LOG types (patch: lists.openwall.net/linux-kernel/2025/
+     10/16/1530). Our Tier-1 "no in-tree consumer" note is stale:
+     the parked firmware-trace instrument has a mainline UAPI
+     surface. Feasibility on the host kernel = capability probe.
+
+ 23. DeepWiki amd/xdna-driver context-management-and-scheduling
+     — AI-generated but grep-able reference for the driver layer;
+     verify anything used against real source (repo rule).
