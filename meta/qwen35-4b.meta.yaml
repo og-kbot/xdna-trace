@@ -1,0 +1,30 @@
+# qwen3.5-4b metadata for bounds classification (CAND-2, docs/CAND2-SPEC.md)
+# Authored 2026-12-27 by operator+session from
+# ~/.config/flm/models/Qwen3.5-4B-NPU2/config.json (exact dims) and
+# model.q4nx blob size. dtype_bytes = blob_bytes / declared params
+# (MEASURED, not independent: q4nx internal format undocumented in
+# FLM docs at authoring time; container overhead included).
+# UNCERTAIN (disclosed): linear-attention projection shapes inferred
+# from config (16 k-heads x128, 32 v-heads x128, value-gate) —
+# qwen3-next family; exact FLM decomposition unverified.
+# attn_output_gate is full-attention-only per config; o-proj gate
+# doubling NOT modeled.
+model: qwen3.5:4b
+model_blob_bytes: 2750560152
+layers:
+  - {name: embed_lm_head,  m: 1, n: 248320, k: 2560,  dtype_bytes: 0.667, class: gemv, count: 1}
+  - {name: mlp_gate,       m: 1, n: 9216,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 32}
+  - {name: mlp_up,         m: 1, n: 9216,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 32}
+  - {name: mlp_down,       m: 1, n: 2560,   k: 9216,  dtype_bytes: 0.667, class: gemv, count: 32}
+  - {name: full_attn_q,    m: 1, n: 4096,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 8}
+  - {name: full_attn_k,    m: 1, n: 1024,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 8}
+  - {name: full_attn_v,    m: 1, n: 1024,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 8}
+  - {name: full_attn_o,    m: 1, n: 2560,   k: 4096,  dtype_bytes: 0.667, class: gemv, count: 8}
+  - {name: lin_attn_q,     m: 1, n: 2048,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 24}
+  - {name: lin_attn_k,     m: 1, n: 2048,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 24}
+  - {name: lin_attn_v,     m: 1, n: 4096,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 24}
+  - {name: lin_attn_gate,  m: 1, n: 4096,   k: 2560,  dtype_bytes: 0.667, class: gemv, count: 24}
+  - {name: lin_attn_out,   m: 1, n: 2560,   k: 4096,  dtype_bytes: 0.667, class: gemv, count: 24}
+# NOT LISTED (unmodeled, disclosed): linear-attention conv kernels and
+# SSM recurrent state (mamba_ssm_dtype float32) — shape unknown, second-
+# order vs weight reads at decode; their cost appears in R residuals.

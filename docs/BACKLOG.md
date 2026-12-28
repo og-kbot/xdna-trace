@@ -52,18 +52,28 @@ vetoed on sight (session precedent: the frame-spec detour).
   decode; effective BW ~12.6 GB/s vs 50 microbenchmarked. Real
   verdict awaits authored per-layer metadata (count-exact instances,
   real FLM byte-widths) and the residual-path instruments.
-- E4 residual triage (2026-12-27, run on existing captures): firmware
-  mailbox bracket = 12.6% (200tok) / 4.4% (stream-100tok) of cycle —
-  firmware IPC EXONERATED as the main sink; CAND-5 stays parked with
-  this measured justification (host submit p50 0.024 ms, ~0.1% of
-  residual). E4 dominance uniform. Revised working hypothesis: the
-  residual lives in ERT ctrlcode execution — weight-streaming
-  inefficiency at ~1/4 of demonstrated silicon streaming BW, matching
-  [2]'s measured non-optimized-layout penalty (2.4-3.6x, col-major
-  gains 19-25% on XDNA2). Actionable-if-confirmed: upstream FLM
-  kernel/layout issue. Discriminated next by: real metadata (dtype
-  widths), second model (qwen3-4b), and if confirmed at scale, SEP-1
-  instrumented lane.
+- E4 residual triage (2026-12-27): firmware mailbox bracket = 12.6%
+  (200tok) / 4.4% (stream-100tok) — firmware IPC EXONERATED; CAND-5
+  parked with measured justification (submit p50 0.024 ms, ~0.1%).
+- CORRECTION (same day, provenance check): both correlated captures
+  are qwen3.5:4b (SSE model field), NOT gemma3-1b — the interim "ERT
+  executes at ~1/4 bandwidth" hypothesis was a wrong-model artifact
+  and is RETRACTED. With authored qwen3.5-4b metadata
+  (meta/qwen35-4b.meta.yaml; dims from FLM config.json, blob
+  2750560152 B, dtype 0.667 B/param measured blob/params):
+  clean-200tok → **H1 (DRAM-bound), R_agg 1.26**, tok/s anchor 1.34
+  within gate — the operator's memory-bound prior is CONFIRMED for
+  this model at blob granularity (pre-registered band). q4nx format
+  since documented: FLM dev kit open-sourced (ROCm/flm-dev-kit:
+  Q4NX converter source, q4_npu_eXpress.hpp, dequant.xclbin
+  Dequant_Q4_0_w128x512 — 4-bit in DDR, dequantized on-NPU),
+  validating the floor premise.
+- OPEN ANOMALY: stream-100tok (same model/metadata/clocks — both p50
+  1267 MHz): R_agg 3.67, jobs/token 11.0 vs 4.67, verdict H3. Not
+  throttling. Discriminator: the runtime did 2.4x more jobs/token —
+  investigate concurrency/preemption or context-dependent chunking;
+  FLM_DLL engine sources (public) are the reference. Also: gemma3-1b
+  metadata + fresh correlated capture = the second-model check.
 - Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
   §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
 - Use case: THE memory question — classify jobs/request spans as
