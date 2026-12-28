@@ -46,7 +46,7 @@ def fake_record_main(mw):
                     "v": 1, "t_mono_ns": int(ts * 1000),
                     "ts_trace_us": ts, "ioctl_us": 1100,
                     "power_mw": mw, "cols": [0],
-                    "npu_clk_mhz": "1267", "h_clk_mhz": "1810",
+                    "npu_clk_mhz": 1267, "h_clk_mhz": 1810,
                 }, separators=(",", ":")) + "\n")
         return 0
     return fake

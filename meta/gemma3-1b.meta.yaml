@@ -1,0 +1,24 @@
+# gemma3-1b metadata for bounds classification (CAND-2 second-model test)
+# Authored 2026-12-27 by operator+session from
+# ~/.config/flm/models/Gemma3-1B-NPU2/config.json (exact dims) and
+# model.q4nx blob size (1229131768 B).
+# dtype_bytes = blob_bytes / declared params = 1.2295 (MEASURED, not
+# independent: q4nx internal layout undocumented for this model).
+# NOTE the blob/param ratio differs from qwen3.5-4b (0.667) — 1.23 B/param
+# suggests layer weights Q4_1 (~0.5625) plus embedding/lm_head stored at
+# higher precision (bf16 ~2.0): 26 layers*16.5M*0.5625 + 302M*2.0
+# ~= 996 MB vs blob 1229 MB — decomposition UNVERIFIED, disclosed.
+# Uniform effective dtype is the honest v1 treatment; per-class dtype
+# decomposition would sharpen the floor and is future work.
+# UNCERTAIN: none on dims (config.json exact).
+model: gemma3-1b-FLM
+model_blob_bytes: 1229131768
+layers:
+  - {name: embed_lm_head, m: 1, n: 262144, k: 1152, dtype_bytes: 1.2295, class: gemv, count: 1}
+  - {name: attn_q,        m: 1, n: 1024,   k: 1152, dtype_bytes: 1.2295, class: gemv, count: 26}
+  - {name: attn_k,        m: 1, n: 256,    k: 1152, dtype_bytes: 1.2295, class: gemv, count: 26}
+  - {name: attn_v,        m: 1, n: 256,    k: 1152, dtype_bytes: 1.2295, class: gemv, count: 26}
+  - {name: attn_o,        m: 1, n: 1152,   k: 1024, dtype_bytes: 1.2295, class: gemv, count: 26}
+  - {name: mlp_gate,      m: 1, n: 6912,   k: 1152, dtype_bytes: 1.2295, class: gemv, count: 26}
+  - {name: mlp_up,        m: 1, n: 6912,   k: 1152, dtype_bytes: 1.2295, class: gemv, count: 26}
+  - {name: mlp_down,      m: 1, n: 1152,   k: 6912, dtype_bytes: 1.2295, class: gemv, count: 26}

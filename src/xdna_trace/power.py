@@ -22,7 +22,7 @@ import threading
 import time
 
 from . import doctor, jsonio
-from .spans import is_finite_number, validate_clock_fields
+from .spans import is_finite_number, nearest_rank, validate_clock_fields
 
 POWER_SUFFIX = ".power.jsonl"
 SIDECAR_VERSION = 1
@@ -154,12 +154,16 @@ def find_sidecar(trace_path):
 
 
 def load_sidecar(path):
-    """Returns (header, [(ts_trace_us, mw), ...]). Raises ValueError on
+    """Returns (header, [(ts_trace_us, mw), ...], [(ts, mhz), ...]).
+
+    The third element carries the NPU clock samples — the frame's
+    clock disclosure (FRAME-SPEC.md). Raises ValueError on
     schema mismatch or hostile/malformed input (bounded size/line
     length, strict JSON, finite numeric fields); absence is the
     caller's concern (warn, not fail)."""
     header = None
     samples = []
+    clks = []
     text = jsonio.read_text_bounded(
         path, MAX_SIDECAR_BYTES,
         max_line_chars=MAX_SIDECAR_LINE_CHARS,
@@ -206,11 +210,36 @@ def load_sidecar(path):
             raise ValueError(
                 f"{path}: line {i + 1}: invalid power_mw {mw!r}"
             )
+        clk = obj.get("npu_clk_mhz")
+        if clk is not None:
+            if not is_finite_number(clk):
+                raise ValueError(
+                    f"{path}: line {i + 1}: invalid npu_clk_mhz {clk!r}"
+                )
+            clks.append((ts, clk))
         samples.append((ts, mw))
     if header is None:
         raise ValueError(f"{path}: no versioned header line")
     samples.sort()
-    return header, samples
+    clks.sort()
+    return header, samples, clks
+
+
+def clock_stats(clks):
+    """Frame clock disclosure (FRAME-SPEC.md): p10/p50/p90 nearest-rank
+    over the sidecar's NPU clock samples. Returns None when there are
+    no samples — the caller discloses the absence, never invents a
+    figure. The sample grid is what we measured (D1: no smoothing,
+    no interpolation)."""
+    if not clks:
+        return None
+    mhz = sorted(c[1] for c in clks)
+    return {
+        "p10": nearest_rank(mhz, 10),
+        "p50": nearest_rank(mhz, 50),
+        "p90": nearest_rank(mhz, 90),
+        "n": len(mhz),
+    }
 
 
 def energy_mj(samples, start_us, end_us):

@@ -1,0 +1,978 @@
+# Literature notes — xdna-trace ecosystem harvest
+
+Tier 1 (driver substrate, refs [6][7][8]) read 2026-12-27. Purpose: ground
+xdna-trace's tracepoint parser and power sampler in the primary sources they
+consume, so every duration the tool reports can be traced to a documented
+emission site. Method: primary sources only (kernel docs, in-tree driver
+source, UAPI header); each factual claim cites a doc section or a
+file:function/line-range. The FURTHER_READING.md annotations are pointers,
+not truth — disagreements are logged under Errata/notes in each section.
+
+## [6] Linux kernel accel/amdxdna documentation — status: read 2026-12-27
+
+Sources read: `Documentation/accel/amdxdna/index.rst` (stub: title +
+toctree only) and `Documentation/accel/amdxdna/amdnpu.rst` (the single
+content page; kernel.org `/accel/amdxdna/index.html` renders just this
+stub — the substantive text lives on the `amdnpu` sub-page).
+
+Claims: the driver manages the AMD NPU (XDNA array + microcontroller
+running firmware) for multi-user inference; covers hardware blocks,
+mailbox/IPC topology, mixed spatial/temporal scheduling, host-buffer and
+telemetry/error flows.
+
+Facts (all §-cited to amdnpu.rst):
+
+- Array geometry (§Hardware Description, "AMD XDNA Array"): each column =
+  4 compute-tile rows + 1 memory-tile row; partitions are cut at column
+  boundaries. Phoenix/Hawk Point = 4×5, Strix Point = 4×8. L2 pool
+  (§Shared L2 Memory): 2560 KB Phoenix/Hawk, 4096 KB Strix.
+- Per-column DMA engines move data between host DDR and memory tile
+  (§AMD XDNA Array, §Shared L2 Memory); DMA ops are encoded in ctrlcode
+  as `XAIE_IO_BLOCKWRITE` (§DMA Operation).
+- Firmware split (§Microcontroller): one privileged MERT instance services
+  the management (privileged) channel; one ERT instance per workload
+  context executes that context's ctrlcode. Privileged channel = 1
+  mailbox; each workload user channel = its own dedicated mailbox
+  (§Mailboxes). Each ERT has its own MSI-X vector; MERT has one (§PCIe EP).
+- Mixed scheduling (§Mixed Spatial and Temporal Scheduling): spatial
+  partitions are set up/torn down dynamically; one partition may be
+  exclusively bound while another is time-shared, with the microcontroller
+  rewriting PASID on each rebind. Resource Solver (driver-side) decides
+  (re)partitioning and spatial-vs-temporal mapping from workload hints
+  (§Resource Solver); firmware enforces the binding. Concurrency caps:
+  6 workload contexts Phoenix/Hawk, 16 Strix.
+- Job flow (§High-level Use Flow, steps 7–11): userspace submits a command
+  buffer and sleeps; driver sends it over the mailbox to ERT; ERT executes
+  ctrlcode (kicking DMAs while the array runs); end-of-ctrlcode raises
+  MSI-X → driver wakes the waiter.
+- Per-context 64 MB host instruction buffer, PASID-protected, mapped into
+  both ERT and workload userspace (§Per-context Instruction Buffer).
+- Telemetry (§Telemetry): firmware reports L1 interrupt / DMA / deep-sleep
+  counters via MERT — counters exist, but no per-job attribution channel
+  is documented.
+- Usage stats (§amdxdna-usage-stats): engine busy-ns plus heap/internal/
+  external alloc counters per DRM client — host-side accounting, not
+  per-job device timing.
+
+Gaps: the doc gives no per-job DMA byte counts, no per-op compute counts,
+no tile-occupancy or ERT-execution breakdown, and no documented mapping
+from a job's wall time to DMA-vs-compute-vs-firmware shares. Telemetry
+counters are aggregates snapshots, not job-scoped spans — mechanically,
+nothing in this doc lets the tool split one job's latency into
+memory/DMA vs firmware vs compute.
+
+Feature candidates: none — knowledge only (this page orients; it exposes
+no new event or ioctl the tool does not already use).
+
+Errata/notes: FURTHER_READING item 4 implies several doc pages
+("mailboxes, mixed spatial/temporal scheduling, process isolation" as
+plural sub-pages). In-tree there is exactly one content page (amdnpu.rst);
+"mailbox docs" and "scheduling docs" are sections of it, and there is no
+separate process-isolation page (isolation is two subsections: column
+registers + PASID, MMU-enforced firmware contexts). Minor: the annotation
+says "firmware debug/trace buffer types" live "underneath" the UAPI item
+[8]; the FW_BUF_DEBUG/TRACE/DBG_Q/LOG enum is indeed in the (out-of-tree,
+§[8]) header, but the in-tree driver only implements ASSIGN/REMOVE_DBG_BUF
+(see §[7]) — the TRACE/LOG/FW_BUF variants have no in-tree consumer.
+
+## [7] torvalds/linux drivers/accel/amdxdna (aie2_ctx.c et al.) — status: read 2026-12-27
+
+Sources read (master, via raw.githubusercontent): full
+`drivers/accel/amdxdna/aie2_ctx.c` (1247 lines); full
+`include/trace/events/amdxdna.h` (tracepoint definitions, complete);
+`drivers/accel/amdxdna/amdxdna_ctx.c` (821 lines, excerpts around the
+debug-point sites and the hwctx ioctls); `drivers/accel/amdxdna/
+amdxdna_mailbox.c` (679 lines, excerpts around the four mbox trace
+sites); `drivers/accel/amdxdna/aie2_message.c` (1273 lines — opcode
+table grepped, execbuf-fill/send paths skimmed).
+
+Claims: this is the code the tool traces. `aie2_ctx.c` owns the
+drm_gpu_scheduler backend (run/free/timeout), the `xdna_job` emission
+sites, hwctx lifecycle, and the seq/fence scheme; `amdxdna_ctx.c` owns
+the EXEC_CMD/WAIT_CMD ioctls and the `amdxdna_debug_point` sites;
+`amdxdna_mailbox.c` owns the mailbox ring + IRQ/worker path and the four
+mbox tracepoints; `aie2_message.c` owns firmware message construction
+(MSG_OP_* opcodes, cmdlist vs single-execbuf selection).
+
+Facts — tracepoint inventory (COMPLETE; from amdxdna.h, the authoritative
+definitions — `src/xdna_trace/parse.py` consumes exactly this surface):
+
+1. `xdna_job`: fields `name` (str, hwctx name), `str` (str, phase label),
+   `fence_context` (u64), `fence_seqno` (u64), `seq` (u64, driver job
+   sequence), `op` (u32). Print fmt:
+   `fence=(context:%llu, seqno:%llu), %s seq#:%llu %s, op=%u`. Four
+   emission phases, all in aie2_ctx.c: `job run` (aie2_sched_job_run
+   entry, ~line 404), `sent to device` (same function after successful
+   post to firmware, ~line 468), `signaling fence` (aie2_sched_notify,
+   ~line 232), `job free` (aie2_sched_job_free, ~line 480).
+2. `amdxdna_debug_point`: fields `name` (str), `number` (u64), `str`
+   (str, phase). Four emission sites, all in amdxdna_ctx.c: `job
+   received` (amdxdna_drm_submit_cmd_ioctl, ~line 755; name =
+   submitting process comm, number = EXEC_CMD type), `job pushed`
+   (amdxdna_cmd_submit return, ~line 678; name = hwctx name, number =
+   seq), `job release` (amdxdna_cmd_cleanup/job free path, ~line 586;
+   name = hwctx name, number = job seq), `job returned to user`
+   (WAIT_CMD ioctl return, ~line 818; name = waiter comm, number = seq).
+3. `mbox_set_tail` / `mbox_set_head`: class `xdna_mbox_msg`, fields
+   `name` (str, "xdna_mailbox"), `chann_id` (u32, actually the MSI-X irq
+   number at the call sites), `opcode` (u32), `msg_id` (u32). `set_tail`
+   fires on the send path after the message is copied into the ring and
+   the tail pointer is written (amdxdna_mailbox.c mailbox send,
+   ~line 290); `set_head` fires on the receive path after a message is
+   consumed (mailbox_get_msg, ~line 412).
+4. `mbox_irq_handle` / `mbox_rx_worker`: class `xdna_mbox_name_id`,
+   fields `name` (str), `irq` (int) — channel identity ONLY, no
+   id/opcode payload. `irq_handle` fires in the MSI-X ISR before the
+   rx work is queued (~line 422); `rx_worker` fires at workqueue entry
+   (~line 435).
+
+Facts — job lifecycle, doorbell to fence:
+
+- Entry: EXEC_CMD ioctl (`AMDXDNA_CMD_SUBMIT_EXEC_BUF`, type 0 — the only
+  submit type the ioctl switch accepts, amdxdna_ctx.c ~line 755–772) →
+  `amdxdna_cmd_submit` pins BOs, creates a dma_fence, then calls the
+  backend `aie2_cmd_submit`, which assigns `job->seq = hwctx->priv->seq++`
+  under `io_lock`, arms the drm_sched job, pushes it to the entity, and
+  appends the out-fence to the hwctx timeline syncobj at that seq
+  (`drm_syncobj_add_point`, aie2_ctx.c aie2_cmd_submit ~lines 1190–1210).
+  There is NO MMIO doorbell in the in-tree path — "doorbell" exists only
+  as `umq_doorbell`/`doorbell_offset`, which the in-tree create-hwctx
+  path unconditionally leaves `AMDXDNA_INVALID_DOORBELL_OFFSET`
+  (amdxdna_ctx.c ~lines 253, 286). Submission to firmware travels over
+  the mailbox ring (memcpy_toio + tail-pointer write, amdxdna_mailbox.c
+  ~lines 280–306).
+- Scheduling: each hwctx gets a drm_gpu_scheduler from a device pool
+  (`aie2_hwctx_sched_init`, name "amdxdna_js", credit_limit
+  HWCTX_MAX_CMDS, timeout = `tdr_timeout_ms` module param, default 2000
+  ms). Column placement comes from the XRS solver (`aie2_alloc_resource`:
+  col_list or temporal-only all-columns + QoS hints gops/fps/dma_bw/
+  latency/exec_time/priority).
+- Execution selection (aie2_ctx.c aie2_sched_job_run ~lines 440–450):
+  ERT_CMD_CHAIN → multi-execbuf; else `force_cmdlist` module param
+  (default true) → single-execbuf; else legacy execbuf. Firmware opcodes
+  built in aie2_message.c: EXECUTE_BUFFER_CF / EXEC_DPU (+ CHAIN_
+  variants, NPU/PREEMPT/ELF cmdlist fills), SYNC_BO, CONFIG_DEBUG_BO,
+  plus management MSG_OP_* (CREATE/DESTROY_CONTEXT, MAP/ADD_HOST_BUFFER,
+  CONFIG_CU, GET_APP_HEALTH, …).
+- Completion: firmware response arrives as mailbox message → ISR
+  (`mbox_irq_handle`) → rx_worker → `mailbox_get_resp` dispatches to the
+  job's resp handler (`aie2_sched_resp_handler` /
+  `aie2_sched_cmdlist_resp_handler` / `aie2_sched_drvcmd_resp_handler`),
+  which sets the ERT cmd state (COMPLETED/ERROR/ABORT/TIMEOUT) and calls
+  `aie2_sched_notify`: emits `signaling fence`, bumps completed count,
+  `dma_fence_signal(fence)`, releases the job semaphore slot
+  (aie2_ctx.c ~lines 225–245). WAIT_CMD userspace-side completion is
+  marked by `job returned to user`.
+- Timeout path: `aie2_sched_job_timedout` checks TDR (2 s of no signal),
+  queries app health (ctx_pc, txn_op_idx, fatal error fields), stops and
+  restarts the hwctx (aie2_ctx.c ~lines 490–530).
+
+Gaps: the substrate cannot tell us per-job DMA bytes (DMA is inside
+ctrlcode executed by ERT; the driver sees only EXEC opcodes and a status
+word back), per-op MAC/FLOP counts (no such field in any event), tile
+occupancy (column allocation is known at hwctx setup, not per job), or
+ERT-internal time split (ctrlcode fetch vs DMA wait vs compute are all
+inside the `sent to device`→`signaling fence` bracket). `op` on xdna_job
+is the driver-cmd opcode (SYNC/CONFIG_DEBUG_BO) or DEFAULT_IO for normal
+jobs — NOT a compute-op identifier. mbox irq/worker events carry no
+id/opcode, so ISR→response pairing is by channel + temporal proximity
+only, never exact.
+
+Feature candidates (each grounded in an existing, parsed-or-parseable
+event; use cases named):
+
+1. Driver-queue vs device-time split (use case: blame host overhead vs
+   NPU/firmware on slow tokens) — `job run`→`sent to device` brackets
+   driver submission latency; `sent to device`→`signaling fence`
+   brackets firmware execution + completion. Both events are already
+   parsed; only the report arithmetic is new.
+2. Submit-to-completion wait attribution (use case: detect userspace
+   wait-side stalls vs device stalls) — `job pushed` (submit path, has
+   seq) to `job returned to user` (wait path, has seq) brackets the
+   full round trip the application felt, comparable against the
+   run→fence device bracket.
+3. Mailbox backlog detection (use case: flag firmware-IPC queuing under
+   multi-context load) — `mbox_set_tail` (send, has id/opcode) vs
+   `mbox_set_head` (consumed) depth over time per channel; irq/worker
+   event rate as the completion-side signal. Pairing is heuristic
+   (irq events lack ids) — the report must say so.
+
+Errata/notes: FURTHER_READING item 4 says "trace_xdna_job() fires in
+aie2_sched_notify — literally the tracepoint your tool consumes." The
+tracepoint fires at FOUR sites (run / sent-to-device / notify / free),
+and the tool's latency core (run→signaling-fence pairs) depends on the
+run-site emission as much as the notify-site one; "fires in
+aie2_sched_notify" understates the surface by 3/4. "With sequence
+numbers and completion fencing" is accurate (seq assigned under io_lock
+in aie2_cmd_submit; fence chain via per-hwctx timeline syncobj) but the
+mechanism is split across amdxdna_ctx.c (submit) and aie2_ctx.c, not
+local to the notify function. "Doorbell" as a submit-path noun is
+out-of-tree vocabulary: in-tree there is no doorbell write on submit
+(see AMDXDNA_INVALID_DOORBELL_OFFSET above); the §[8] header's
+`umq_doorbell` field is populated only by the UMQ path the in-tree
+driver does not implement.
+
+## [8] amd/xdna-driver UAPI header — status: read 2026-12-27
+
+Source read: `amd/xdna-driver` `src/include/uapi/drm_local/
+amdxdna_accel.h` in full (out-of-tree shim UAPI; DRM ioctls 0–10:
+CREATE_HWCTX … GET_ARRAY).
+
+Claims: defines the userspace contract — hwctx lifecycle, BO
+management, command submit/wait, and the GET_INFO sensor/clock query
+surface the tool's PowerSampler uses.
+
+Facts:
+
+- Hwctx lifecycle: `amdxdna_drm_create_hwctx` (in: ext, qos_p,
+  umq_bo, log_buf_bo, max_opc, num_tiles, mem_size; out: umq_doorbell
+  offset, handle, syncobj_handle) → `amdxdna_drm_config_hwctx`
+  (param types CONFIG_CU=0, ASSIGN/REMOVE_DBG_BUF=1/2,
+  CONFIG_OPCODE_TIMEOUT=3, ASSIGN/REMOVE_FW_BUF=4/5; FW_BUF types DEBUG/
+  TRACE/DBG_Q/LOG with per-uC size map in `amdxdna_fw_buffer_metadata`)
+  → `amdxdna_drm_destroy_hwctx`. QoS hints in `amdxdna_qos_info`: gops,
+  fps, dma_bandwidth, latency, frame_exec_time, priority, user_start_col.
+- Command path: `amdxdna_drm_exec_cmd` (hwctx, type ∈ SUBMIT_EXEC_BUF=0 /
+  SUBMIT_DEPENDENCY=1 / SUBMIT_SIGNAL=2, cmd_handles + args arrays,
+  cmd_count, arg_count; out: seq) → `amdxdna_drm_wait_cmd` (hwctx,
+  timeout_ms, seq). (Note: in-tree ioctl accepts only EXEC_BUF; the
+  DEPENDENCY/SIGNAL types are header surface with no in-tree submit
+  consumer — see §[7].)
+- BO surface: CREATE_BO (types SHARE/DEV_HEAP/DEV/CMD), GET_BO_INFO
+  (map_offset, vaddr, xdna_addr), SYNC_BO (direction TO/FROM_DEVICE,
+  offset, size).
+- GET_INFO (`amdxdna_drm_get_info`, params 0–16) sensor+clock surface
+  used by PowerSampler (`src/xdna_trace/doctor.py` _sensor_probe:
+  one GET_INFO ioctl probing QUERY_SENSORS=4 then QUERY_CLOCK_METADATA=3):
+  `amdxdna_drm_query_sensor` = label[64], input, max, average, highest,
+  status[64], units[16], unitm (power-of-10 scale), type ∈ POWER=0 /
+  COLUMN_UTILIZATION=1 / TEMPERATURE=2; `amdxdna_drm_query_clock_metadata`
+  = mp_npu_clock + h_clock, each (name[16], freq_mhz). The tool records
+  MP_NPU_CLOCK as npu_clk_mhz and H clock as h_clk_mhz
+  (`src/xdna_trace/power.py`).
+- Adjacent observability surface the tool does NOT use today:
+  QUERY_HW_CONTEXTS→`amdxdna_drm_hwctx_entry` (per-context start_col,
+  num_col, submissions/completions, migrations, preemptions, errors,
+  txn_op_idx, ctx_pc, fatal-error fields); QUERY_AIE_LOAD (load_percent,
+  operations_per_second over a sample window); QUERY_RESOURCE_INFO
+  (npu_clk_max, tops max/curr, task max/curr); firmware TRACE/LOG
+  retrieval via GET_ARRAY FW_TRACE/FW_LOG (+ SET_STATE FW_TRACE_STATE).
+
+Gaps: same instrument limits as §[7] — GET_INFO yields instantaneous or
+windowed aggregates (power, clocks, column utilization, load %), never a
+per-job split. Nothing in the UAPI exposes per-job DMA counters, per-op
+MAC counts, or ERT-internal phase timers; the FW_TRACE/FW_LOG buffers
+exist as a type but their payload schema is firmware-defined, not in
+this header.
+
+Feature candidates:
+
+1. Per-context counters join (use case: attribute migrations/preemptions
+   to latency outliers on shared machines) — QUERY_HW_CONTEXTS gives
+   submissions/completions/migrations/preemptions/errors per hwctx;
+   sampling it around a capture explains lane interference the trace
+   alone shows only as gaps. New ioctl surface for the tool, read-only.
+2. AIE-load snapshot bracket (use case: sanity-check trace-derived busy%
+   against the driver's own utilization input) — QUERY_AIE_LOAD
+   (load_percent, operations_per_second) sampled at record start/end;
+   disclosed as frame context, never fused silently.
+
+Errata/notes: FURTHER_READING item 4 describes this header as defining
+"the hwctx creation, doorbell, and firmware debug/trace buffer types
+underneath" the in-tree tracepoints. Directionally right, but (a) the
+header is the out-of-tree xdna-driver shim UAPI, which is a superset of
+what the in-tree driver implements (FW_BUF assign/remove,
+DEPENDENCY/SIGNAL submit types, UMQ doorbell have no in-tree consumer —
+verified against aie2_ctx.c/amdxdna_ctx.c above); (b) "doorbell" is a
+returned UMQ offset in this header, not a submit-path operation in the
+traced driver. Tool work that assumes header surface = kernel behavior
+will misfire; gate on `doctor`'s live probe, not the header.
+
+## Synthesis for the memory question
+
+At this substrate layer, a job's `sent to device`→`signaling fence`
+bracket measures everything the firmware did — ctrlcode fetch, host↔L2
+DMA traffic, array compute, and ERT orchestration — as one indivisible
+span, with ~1 mailbox-IRQ round trip per job marking only the completion
+signal, not any internal phase. The driver never sees DMA byte counts
+(DMA opcodes live inside ERT-executed ctrlcode), tile-level occupancy
+(column binding is per-hwctx setup state, not per-job telemetry), or
+anything resembling per-op FLOP/MAC counts (`op` is a driver-cmd tag, and
+GET_INFO sensors report instantaneous power/clocks, not job-scoped
+energy). So this layer can tell us whether decode time is
+firmware-bound (bracket dominated by the sent→fence span with idle
+mailbox and flat clocks), host-bound (run→sent or pushed→returned
+dwarfs the device span), or contention-bound (migrations/preemptions
+from QUERY_HW_CONTEXTS coinciding with lane gaps) — but it CANNOT
+resolve the sent→fence interior into memory/DMA vs compute shares.
+That split needs either the firmware TRACE/LOG payloads (schema
+unknown, §[8] candidate), the hardware NPU trace unit (a documented
+future lane, not this substrate), or roofline-style modeling with the
+XDNA2 parameters from the architecture papers — the trace gives the
+measured time, the model gives the memory/compute attribution, and the
+two meet only through disciplined disclosure of peaks and assumptions.
+
+## [1] Architecture-Aware Models of AI Engines (ICPP '25) — status: read 2026-12-27
+
+Sources read: full 10-page paper, ACM DOI 10.1145/3754598.3754612,
+from the OSTI author copy (https://www.osti.gov/servlets/purl/3377165).
+The ACM full-text URL returned HTTP 403 (bot-blocked); the OSTI copy is
+the same ICPP '25 paper (pp. 531–540), with all tables/figures intact.
+Full title is "Architecture-Aware Models of AI Engines for
+High-Performance Matrix Matrix Multiplication" (Binder, Low, Low).
+Scope: AIE-ML (the architecture under XDNA/XDNA2), evaluated on
+Ryzen 7840HS (XDNA 1) and Ryzen AI HX 370 (XDNA 2), programmed via
+IRON / MLIR-AIE.
+
+Claims: existing CPU matrix-engine analytical models (Tukanov et al.)
+are insufficient for AIE-ML because local-memory load bandwidth, not
+just functional-unit latency, constrains register tiling; adding
+memory-structure, channel-bandwidth, latency, and array-level
+constraints yields actionable tiling/scheduling rules and near-peak
+GEMM kernels. Evaluated against AMD's MLIR-AIE reference implementation.
+
+Facts:
+
+- Architecture parameter table (Table 1, "Hardware parameters for
+  AIE-ML architectures"): XDNA / XDNA2 — R_vec vector regs 24/24;
+  R_acc accumulator regs 36/40; P_tiles compute tiles 16/32;
+  P_S2MM = 2/2; P_MM2S = 2/2; M_tiles memory tiles 4/8;
+  M_S2MM = M_MM2S = 6/6; I_tiles interface tiles 4/8;
+  I_S2MM = I_MM2S = 2/2; S channel bandwidth 4/8 B/cycle;
+  R main-memory read 16/16 B/cycle; W main-memory write 16/16 B/cycle.
+  Parameters sourced per paper from AIE-ML doc (AM020), compiler
+  assembly inspection, or microbenchmarks.
+- Compute tile (§2.1): VLIW (1 vector arithmetic + 2 load + 1 store
+  units), 256-bit vector and accumulator regs; wider operands by
+  grouping adjacent regs; 64 KB local scratchpad, 1 KB reserved for
+  stack → 63 KB usable for matrices (§3.3.3).
+- MMAC instruction table (Table 2): XDNA1 int8→int32 4×8×8 (A_v=1,
+  B_v=2, C_v=4, L_MMAC=2); int16→int64 4×4×4 (1,1,4,2);
+  bf16→fp32 4×8×4 (2,2,2,3). XDNA2 int8→int32 8×8×8 (2,2,8,2);
+  int16 4×4×8 (1,2,8,2); bf16/bfp16 8×8×8 (2,2,8,L_MMAC="*",
+  not specified). XDNA2 also adds bfp16 datapath (unused by authors).
+- Memory tile (§2.2): staging area for main-memory input/output,
+  broadcast/scatter/gather across compute tiles; 4D DMA addressing
+  vs 3D for compute/interface tiles; 6 in + 6 out channels each.
+- Interface tile (§2.3): 4/8 tiles with 2 in + 2 out channels each,
+  sharing R/W main-memory bandwidth; R/W exceed one channel's S, so
+  multiple streams are needed to saturate main memory.
+- Analytical model inputs (all needed to predict a kernel's cycles):
+  from Table 1/§2: R_vec, R_acc, P_tiles, P_S2MM, P_MM2S, M_tiles,
+  M_S2MM/M_MM2S, I_tiles, I_S2MM/I_MM2S, S, R, W; from Table 2:
+  MMAC shape m_v×k_v×n_v, register counts A_v/B_v/C_v, latency L_MMAC;
+  dtype byte sizes T_in/T_out; local-memory capacity 63 KB; plus
+  programmer-chosen/derived tiling: m_r, n_r, k_r, m_local, n_local,
+  k_local, grid m_g×n_g, algorithm (Stationary C or Stationary B),
+  and buffering factor (double vs single). Clock is not an input to
+  the cycle equations (§3–4); §5 converts cycles to peak by assuming
+  1 GHz (XDNA 1) and 1.65 GHz (XDNA 2).
+- Register-tile constraints (§3.1–3.2): (m_r·n_r)·C_v ≤ R_acc;
+  m_r·n_r ≥ L_MMAC; load hiding m_r·A_v + n_r·B_v ≤ m_r·n_r (Eq. 1);
+  input-register capacity k_r·(m_r·A_v + n_r·B_v) ≤ R_vec (Eq. 2).
+  Model conservatively ignores the 2 load units because bank conflicts
+  are not explicitly controllable.
+- Remote/local-memory model (§3.3): per-tile compute cycles
+  m_local·n_local·k_local / (m_v·k_v·n_v) (Eq. 3); Stationary C needs
+  m_local,n_local ≥ m_v·k_v·n_v·T_in / S (Eq. 4); Stationary B adds
+  n_local ≥ m_v·k_v·n_v·T_in/S and k_local ≥ m_v·k_v·n_v·T_out/S
+  (Eq. 5); double-buffered capacity inequalities ≤ 63 KB (§3.3.3).
+- Array model (§4): grid m_g×n_g with SUMMA-style row/col broadcast;
+  interface-channel pressure reduced by staging/broadcast/scatter/
+  gather through memory tiles (§4.2); main-memory constraints Eq. 6–10;
+  Stationary B is only usable when K < k_local under ObjectFIFO.
+- Could the model attribute a measured latency to memory-bound vs
+  compute-bound? In principle yes, but only if the measured kernel's
+  tiling/grid/algorithm/dtype are known: compute Eqs. 3/6–9 give a
+  compute-time lower bound, while Eqs. 4/5/7/10 give channel/main-memory
+  time lower bounds; the larger term identifies the binding resource.
+  From trace alone (job duration, no shape/tiling/dtype) it cannot:
+  xdna-trace does not observe M/K/N, dtype, m_r/n_r/k_local, grid,
+  or Stationary C/B choice. It also predicts cycles, not ERT/firmware/
+  dispatch overhead; comparing to measured job spans therefore bounds
+  the array part only.
+
+Numbers, with conditions (all from [1]; hardware = Ryzen 7840HS
+"XDNA 1" / Ryzen AI HX 370 "XDNA 2"; clock = 1.0 GHz / 1.65 GHz
+assumed for peak conversion, §5):
+
+- Table 1 parameter deltas: compute tiles 16→32; memory tiles 4→8;
+  interface tiles 4→8; accumulator regs 36→40; channel bandwidth S
+  4→8 B/cycle; main-memory R/W 16→16 B/cycle (unchanged).
+- Table 2 MMAC throughput shapes/latencies: as listed above; note
+  XDNA2 bf16 L_MMAC not reported.
+- Register-tile validation (Fig. 2, §5.1): k_local=256, single compute
+  tile, kernel efficiency = MMAC count / measured cycles; model-valid
+  green-border register tiles achieve 91–97% of peak MMAC throughput
+  (caption). Drops occur when output registers exceed R_acc; XDNA1
+  int8/bf16 with m_r=1 or n_r=1 fall to ~half throughput due to
+  two-load bandwidth, not observed on XDNA2 (512-bit loads).
+- Abstract headline accuracy: "up to 95% of compute peak" with data
+  in local memory and "above 90%" with data in main memory. The body
+  tabulates only selected cases (no 90%+ main-memory table in §5);
+  treat the main-memory figure as an abstract-level claim.
+- Single-tile remote-memory validation (Fig. 3, §5.2): int16, M≈N≈512
+  varying K=k_local, K=64..512, timed on host CPU, main memory assumed
+  not the bottleneck; Stationary C/B curves show memory-boundedness
+  for small tiles and larger-K gains for model-chosen tiles.
+- Small-K MMM (Fig. 4, §5.3.1; wall/attained peak vs shape; XDNA1
+  4×4 compute grid; XDNA2 2×16 grid): XDNA1 K=64 → up to 24% peak
+  int8, 25% bf16; K=128 → 50% int8/bf16, 89% int16; K=256 → 94%
+  int16, 82% int8, 89% bf16 (peak = 1 MMAC/cycle/core, all cores).
+  XDNA2 in §5.3.2 at local tile 120×64×64 reaches ~48% of peak.
+- Square MMM (Fig. 5, §5.3.2; XDNA1 4×4 grid, XDNA2 4×8 grid):
+  XDNA1 chosen m_local=n_local=96, k_local=56; XDNA2 240×4×120
+  hits Eq. 7 constraints only with k_local=4 (poor compute amortization),
+  while half-size 120×64×64 gives ~48% peak.
+- Evaluation stack (§5): MLIR-AIE, Ryzen AI Software v1.3.1, XRT
+  v2.19; measurement method for Fig. 2–5 not fully specified in paper
+  (Fig. 2 reports modeled/measured MMAC-per-cycle efficiency; no
+  warmup protocol stated). Peak basis: 1 MMAC/cycle per core, all
+  cores used, at 1.0/1.65 GHz.
+
+Gaps: no ERT/command-processor, DMA descriptor, or firmware timing in
+the model; no dispatch/host overhead; no measured model error table
+against real kernel latencies (accuracy is expressed as % of compute
+peak); no LLM attention/decoder shapes; no hardware counters or trace
+unit used; memory-system model treats main memory as aggregate R/W
+B/cycle, not DRAM latency/NoC contention, and flags this as future work
+(§6). Model needs shape/dtype/tiling metadata xdna-trace does not see.
+
+Feature candidates:
+
+1. Optional roofline-bound annotation for correlated captures (use case:
+   explain why a job's latency changes across models/quantization) —
+   if the user supplies dtype and layer GEMM dims (M,K,N) as workload
+   metadata, compute a disclosed cycle lower bound from Table 1/Table 2
+   and classify memory-bound vs compute-bound; never inferred from
+   trace alone, always labeled external-metadata-derived.
+2. "Shape-vs-duration" sanity check in report (use case: flag jobs far
+   above the array roofline lower bound as orchestration/scheduling
+   overhead candidates) — same metadata input; residual = measured
+   sent→fence minus max(compute_bound, memory_bound) per job, with the
+   model's omissions (firmware, NoC, DRAM latency) disclosed as the
+   explanation for positive residuals.
+3. Frame disclosure of peak assumption (use case: make any future
+   %-of-peak figure honest) — adopt Table 1 peak basis (cores × MMAC/
+   cycle × clock) alongside clock distribution; directly aligned with
+   FRAME-SPEC's "not FLOPs-vs-peak" caveat.
+
+Errata/notes (vs FURTHER_READING [1] annotation): the annotation's
+parameter delta matches Table 1 exactly (compute tiles 16→32, memory
+tiles 4→8, acc regs 36→40, channel bandwidth 4→8 B/cycle), with two
+nuances: (a) "compute tiles 16" is the model's usable tile count, not
+the physical XDNA core count — [2] §3.1 and the kernel doc give XDNA a
+4×5 = 20-core array, and [2] §4.2.1 explains the last column has no
+ShimTile so 4×4 is used; the paper's Table 1 silently encodes that
+16-tile usable grid. (b) "roofline-style models" is loose: the paper
+is an inequality-based analytical tiling/bandwidth model, not a
+roofline plot; its accuracy is "91–97% of peak MMAC throughput" for
+the register-tile model (Fig. 2) and "up to 95% local / >90% main
+memory" in the abstract, not a general per-kernel latency predictor.
+Paper title is longer than the annotation's short title. The ACM page
+is bot-blocked; this read was the OSTI PDF author copy.
+
+## [2] GEMM Across Ryzen AI Generations (arXiv) — status: read 2026-12-27
+
+Sources read: full HTML v1 of arXiv:2512.13282
+(https://arxiv.org/html/2512.13282v1), submitted 2025-12-15; arXiv
+lists only v1. Actual title: "Striking the Balance: GEMM Performance
+Optimization Across Generations of Ryzen™ AI NPUs" (Taka, Roesti,
+Melber, Vasireddy, Denolf, Marculescu; UT Austin + AMD). To get the
+mechanical trace-unit access path, followed the paper's own refs to
+the MLIR-AIE programming guide §4a/§4b ("Timers" and "Trace",
+Xilinx/mlir-aie main branch) and noted where the paper itself is silent.
+
+Claims: a common analytical + profiling methodology optimizes GEMM on
+XDNA and XDNA2; tiling is chosen by single-core compute/DMA inequalities
+and then balanced against system-level DRAM bandwidth; exploiting
+multi-dimensional DMA layout transforms, contiguous k_mt loads, output
+stationary mapping, and overlapped BD reconfiguration reaches
+state-of-the-art int8/bf16 GEMM throughput on both generations.
+
+Facts — data movement / command-processor model:
+
+- Architecture (§3.1, Fig. 1): XDNA 20 compute cores in 4×5 array;
+  XDNA2 32 cores in 4×8; CompTile L1 = 64 KB/tile; MemTile L2 =
+  512 KB/tile; ShimTiles form the DRAM interface row; DMAs exist in
+  all tile types, connected via configurable stream switches; an
+  on-chip command processor schedules/orchestrates data movement and
+  kernel/switch/DMA (re)configuration at runtime. (No command-processor
+  instruction set or driver interface is documented.)
+- DMA channels (§3.2): CompTile and ShimTile each have 2 MM2S + 2 S2MM
+  channels; MemTile has 6 MM2S + 6 S2MM. Source MM2S reads memory and
+  pushes to stream switches; destination S2MM writes stream to memory.
+  Transfers are programmed as buffer descriptors (BDs) containing
+  size, addresses, and lock acquire/release; hardware lock units
+  synchronize DMA with cores/DRAM. CompTile/ShimTile support 3D
+  addressing, MemTile supports 4D; address generation is at 32-bit
+  granularity, so sub-32-bit element layout changes need core shuffle
+  instructions (§4.3).
+- Measured job-shape explanation (§4.2–4.4, Fig. 3, 5): output-stationary
+  mapping; inputs double-buffered in L1 and L2, output C single-buffered
+  in L1; A broadcast across array rows, B across columns; MemTiles
+  stage/broadcast inputs and gather four output C tiles per column before
+  ShimTile write-out (MemTiles have 6 S2MM channels vs ShimTile 2).
+  Each ShimTile has a sequential input task queue and 16 BDs; a BD task
+  emits a completion token the command processor waits on to synchronize
+  DRAM transfers (§4.4). Steady-state design keeps 15/16 BDs live and
+  reconfigured retired BDs only after output-BD completion.
+- Single-core model (§4.5.1, Eqs. 1–5): C_comp = m_ct·k_ct·n_ct /
+  (eff·peak_MACs); CA_comm/CB_comm = tile bytes / DMA_BW; compute-bound
+  constraint C_comp ≥ {CA_comm, CB_comm}; L1 capacity with 63 KB
+  usable (64 KB − 1 KB stack), double-buffered A/B + single-buffered C.
+  System model (§4.5.2, Eqs. 6–10): DRAM reads A_mem = M·K·N·ty(A)/
+  (n_ct·n_cols), B_mem = M·K·N·ty(B)/(m_ct·m_rows), C_mem = M·N·ty(C);
+  T_comp = 2·M·K·N/(eff·peak_TOPS); T_mem = (A_mem+B_mem+C_mem)/DRAM_BW;
+  optimum at T_comp ≈ T_mem (inverse compute/memory trade-off).
+
+Facts — hardware trace unit (mechanical, as used/documented in the
+paper's cited source):
+
+- What the paper actually says (§5.1): "Performance is assessed via
+  hardware profiling utilizing the NPU trace unit [AMD 2025t = AM020;
+  AMD 2025s = MLIR-AIE §4b], thereby enabling cycle accurate
+  measurements." That is the entire method description in the paper;
+  it uses this for single-core GEMM tables/figures, not for the
+  whole-array sweeps. Whole-array results (§5.2) use host wall-clock
+  average of 100 runs (includes OS overhead, NPU dispatch, etc.).
+- Access path per the cited MLIR-AIE §4b guide: trace is a design/
+  compile-time feature, not an amdxdna ioctl, tracefs event, or
+  post-hoc driver hook. In IRON you mark workers/tiles (Worker(...,
+  trace=1) or prog.enable_trace(trace_size, workers=[...],
+  memtile_events=..., shimtile_events=...)); this lowers configuration
+  writes (trace control registers per tile, packet routing through
+  stream switches to a ShimTile DMA, ShimTile DMA writing to DDR)
+  into the design's lowered `input_with_addresses.mlir`. On the host,
+  XRT allocates a host buffer BO for trace (appended as a trailing
+  runtime_sequence arg, or reuse_output_buffer into the tail of the
+  last output buffer), host code syncs it FROM_DEVICE after the kernel
+  run, writes raw `trace.txt`. A Python parser (`aie.utils.trace.
+  parse.py --input trace.txt --mlir input_with_addresses.mlir --output
+  trace.json`) decodes raw packets using the lowered register-write
+  MLIR, emits Chrome-trace/Perfetto JSON.
+- Granularity/output: cycle-accurate hardware event stream per traced
+  tile; selects 8 core-tile events per core tile (e.g. INSTR_EVENT_0/1,
+  INSTR_VECTOR, MEMORY_STALL, STREAM_STALL, LOCK_STALL, ACTIVE, plus
+  PortEvent PORT_RUNNING/IDLE/STALLED/TLAST on 8 monitor slots), plus
+  memtile/shimtile event lists; two core encoding modes: EventTime
+  (cycles/intervals, default) and EventPC (program counter, order-only
+  instant events, no cycle summary). Output is cycle timestamps and
+  event/port IDs, parsed to per-tile Perfetto tracks.
+- Restrictions (guide §4b + paper implications): requires the kernel/
+  design to be compiled with trace enabled (so cannot attach to existing
+  closed workload binaries like Lemonade/xdnn without rebuilding them);
+  parser requires the exact lowered `input_with_addresses.mlir`; fixed
+  trace buffer size (`trace_size`), finite preallocated DDR buffer
+  (overflow/drop policy not documented in guide; guide notes empty/zero
+  output if packets not routed correctly); 8 event slots per tile class
+  and 8 port monitor slots; Phoenix vs Strix colshift differs (1 vs 0);
+  packet flow ID must match Trace Control 1; EVENT_PC is not cycle
+  timestamps. No process/job-scoped filtering is described — tracing
+  covers the instrumented design's tiles.
+- Measured DMA-vs-compute split evidence: the paper gives ablations, not
+  a per-cycle DMA/compute breakdown. §5.2.1: on XDNA2 ~4K int8-int8,
+  wall-clock attainment is ~3% below single-core-throughput-implied
+  peak, attributed mainly to single-buffered C DMA at end of each K
+  reduction plus small (<10% of kernel time, <0.15% of whole ~4K GEMM)
+  zeroing kernel and host/dispatch overhead; verified with NPU tracing.
+  §5.3.2 single-vs-double C buffer: int8-int16 XDNA2 30.77 vs 26.1 TOPS
+  (+18%); XDNA 3.12 vs 2.76 TOPS (+13%). §5.3.3 overlapped vs sequential
+  BD reconfiguration: XDNA2 int8-int16 30.77 vs 22.21 TOPS (28% loss
+  without overlap); XDNA ~27% loss. §5.3.1 full-design reconfiguration
+  latency 3.4 ms (XDNA) / 4.9 ms (XDNA2), comparable to ~4K int8-int16
+  XDNA2 GEMM 5.2 ms. §5.2.1 microbenchmarked effective DRAM BW available
+  to NPU ≈15 GB/s (XDNA) and ≈50 GB/s (XDNA2).
+- Decode vs prefill/embedding: the paper does not benchmark LLM
+  decode/prefill/embedding. It does report roofline sweeps (§5.2.3,
+  Figs. 7–8): low arithmetic intensity (small/unsuitable shapes) is
+  severely memory-bound; performance stabilizes after a threshold ARI;
+  BB column-major is 4.8%/4.4%/0.57% faster (XDNA int8-int8/int8-int16/
+  bf16) and 19.1%/25.2%/8.7% faster (XDNA2) than row-major; XDNA2
+  int8-int16 ARI>1600 variability 5% col-major vs 19% row-major; §5.3.4
+  explicitly leaves GEMV to future work. Hypothesis (not paper claim):
+  decode's M≈1 GEMV-like GEMMs sit below the paper's GEMM sweep and
+  are memory-bound (hence loader/interpretation of job time gains from
+  the memory-bound regime), while prefill/embedding with larger M sit
+  nearer the compute-bound plateau; the paper provides no decode job
+  timings, so this mapping must be labeled hypothesis until measured.
+
+Numbers, with conditions (all from [2]; machines: Minisforum UM790 Pro,
+Ryzen 9 7940HS "Phoenix Point" = XDNA; ASRock 4×4 Box, Ryzen AI 7 350
+"Krackan Point" = XDNA2; both dual-channel DDR5-5600, Ubuntu 24.04,
+XRT; NPUs in turbo mode; system-level numbers are wall-clock average
+of 100 runs; warmup count not stated; single-core numbers via NPU
+hardware trace; BB column-major unless noted):
+
+- Single-core top kernels (Table 1, int8/bf16, L1 94–98% of 64 KB):
+  XDNA int8-int8 64×232×64 → 233.0 MACs/cycle (97% L1, 62.0 KB);
+  int8-int16 64×216×64 → 217.6; int8-int32 48×280×48 → 192.0;
+  bf16 64×104×64 → 112.6. XDNA2 int8-int8 64×232×64 → 450.6;
+  int8-int16 64×216×64 → 419.8; int8-int32 48×280×48 → 384.0;
+  bf16 48×152×48 → 158.1. (Note the same kernel size strings appear
+  for both generations; paper reports per-device MACs/cycle.)
+- Whole-array balanced kernels (Tables 2–3, ~4K GEMM, column-major B):
+  XDNA int8-int8 112×112×112 → 6.52 actual / 6.80 peak TOPS, GEMM
+  4032×4032×4032; int8-int16 96×112×96 → 5.85/6.14, 4224×4032×4224;
+  bf16 96×56×96 → 3.12/3.19, 4224×4032×4224. XDNA2 int8-int8
+  144×72×144 → 37.35/39.52, 4032×4320×4608; int8-int16 128×72×112 →
+  30.77/35.39, 4096×4320×4480; int8-int32 96×64×96 → 24.74/29.49;
+  bf16 112×48×96 → 14.52/15.81, 4032×4224×4608. L2 usage 47–51%
+  XDNA (Table 2) and 49–61% XDNA2 (Table 3).
+- Sweep maxima (§5.2.3, matrices multiple of native size up to 8K,
+  400+ points, BB col-major): XDNA up to 6.76 int8-int8, 6.05
+  int8-int16, 4.57 int8-int32, 3.14 bf16 TOPS; XDNA2 up to 38.05
+  int8-int8, 31.52 int8-int16, 25.31 int8-int32, 14.71 bf16 TOPS.
+- Peak/clock assumptions (§5.2.1): 1.0 GHz (XDNA) and 1.8 GHz (XDNA2)
+  identified via XDNA driver commands; XDNA2 int8-int16 kernel peak
+  48.36 TOPS; if optimal single-core kernel used without system
+  balancing, only 17.86 TOPS (~4K int8-int16) — memory-bound.
+  (Note [1] used 1.65 GHz for XDNA2; different paper, different basis.)
+- Microbenchmark §5.2.1: effective DRAM BW ~15 GB/s (XDNA), ~50 GB/s
+  (XDNA2), imitating GEMM DRAM↔NPU traffic.
+- Contiguous k_mt (§5.2.2, Fig. 6; ~4K, col-major B): XDNA bf16
+  k_mt = k_ct = 56 gives 1.27 TOPS; saturation at k_mt=224; native
+  GEMM 384×224×384 for bf16; XDNA2 int8-int16 k_mt=432, native
+  512×432×896; non-optimized AMD example is 2.4× (XDNA) / 3.6×
+  (XDNA2) slower for the Fig. 6 data types.
+- Reconfiguration/overlap penalties (§5.3.1–5.3.3): full design
+  reconfig 3.4 ms (XDNA) / 4.9 ms (XDNA2); single vs double C buffer
+  +18% (XDNA2 int8-int16) / +13% (XDNA) on ~4K; non-overlapped BD
+  reconfig −28% (XDNA2 int8-int16 22.21 vs 30.77 TOPS) and −27% (XDNA).
+- Native array dimensions: XDNA2 int8-int16 native GEMM 512×432×896;
+  XDNA bf16 native 384×224×384 (§5.2.2) — conditions for those GEMMs.
+
+Gaps: no driver/ioctl/API detail for the trace unit in the paper
+itself (only the MLIR-AIE §4b reference); no trace-buffer overflow or
+timing-overhead characterization; no per-cycle DMA-vs-compute
+attribution across the array; no decode/prefill/GEMV benchmark (GEMV
+explicitly future work, §5.3.4); warmup protocol for the 100-run
+averages not stated; number of timed iterations for single-core trace
+measurements not stated; only two mini-PC SKUs tested; results include
+host OS/dispatch overhead by design (§5.2) so cannot be compared
+directly with xdna-trace's device-side sent→fence spans without
+subtracting dispatch.
+
+Feature candidates:
+
+1. Re-instrumented hardware-trace validation lane (use case: calibrate
+   xdna-trace's indivisible sent→fence bracket on controlled GEMMs) —
+   not a general production capture; build a small benchmark design
+   with IRON `enable_trace`, collect cycle-accurate DMA port-running
+   vs vector-event timelines from an XRT buffer, and use them to bound
+   how much of a production job's span is DMA vs compute on matching
+   shapes; requires compiling the benchmark workload (existing
+   Lemonade jobs are not traceable this way).
+2. Shape-aware roofline disclosure in report (use case: separate
+   memory-bound vs compute-bound tokens) — if operator supplies model
+   layer dims/dtype, disclose ARI regime and arithmetic potential from
+   Eqs. 6–10 with DRAM_BW and clock disclosed; label decode mapping
+   as hypothesis until measured.
+3. BD/command-processor pressure heuristic (use case: flag jobs whose
+   shapes imply >16 ShimTile BDs or BD reconfiguration) — hypothesis
+   only from paper §4.4; not observable in current tracepoints, so
+   would need workload metadata; keep as a future interrogation target,
+   not a report claim.
+
+Errata/notes (vs FURTHER_READING [2] annotation):
+
+- Title in annotation is shortened; paper is "Striking the Balance:
+  GEMM Performance Optimization Across Generations of Ryzen™ AI NPUs".
+  Only arXiv v1 exists (no v2).
+- "They exploit the NPU's hardware trace unit for cycle-accurate
+  profiling" is true only for the single-core measurements (§5.1);
+  whole-array/system-level results (§5.2) use host wall-clock averages
+  of 100 runs including OS/dispatch overhead. The trace unit is not a
+  driver/ioctl/tracefs lane: the paper's own MLIR-AIE §4b ref shows it
+  is compiled into the design (trace config lowered into the kernel,
+  output routed via ShimTile DMA into an XRT host BO, then decoded by
+  a parser that needs the lowered MLIR). It cannot be attached to
+  arbitrary existing NPU workloads without recompiling/re-instrumenting
+  them — so "possible future capture lane alongside tracefs" is
+  overstated for xdna-trace's current production workloads; it is a
+  benchmark/validation lane.
+- "They document the command-processor-driven data movement model —
+  ShimTile DMAs, MemTile L2 staging — that explains the job shapes
+  xdna-trace records": the paper documents DMAs, BDs, task queues and
+  MemTile staging well, but only mentions the on-chip command processor
+  at architecture-overview level; it never connects that model to
+  amdxdna jobs, ERT/firmware, or xdna-trace job shapes, and gives no
+  command-processor instruction/API detail. Any mapping from its
+  "command processor" to ERT/firmware job execution is hypothesis, not
+  a paper fact.
+- "systematic methodology ... using IRON" is accurate (§3.3, §4.5).
+
+
+## [3] Programming AMD XDNA NPUs with Open-source Compiler Tools: A FlashAttention Case Study (arXiv:2609.21264) — status: read 2026-12-27
+
+Sources read: full HTML v1 (https://arxiv.org/html/2609.21264v1; submitted 2026-09-18; only v1 exists). Authors: Wang, Wu, Jung, Li, Rösti, Melber, Bayliss (AMD + ETH Zürich + Cornell). No fetch failure.
+
+Claims: a four-point FlashAttention mapping ablation (layer-by-layer, DATO, IRON, MLIR-AIR) on XDNA 1 and XDNA 2 shows that where the QK^T intermediate lives (DDR vs MemTile vs compute-tile local memory + cascade) determines the binding memory level; multi-level roofline analysis explains the result and predicts which fusion step helps on which generation.
+
+Facts:
+
+- The four designs (§4.1–4.4, Fig. 1): (1) layer-by-layer baseline, four separate operators, DDR between stages, device fully reconfigured between operators, each operator may be dispatched multiple times at long seq length; (2) DATO streamed dataflow, query dimension partitioned across columns, K/V tiled temporally, four cores per column (score GEMM, online softmax, value GEMM, rescale), intermediates through MemTile, C=1 temporal mapping (no spatial K/V reduction); (3) IRON streamed dataflow, three-core static pipeline per column, rescale fused into value GEMM, still exchanges score tiles through MemTile at every K/V chunk; (4) MLIR-AIR fused kernel, all three stages on every compute tile, QK^T stays in compute-tile local memory, K/V partition reduced through hardware cascade, 4×4 herd per head-group (two herds = two heads in parallel on XDNA 2), Q/K share one inbound path and V the second because each tile has two inbound DMA channels, Q broadcast duplicated per column (§4.4).
+- What each programming model exposes (§2.3): IRON = closest-to-metal; compute kernels assigned to explicit tiles, ObjectFifos/DMA tasks, host runtime sequences, programmer controls tiling, double buffering, layout, pipeline-stage placement. DATO = task-based dataflow: graph of tasks connected by typed Stream and Layout constructs; producer-consumer/sharding explicit; more tile binding and orchestration delegated to compiler. MLIR-AIR = loop-structure abstraction: `air.herds` for spatial loops, `scf.for` for temporal iteration, explicit `air.channels` and tokens; compiler automates device-specific lowering while spatial/temporal structure and intermediate reuse/lifetime stay visible. Critically, the authors state none of the three automatically discovers the mappings; all three capture an expert-selected mapping, and they do not claim one model cannot express another's mapping (§2.3).
+- Trade-off map implied by the paper's wording and measured outcome: control over placement/DMA/buffering decreases IRON > DATO ≈ MLIR-AIR (different axes: DATO hides placement/orchestration in task-stream lowering; MLIR-AIR keeps explicit spatial loops/channels/tokens but hides device lowering); run-time interoperability is not the differentiator — the performance ordering in this study is explained by how much intermediate traffic each selected mapping removes (DDR → MemTile → compute-tile local/cascade), not by syntax (§4, §5, §6.2–6.3).
+- Roofline accounting (§5): Table 2 gives per-generation DMA counts, channel counts, aggregate GB/s and ridge FLOP/B at shim, MemTile, compute-tile levels (XDNA 1: 32.0 GB/s / ridge 32.1 at shim, 96.0 / 10.7 at MemTile, 128.0 / 8.0 compute; XDNA 2: 83.2 / 101.0, 249.6 / 33.7, 332.8 / 25.2). Table 3 gives asymptotic OI bounds per strategy and memory level; Table 4 predicts regimes at dk=64. Table 5/§6.2 measures the four mappings; §6.3 validates regime predictions with roofline plots (Fig. 2). Key mechanism: XDNA 1 ridge points are low enough that staged on-chip mappings already hit compute-bound; XDNA 2's higher ridge makes MemTile bandwidth binding for IRON, so only compute-tile-local fusion clears it (§6.3, §7.2).
+- Compute ceiling is derived by instruction counting, not theoretical peak (§5.2): on XDNA 2 a 64×64 K/V tile requires ~5304 instructions (of which ~3000 are softmax) for ~1.07e6 FLOPs → 202 FLOP/cycle/tile → 8.4 TFLOP/s at 1.3 GHz across 32 tiles; on XDNA 1 ~16504 instructions for ~1.06e6 FLOPs → 64.2 FLOP/cycle/tile → 1.03 TFLOP/s at 1.0 GHz across 16 tiles. This is an *attainable kernel* ceiling, not the array's MAC peak, and it includes softmax instruction cost.
+- What xdna-trace can see (§6.1, Eq. 2): measured latency is end-to-end FlashAttention latency including both GEMMs, online softmax, and runtime dispatch overheads; throughput is effective-GEMM FLOPs / that latency. At the driver layer this corresponds to the outer request/job span, not the sent→fence interior. Differences in mapping should change observable job-level shape: layer-by-layer = multiple separate kernels/reconfigurations per attention invocation (more driver jobs, more hwctx/dispatch transitions and DDR round-trips); fused design = one compiled design loaded once and invoked per tile/head group (fewer jobs, different lane/duration distribution). That mapping from design to job count is a hypothesis for production captures until measured on the host NPU; the paper itself reports no driver/job trace.
+- Correctness/limits: numerical stability checked for fused kernel over input variance σ=0.25–4.0 with bf16 intermediates; Pearson correlation >0.998 across sweep, MAE grows with σ^4 (§6.6, Fig. 4). Four-way comparison is only dk=64; dk=128 only fused MHA/GQA shown (§6.2, §6.5); DATO has only XDNA 1 results (Table 5 caption).
+
+Numbers, with conditions (all from [3]; XDNA 1 = Ryzen 7 8845HS, 4×4 compute tiles, 1.0 GHz; XDNA 2 = Ryzen AI 9 HX 370, 4×8, fixed 1.3 GHz in this paper (Table 1 note says variable); bf16 I/O, bfp16 MAC on XDNA 2; GPT-2 Small attention H=12, dk=dv=64, causal; 10 warmup + 20 timed iterations, minimum latency reported, §6.1):
+
+- Hardware table (Table 1): compute tiles 16→32; clock 1.0→1.3 GHz (fixed setting in paper); MAC 4×8×4 bf16→8×8×8 bfp16; exp LUT→vector exp2; compute tile 64 KB both; MemTile 512 KB both.
+- Bandwidth ceilings/ridge points (Table 2): as listed above; XDNA 2 shim 8×2 channels = 83.2 GB/s, MemTile 8×6 = 249.6 GB/s, compute 32×2 = 332.8 GB/s; all assume 32 bits/cycle per DMA channel (§5.2).
+- End-to-end FlashAttention (Table 5): XDNA 2 at seq 8192: layer-by-layer 440.8 ms / 469 GFLOP/s; IRON 123.7 ms / 1668 GFLOP/s; MLIR-AIR 62.0 ms / 3324 GFLOP/s (≈2.0× IRON); at seq 32768: 7251.7 ms / 455 vs 1828.1 ms / 1805 vs 911.1 ms / 3622 GFLOP/s. XDNA 1 at seq 2048: layer-by-layer 112.8 ms / 114 GFLOP/s; DATO 499.7 ms / 26; IRON 83.4 ms / 154; MLIR-AIR 67.7 ms / 190 (1.23× IRON); at seq 8192: layer-by-layer 3073.8 ms / 67 GFLOP/s; DATO 4854.1 ms / 42; IRON 1054.0 ms / 196; MLIR-AIR 955.2 ms / 216 (1.10× IRON).
+- Headline throughput/energy (abstract, §6.4, §6.5): fused reaches 3.62 TFLOPGEMM/s end-to-end on XDNA 2 (2× IRON); 5.3–7.2× energy efficiency vs iGPU at ≥2K tokens (abstract), 6.5× vs iGPU and 31.5× vs CPU at 32K (§6.4, Fig. 3; power from profiler average device power, method not detailed beyond that); across 12 LLM configs throughput ~2.0–3.6 TFLOPGEMM/s on XDNA 2 (Table 6; dk=64 ~2.0, dk=128 ~1.8; Qwen1.5-0.5B 128K 3.70 TFLOP/s at 18.997 s).
+- Compute ceiling caveat: 8.4 TFLOP/s instruction-counted ceiling on XDNA 2 vs 3.62 measured effective-GEMM TFLOP/s (the latter excludes softmax FLOPs in numerator while including its time, §6.1/§6.3); do not compare 3.62 directly to 59 TFLOPS MAC peak.
+
+Gaps: no driver/ioctl/tracepoint or hardware-trace-unit measurement; no per-job DMA-vs-compute split; no decode/autoregressive generation, KV-cache decode, or batching (single attention block); no XDNA 2 DATO data; four-mapping comparison only at dk=64; no compile/JIT overhead accounting; no explicit power measurement methodology beyond "profiler tool"; no mapping from design choice to amdxdna job counts or hwctx lanes.
+
+Feature candidates:
+
+1. Job-shape fingerprint for mapping/fusion identification (use case: on a production capture, estimate whether Lemonade/FLM is running a fused single-design attention path vs a multi-kernel/layer-by-layer path) — from existing `xdna_job` events, per-request job count, inter-job gaps, hwctx lane count and duration distribution are already observable; [3] predicts fused vs unfused shapes differ qualitatively. Must be labeled a heuristic (no job-name to mapping binding), validated on controlled IRON/MLIR-AIR benchmarks (see SEP-1/SEP-3).
+2. Reconfiguration-gap metric (use case: blame host/dispatch or device reconfiguration between operators) — use already-captured `job run`→`sent to device` and inter-job gaps around phase boundaries; [3] §4.1/§6.1 says layer-by-layer reconfigures device between operators and includes dispatch overhead, so gaps/extra jobs are the trace-visible signal. Grounded in existing events; report arithmetic only.
+
+Errata/notes (vs FURTHER_READING [3] annotation):
+
+- The annotation calls [3] "the programming-model comparison ... If you're ever deciding how applications should target this NPU, this is the trade-off map." The paper itself explicitly disclaims this: the three environments were chosen by provenance (original DATO implementation, public IRON MHA/GQA reference design, public MLIR-AIR kernel-fusion reference design) and it is "not an intended comparison of compiler abstractions" and does not claim one mapping cannot be expressed in another (§2.3). The observed gap is dominated by the *mapping/fusion level*, not an isolated compiler-API comparison.
+- Not a three-way comparison on both generations: there is a fourth design (layer-by-layer baseline), and DATO only has XDNA 1 results (Table 5 caption: "DATO only reports XDNA 1 results"); XDNA 2 effectively compares layer-by-layer vs IRON vs MLIR-AIR. "Fuse until the mapping clears that ridge point" is a per-level ridge rule, not a blanket "always fuse" result (on XDNA 1 staged on-chip already compute-bound; fusion gain 1.10× at 8K).
+- "DATO (task-graph)" is task-based dataflow with typed Stream/Layout constructs (§2.3), not a generic task-graph scheduler; "MLIR-AIR (loop-nest)" is correct for the IR structure but the decisive change is the fused mapping (QK^T in compute-tile memory + cascade reduction), not loop-nest syntax alone.
+- The "5.3 to 7.2× energy efficiency of the iGPU at 2K tokens and above" range appears in the abstract; §6.4 only states the 32K point (6.5× iGPU, 31.5× CPU) and Fig. 3 axes are not tabulated — do not quote per-length energy ratios that are not in the text.
+
+## [4] Efficiency, Expressivity, and Extensibility in a Close-to-Metal NPU Programming Interface (IRON, FCCM '25, arXiv:2504.18430) — status: read 2026-12-27
+
+Sources read: arXiv HTML v1 returned HTTP 404; read full 10-page PDF (https://arxiv.org/pdf/2504.18430, v1 submitted 2025-04-25). Authors: Hunhoff, Melber, Denolf, Bisca, Bayliss, Neuendorffer, Fifield, Lo, Vasireddy, James-Roxby, Keller (AMD + UC Boulder). No fabrication; HTML failure noted.
+
+Claims: this paper presents an updated IRON programmer interface (new top-level Python API) for close-to-metal NPU performance engineers, evaluated on 27 designs for efficiency (~26% fewer SLOC, lower Halstead metrics), expressivity (same features/performance), and extensibility (Placer interface + taplib data-transformation library). It is *not* the original IRON concept paper; it refines an existing API and coexists with it (§I, §V).
+
+Facts:
+
+- Close-to-metal mechanics (§II-A, §III-A, §III-B): IRON's core is the MLIR-AIE dialect; Python API is auto-generated from mlir-aie via MLIR Python bindings, with mlir-python-extras helpers; metaprogramming allows mixing Python with Python-driven MLIR op generation. IRON designs use core blocks for per-core code, external kernels compiled e.g. with Peano. `aiecc` is the primary compiler driver: takes MLIR + kernel object files, produces (a) a binary containing programs to run and (b) a sequence of instructions representing (re)configurations of the NPU to be loaded from the host at runtime. IRON executes through Xilinx Runtime (XRT); dynamic analysis uses runtime tracing mechanisms supported by hardware, but the paper says "future work" will fully support tracing configurations in the new API (§III-B, §V-3 inline_ops). Explicit data movement is mandatory on this architecture (scratchpads, locks integrated with DMAs, NoC broadcast/multicast, DMAs with buffer descriptors supporting reorder/reshape/repeat) (§II-B).
+- The requested abstractions:
+  - **ObjectFifo** (§III-D, §V-2): circular buffer with configurable depth; all objects share shape and dtype; allocated at compiler discretion; accesses mediated by locks via acquire/release. Designed for broadcast, sliding windows, pipeline balancing (resize depth on critical path), splitting/joining in L2, and L2 buffering via link. In the new API (§V-2): default depth 2 (ping-pong prevalence), auto-generated name, endpoints inferred; `prod`/`cons` handles (multiple `cons` = broadcast); handle methods `forward`, `split`, `join` replace link.
+  - **Worker** (§V-3): new construct taking a routine (`core_fn`) and its context (`fn_args`); separates task definition from execution configuration; mirrors a thread; enables metaprogramming over dtypes/dims/distributions.
+  - **Program / Runtime** (§V-3): `Runtime` represents the runtime sequence (operations `start` worker, `fill` ObjectFifo from L3 by DMA, `drain` to L3, plus `inline_ops` escape hatch for arbitrary MLIR; not arbitrary computation). `Program` composes a Runtime with a Device; `resolve_program(Placer)` generates MLIR; a Placer may resolve placement for all Placeable components.
+  - **Placement interface** (§V-4): `Placeable.place(tile)`; partial placement supported with hints `AnyShim`, `AnyMemTile`, `AnyComputeTile`; `Placer.make_placement` runs during `resolve_program`; `SequentialPlacer` is 64 SLOC, assigns grid-like AIEs then memory then shim tiles to keep ObjectFifo endpoints in the same column. Used by 24/27 designs fully, 1 partially (BBlock), 2 hand-placed (ResNetConv2x, GEMM) due to resource over-allocation.
+  - **taplib** (§V-5): `TensorAccessPattern` (dims, sizes, strides, offset) and `TensorAccessSequence`; access-order/access-count heat maps; "access equivalence" notion handles DMA dimension/stride constraint differences; ~560 LOC.
+- Evaluation protocol/results (§VII): 27 designs (21 block/simple, 6 advanced; Table I); all expressible with new API and correct outputs; 20/27 generate identical MLIR after declaration-order control, 3 access-equivalent different DMA sizes/strides, 4 only broadcast-recipient order differs (§VII-B); ~25.53% fewer SLOC average (paper abstract rounds to ~26%), 31 SLOC average decrease; Halstead average decreases: vocabulary 4.59 (23.32%), effort 179.97 (24.82%); latency average 100 warmup + 1000 iterations per design, avg % difference between versions ~3.36%, sum of avg latencies difference <0.09% attributed to noise. Hardware/clock used for these 27 designs is not stated in the paper.
+- The layering that the driver tracepoints sit beneath (cross-referencing [5] and Tier 1 [7]): IRON Python/MLIR → `aiecc` MLIR-AIE lowering → xclbin + instruction stream → XRT runtime → XRT `hw_context`/`kernel` submission → amdxdna driver `EXEC_CMD`/hwctx → `trace_xdna_job` events. [4] itself only takes the stack up to `aiecc` artifacts + "IRON interfaces with XRT"; [5] names the xclbin/insts/NPUKernel and `xrt::hw_context`; [7] shows the driver side has no MMIO doorbell in the in-tree submit path.
+
+Numbers, with conditions (from [4]):
+
+- 27 IRON designs; SLOC reduction 25.53% average (~26%); Halstead vocabulary −23.32%, effort −24.82%; SequentialPlacer 64 SLOC; taplib ~560 LOC; top-level API ~1,400 LOC; latency avg difference ~3.36% with 100 warmup + 1000 iterations; evaluation device/clock not reported.
+- No throughput/energy numbers for NPU kernels are given; this is a programming-interface paper.
+
+Gaps: no compilation-stage internals beyond `aiecc` in/out; no xclbin/insts/NPUKernel/hw_context/doorbell names; no hardware trace/tracepoint integration (tracing config explicitly future work in new API); no driver/ioctl behavior; no workload decode/LLM results; no device/clock disclosure for its 27-design evaluation; no per-job observability.
+
+Feature candidates: none new directly from [4] (knowledge only). The observable mapping-to-job-shape candidate is under [3]; the artifact-provenance candidate is under [5]. This paper explains *why* an IRON workload is explicit about placement/DMA/buffering (so job shapes and durations reflect compiler/programmer choices rather than a runtime scheduler), which frames how to interpret xdna-trace job sequences.
+
+Errata/notes (vs FURTHER_READING [4]/item 3 annotation):
+
+- FURTHER_READING item 3 lists "CompilableDesign → xclbin → NPUKernel → XRT hw_context" as if part of the "companion: IRON paper itself, and the live MLIR-AIE compilation-stages doc". That chain comes from [5] (live doc), not [4]: [4] never mentions CompilableDesign, CallableDesign, NPUKernel, xclbin, insts, or `xrt::hw_context`; it says aiecc produces a binary + runtime configuration instruction sequence and IRON interfaces with XRT.
+- [4]'s full title is "Efficiency, Expressivity, and Extensibility in a Close-to-Metal NPU Programming Interface" (FCCM 2025), not "IRON" alone; it is an update/refinement API on existing IRON, and ObjectFifo predates this paper (refined here: default depth 2, inferred endpoints, handles, forward/split/join; Worker/Runtime/Program/Placer/taplib are the new contributions).
+- The annotation calls it "close-to-metal NPU programming interface" — accurate, but the paper's definition of close-to-metal is API-level explicitness (tile placement, ObjectFifo/BDs, runtime sequence, locks, scratchpads), not direct register/ISA programming; external kernels still compile via Peano, and lowering goes through MLIR-AIE/aiecc.
+- [4] §V-3 says tracing configuration in the new API is future work (via `inline_ops`); the live [5] doc (2026) exposes `trace_config=` at NPUKernel construction — API evolution/drift, not a contradiction to resolve from [4] alone.
+
+## [5] MLIR-AIE compilation stages (live dev doc) — status: read 2026-12-27
+
+Sources read: https://xilinx.github.io/mlir-aie/dev/programming_guide/compilation_stages/ loaded directly at that URL; no redirect observed; page title "Compilation Stages - IRON / MLIR-AIE" (dev branch docs). Only live dev page read; not a frozen release spec.
+
+Claims: reference page tracing what happens between calling an `@iron.jit` design and XRT running it on the NPU: four Python-visible objects (`CompilableDesign`, `CallableDesign`, `xclbin`/insts, `NPUKernel`) and five stages.
+
+Facts — stage list and what each emits (§The pipeline, §Stages in detail):
+
+1. **Decoration** (`@iron.jit` / `@compileconfig`): captures generator function, pre-bound `CompileTime[T]` values, `compile_flags` (for `aie-opt`), `aiecc_flags` (for `aiecc.main`, e.g. `--packet-sw-objFifos`); returns `CallableDesign` (`@iron.jit`) or `CompilableDesign` (`@compileconfig`). Emits nothing; no MLIR, no tool run.
+2. **Recipe freeze** (`CompilableDesign`): freezes `compile_kwargs` (MappingProxyType), flag/file lists; computes `recipe_hash` (generator + reachable Python sources + kwargs + flags; cache key) and `artifact_hash` (source/object/tool-binary mtimes + target architecture; freshness key). `.specialize(**kw)` returns a new frozen object.
+3. **MLIR generation** (`_generate_mlir`): runs generator exactly once per CompilableDesign; opens MLIR Context, binds `In`/`Out`/`InOut` operand types, `PerCall` placeholders forwarded through `Runtime(seq, fn_args=...)`; captures `Module` (placed or unplaced generator style), verifies, serializes to text; cached text re-parsed per call into fresh Context.
+4. **Lowering** (`aiecc.main`): sequence `aie-opt` passes → `aie-translate` → Peano or Chess for kernel `.o` → linker → `bootgen` for xclbin; emits `xclbin` + `insts.bin` (and optionally `insts.elf`), cached under `$NPU_CACHE_HOME/<recipe_hash>/`; cache hit skips `aiecc` entirely when recipe_hash + artifact_hash match. Per-design cache contents include `aie.mlir`, lowered `input_with_addresses.mlir` (shim/memtile DMA addresses bound; last MLIR form before `aie-translate`), `final.xclbin`, `insts.bin`, `main.pdi` (Programmable Device Image packed by bootgen), CDO blobs (`main_aie_cdo_init/enable/elfs.bin`), tile partition/topology JSON, per-core ELF/LLVM IR/object, external kernel `.o`. Explicit artifact paths bypass cache; PDI is packed *inside* the xclbin and is not a standalone IRON runtime input.
+5. **Runtime binding** (`CallableDesign.__call__`): merges call-time compile kwargs, triggers compile if needed, lazily constructs one `NPUKernel` per recipe from xclbin + insts. `NPUKernel` owns the XRT `hw_context` + `kernel` + `run()` plumbing (`xrt::hw_context + xrt::kernel + run()`; runtime loads via `pyxrt.xclbin(...)`), and is cached per recipe so subsequent calls reuse the same XRT `hw_context` and kernel objects. Tensor args are validated against the `aie.runtime_sequence` signature in `input_with_addresses.mlir` before DMAs run. Bring-your-own path: construct `NPUKernel(xclbin, insts)` directly (no recipe, no tensor-arg validation).
+
+Where trace instrumentation enters: the only trace mention in this doc is **stage 5**: `trace_config=` is forwarded to `NPUKernel.__init__` (not to the call itself) and the cheat-sheet states it is "set at call-time, forwarded to NPUKernel.__init__ (stage 5); **not** a CompileTime[T] kwarg". The doc does not describe trace control registers, packet routing, trace buffer allocation, trace parser, or an `enable_trace`/`trace=1` compile switch. That detail lives in the MLIR-AIE §4b "Trace" guide cited by [2] (design/compile-time lowering into `input_with_addresses.mlir`, ShimTile DMA to host BO, parser needing lowered MLIR). The apparent difference (stage-5 `trace_config` here vs compile-time trace lowering in [2]) is an open question / probable API evolution; do not conflate them without checking the current API source.
+
+Where hw_context/doorbell appears: `hw_context` appears only at stage 5, inside `NPUKernel` ("XRT `hw_context` + `kernel` + `run()` plumbing"). There is **no mention of doorbell anywhere** in this doc, and no ioctl/EXEC_CMD/driver detail. Per Tier 1 [7], the in-tree amdxdna driver has no MMIO doorbell on the submit path (`AMDXDNA_INVALID_DOORBELL_OFFSET`); submission is the mailbox ring + `EXEC_CMD`. So this doc's stack ends at XRT `hw_context`/`kernel`; the next layer down is the driver hwctx and tracepoints in [7], not a doorbell in this documentation.
+
+Numbers, with conditions: none quantitative relevant to xdna-trace (cache/hash mechanics only; no performance claims).
+
+Gaps: no trace packet schema, trace buffer sizing/overflow policy, or compile-time trace enable path; no XRT→amdxdna ioctl mapping or hwctx naming; no job granularity/ERT behavior; no Lemonade/FLM path (this is the bespoke IRON compile flow, not necessarily how Lemonade/FLM binaries are built — hypothesis/open question which compile/runtime path FLM uses on this host); no doorbell (by absence, consistent with in-tree driver); dev docs can drift from release.
+
+Feature candidates:
+
+1. Optional compile-provenance disclosure for IRON workloads (use case: reproduce/regress a custom NPU workload and tie capture to exact build) — if a user wraps an `@iron.jit` workload, record `recipe_hash`/`artifact_hash`, `xclbin`/`insts` paths, and `IRON`/MLIR-AIE version in the frame (like existing version fields); requires user-supplied metadata or wrapper, not driver introspection. Grounded in [5]'s recipe/artifact hashes and cache layout.
+
+Errata/notes (vs FURTHER_READING [5]/item 3 annotation):
+
+- URL loaded as given, no redirect; the page is the *dev* version of "Compilation Stages - IRON / MLIR-AIE". The annotation's chain "CompilableDesign → xclbin → NPUKernel → XRT hw_context" compresses/omits pieces: the real sequence is `@iron.jit` → `CallableDesign` (wrapping `CompilableDesign`) → MLIR module (stage 3) → `aiecc.main` → `xclbin` **plus** `insts(.bin|.elf)` (stage 4) → `NPUKernel` (stage 5) → XRT `hw_context` + `kernel` + `run()`. `xclbin` alone is not the run input; `insts` is paired, and `main.pdi` is packed inside `xclbin`, not fed back to IRON runtime.
+- The annotation implies this doc covers "where trace instrumentation enters": it only documents `trace_config` being forwarded to `NPUKernel.__init__` at stage 5; there is no compile-stage trace lowering or buffer/register description in the page. The compile-time trace path described in [2] is from a different source/possibly earlier API surface; flag for verification.
+- "hw_context/doorbell (or its absence in-tree, per Tier 1)": `hw_context` is present at stage 5 (XRT object); doorbell is absent from the doc and absent from the in-tree driver submit path ([7]); the UAPI `umq_doorbell` field is out-of-tree/UMQ surface, not evidence of a traced doorbell.
+
+## [10] VLIW Scheduling: Timing Is All You Need (SC26 poster) — status: read 2026-12-27
+
+Sources read: full 2-page poster PDF (https://sc26.supercomputing.org/proceedings/posters/poster_files/rpost313s2-file3.pdf), Tamino Steinert & Alexander Breuer, Friedrich Schiller University Jena. No fetch failure.
+
+Claims: a hand-scheduled XDNA2 BFP16 tensor-contraction kernel saturates a compute tile's VMAC.F issue (steady state one VMAC.F per instruction) by time-multiplexing four output tiles onto two of the core's five accumulator registers; array-wide it is DRAM-bound and reaches the memory ceiling, not the compute peak. The poster is an explicit example of disclosure discipline (peak formula, tile subset, achieved vs peak/ceiling).
+
+Facts:
+
+- Hardware (§I): XDNA2 = 8×4 grid of 32 compute tiles above a row of 8 memory tiles and a DRAM-connected shim tile row; each compute tile is a six-issue VLIW core with 64 KiB L1 data scratchpad; one VMAC.F = 8×8×8 BFP16 matmul-accumulate; peak formula 1024 FLOP/cycle/tile (2×8×8×8) × 32 tiles at 1.8 GHz = 59 TFLOPS array-wide; benchmark device Ryzen AI Max PRO 390 at 1.8 GHz turbo.
+- Scheduling mechanics (§III, Fig. 1–2): VMAC.F takes two 576-bit 8×8 BFP16 input tiles; core has two 512-bit load units; in-register reuse requires 2×2 output blocking (each input tile reused twice; VMAC.F:load ratio 2:1 > required 1.125); 8×8 FP32 output tile fills one 2048-bit accumulator register, so 2×2 block needs 4 accumulators and double buffering would need 8, but the core has only 5. Solution: time-multiplex 4 output tiles onto 2 accumulator registers using two accumulation chains offset by 2 cycles; VMAC.F has 6-cycle latency, reads accumulator in first half of cycle 4, writes in second half of cycle 6, so chains issued 4 cycles apart share a register (Fig. 2).
+- Disclosure discipline (§IV, Tables I–II): explicit compute peak (1024 FLOP/cycle/tile × 32 × 1.8 GHz = 59 TFLOPS); explicit tile subset for each table (Table I = one compute tile; Table II = all 32 compute tiles); explicit achieved % of peak/ceiling; comparison baseline `mlir-aie/mm_bfp.cc` adapted to FP32 output, compiled with xchesscc from Ryzen AI Software 1.3.1, same pre-tiled M96×N80×K64 kernel shape. **Warmup/iteration count is not stated** in the poster. Shapes: kernel shape M96×N80×K64 (m2=6, n2=5, k1=8; m0=n0=k0=8); end-to-end array benchmark is pre-tiled M3840×N3840×K8192 GEMM.
+- DRAM-streaming vs data-resident gap (§IV, Table I): L1-resident single tile = 1777 / 1843 GFLOPS = 96.4% of compute peak; streamed from DRAM single tile = 1518 GFLOPS = 82.4% of compute peak; mlir-aie baseline 353 (19.1%) L1 and 344 (18.7%) streamed (5× and 4.4× slower). Single-tile DMA-only measurement sustains 25.4 GB/s for this access pattern; on-device arithmetic intensity 77.6 FLOP/B → memory ceiling 1971 GFLOPS; 1518 is below that ceiling (attributed to interference with asynchronous DMA engines). Whole-array Table II: memory ceiling 386 FLOP/B × 55.3 GB/s = 21,357 GFLOPS; this work 21,352 = 100.0% of memory ceiling; mlir-aie 10,549 = 49.4% (2× slower); array is DRAM-bound vs 59 TFLOPS compute peak. L1 usage 85.5% with double-buffered inputs; four 16-KiB banks; larger output tiling would not fit two of four banks (bank-conflict risk noted).
+
+Numbers, with conditions (all from [10]; XDNA2 Ryzen AI Max PRO 390 at 1.8 GHz turbo; BFP16 in / FP32 out; pre-tiled M96×N80×K64 kernel shape; array-wide end-to-end M3840×N3840×K8192; no warmup/iteration protocol stated; peak/ceiling formulas as above):
+
+- Single compute tile, L1-resident: this work 1777 GFLOPS (96.4% of 1843 compute peak); mlir-aie 353 (19.1%).
+- Single compute tile, DRAM-streamed: this work 1518 GFLOPS (82.4% of compute peak); mlir-aie 344 (18.7%).
+- Single tile DMA-only throughput 25.4 GB/s for this access pattern; memory ceiling 1971 GFLOPS at 77.6 FLOP/B.
+- All 32 compute tiles, DRAM-streamed: memory ceiling 386 FLOP/B × 55.3 GB/s = 21,357 GFLOPS; this work 21,352 (100.0% ceiling); mlir-aie 10,549 (49.4%).
+- Note the two bandwidth numbers (25.4 GB/s measured single-tile DMA vs 55.3 GB/s used for array memory ceiling) are not reconciled in the poster (possibly per-tile access-pattern vs aggregate platform peak); treat 21,352 as 100% of the poster's chosen 55.3 GB/s ceiling, not a separately measured array bandwidth.
+
+Gaps: no warmup/iteration protocol; no cycle-level breakdown; no trace unit; no memory-access model beyond one access pattern; single host/SoC; no LLM/decode workload; no source of the 55.3 GB/s figure in the poster beyond Table II; no power/energy; no comparison at equal precision beyond mlir-aie BFP16 adapted to FP32 output.
+
+Feature candidates: none new for xdna-trace (knowledge only). Directly supports CAND-3 (any utilization percentage must disclose peak basis and, per this poster, also the binding memory ceiling) and SEP-1 (controlled kernel calibration: a hand-scheduled/known-shape kernel is a good invariant workload for comparing host wall time vs driver job spans).
+
+Errata/notes (vs FURTHER_READING [10] annotation):
+
+- Annotation: "a hand-scheduled kernel sustaining 1,777 of 1,843 GFLOPS on a single tile, but only 21.4 TFLOPS array-wide when data streams from DRAM." The 1,777/1,843 figure is **L1-resident** single-tile (Table I); the DRAM-streamed single-tile figure is 1,518 GFLOPS (82.4% compute peak). The array-wide 21.4 TFLOPS is 100% of the poster's own memory ceiling (386 FLOP/B × 55.3 GB/s = 21,357 GFLOPS), i.e. DRAM-bound and ~2× the mlir-aie baseline — "only" relative to 59 TFLOPS compute peak is the poster's point, but it is at its stated memory ceiling.
+- Disclosure discipline is real (peak formula, tile subset, achieved vs peak/ceiling explicitly stated) but incomplete on the poster's own standard: **warmup and iteration count are absent**; [9]/PACT's 5+10 protocol is not repeated here. Do not cite [10] as an example of warmup disclosure.
+- XDNA2 clock used here is 1.8 GHz turbo on Ryzen AI Max PRO 390; [3] fixes 1.3 GHz on HX 370, [14] says 1.5 GHz, [11] says 1.3–1.8 GHz depending on power mode. Peak numbers across these papers are not comparable without the clock/basis disclosed (CAND-3).
+- Annotation's "peak numbers without the memory story are marketing" is an editorial take; the poster itself says the array is bound by data movement and future gains must come from moving fewer bytes or raising L1 arithmetic intensity (§V).
+
+## [11] STEEL: Sparsity-Aware Fused Attention for Energy-Efficient Long-Sequence Inference on AMD's XDNA NPU (arXiv:2607.09385) — status: read 2026-12-27
+
+Sources read: full HTML v1 (https://arxiv.org/html/2607.09385v1; submitted 2026-07-10; accepted IEEE COINS 2026). Authors: Jung, Singh, Melber, Denolf, Conti, Benini (AMD RAD + ETH Zürich + University of Bologna). No fetch failure.
+
+Claims: STEEL is an open-source IRON implementation of fused prefill FlashAttention for XDNA-like NPUs: a three-stage pipeline on dedicated AIE cores with ObjectFIFO communication, MemTile 4-D DMA swizzling, causal-mask sparsity handling, and sparsity-aware pipeline placement that balances work across broadcast groups; evaluated on XDNA2 (Ryzen AI 9 HX 370) and ported to XDNA1, with large energy/latency gains vs CPU/GPU/layer-by-layer/DATO.
+
+Facts — real workload job graph / spatial mapping (§IV, Fig. 3–4):
+
+- Software stack (§II-B, Fig. 1): IRON library (Python designs over C++ kernels) → MLIR-AIE dialect → LLVM-AIE binaries → XRT/PyXRT runtime. XDNA2 (§II-C): 8 columns each Shim tile (DRAM interface, 2×256-bit channels, 4-D DMA) + Mem tile (512 KB multi-bank SRAM, 4-D DMA) + 4 AIE tiles; 32 AIE cores total; each AIE VLIW up to 7 instructions (scalar+vector), 64 bf16 MACs/cycle with fp32 accumulation, 64 KB L1 data memory, 16 KB program memory, 3-D tile DMA; 1.3–1.8 GHz depending on power mode.
+- Pipeline/workload graph (§IV-A): 3-stage FlashAttention-2 per pipeline, each stage on one dedicated AIE core: Stage 1 computes A=QK^T (matmul_b_transposed_unswizzle), scale+causal mask, rowmax/update m; Stage 2 computes P=exp(A−m), rescaling factor, rowsum/update l; Stage 3 rescales O (scale_swizzle), accumulates P·V (matmul), normalizes O by l^-1. Inter-PE communication via ObjectFIFOs. Because matmul needs 4-D transfers and AIE-local DMA is only 3-D, MemTile DMA performs layout/swizzle. Each AIE tile tracks its (i,j) coordinates: fully masked A tiles skipped, unmasked normal, partially masked apply mask locally in Stage 2 (generalizes to windowed masks).
+- Macroscale placement/data movement (§IV-B): 10 STEEL pipelines; each Mem tile has 6 ports; 10 pipelines use 42 of 48 Mem tile ports across two Mem tiles (each pipeline: 1 Q, 1 O, 2 for P swizzle = 4 ports; shared 2 ports broadcast K/V). Q distributed one tile per pipeline, O joined, K/V broadcast to all pipelines. Pipeline placement (§IV-C): uniform placement assigns contiguous Tq chunks → uneven causal sparsity across pipelines in a broadcast group and stalls (broadcast starts only when all consumers ready); sparsity-aware placement distributes consecutive rows across pipelines to equalize sparsity → paper reports 38% improvement (abstract calls it 38% latency reduction; §IV-C says "38,% speedup").
+- Observability mapping to xdna-trace (hypothesis unless measured): STEEL is a single design loaded once onto the NPU (§V-B explicitly contrasts layer-by-layer baseline which loads separate GEMM/Softmax/Scale kernels and incurs context-switch costs). At the driver layer, a fused design should appear as a smaller number of NPU job dispatches (and fewer hwctx/lane transitions or kernel-reconfiguration gaps) per prefill than a layer-by-layer stack; intra-design 3-stage/10-pipeline/42-port behavior is invisible to `xdna_job` (which sees one span per driver job, not tiles/FIFOs). Job counts per token (§E3/E4) are a decode-phase construct; STEEL benchmarks prefill attention only and reports no driver job counts, so any "jobs per prefill" mapping must be measured, not inferred from the paper.
+- Evaluation setup (§V-A): Ryzen AI 9 HX 370 (XDNA2; 12 Zen5 cores, RDNA 3.5 GPU); NPU XRT turbo mode at 1.8 GHz; latency averaged over 50 iterations after 25 warmups; power via AMD AGT at 50 ms sampling over 100 iterations. Benchmarks: BERT attention config 12 heads d=64 (XDNA2 layer-by-layer comparison; XDNA1 DATO comparison) and Llama3.1-1B attention config 32 heads d=64, seq 2048–32768 (energy vs CPU/GPU). Off-chip traffic in Fig. 6 is a model/estimate from the IRON/STEEL dataflows, not a hardware counter.
+
+Numbers, with conditions (all from [11]; Ryzen AI 9 HX 370 = XDNA2 unless noted, XRT turbo 1.8 GHz, 25 warmup + 50 timed iterations, power AGT 50 ms × 100 iterations; attention configs BERT 12 heads d=64 or Llama3.1-1B 32 heads d=64 seq 2048–32768; off-chip volume is model-estimated):
+
+- Headline speedups: 22.8× average vs layer-by-layer attention (abstract attributes to XDNA2; §V-A says results in V-B/V-D collected on HX 370, but Fig. 5 caption says XDNA1 — see errata); 9.6× average latency reduction vs DATO on XDNA1 (BERT 12 heads d=64); 38% improvement for sparsity-aware vs uniform placement.
+- Energy on HX 370: 9.17× average reduction vs CPU and 1.75× vs GPU (abstract, §V-D; Llama3.1-1B attention config, seq 2048–32768; advantage grows with seq, near-peak steady state around 8192).
+- Off-chip traffic model (Fig. 6, §V-B): at seq 4096, 19.4× reduction from 9.7 GB (layer-by-layer) to 0.5 GB (STEEL); single-core vs full-array comparison modeled.
+- Resource footprint: 10 pipelines; 42/48 Mem tile ports; 512 KB MemTile, 64 KB L1 per AIE; up to 50 TOPS INT8 (Table I, paper-cited spec).
+
+Gaps: prefill attention only; no autoregressive decode, KV-cache growth, token throughput, or end-to-end LLM generation; no per-job/driver trace, job counts, hwctx lanes, or tile-level timing measurement; off-chip traffic is modeled not measured; no energy/performance on Ryzen AI 7 350 (Krackan) — eval on HX 370 (Strix) and XDNA1 port; no breakdown of total latency into DMA wait vs compute vs dispatch beyond whole-kernel timing; no hardware trace unit.
+
+Feature candidates:
+
+1. Separate contribution/experiment: use open-source STEEL (or a smaller IRON attention design) on the host NPU as a controlled workload to validate what a fused IRON design looks like in `xdna_job` traces — measure jobs per prefill, hwctx lanes, inter-job gaps vs an unfused layer-by-layer stack; use case calibrate the "job-shape fingerprint" candidate in [3] and test whether fusion/reconfiguration is visible at driver level. Grounded in [11] §V-B's explicit layer-by-layer vs single-design contrast; requires building the workloads, not a xdna-trace code change.
+
+Errata/notes (vs FURTHER_READING [11] annotation):
+
+- Annotation: "STEEL — sparsity-aware fused attention on XDNA, compiled via LLVM-AIE, run under XRT/PyXRT. Useful as 'what a real workload's job graph looks like.'" Clarifications: primary target is XDNA2 (HX 370) with a port to XDNA1; the stack is IRON Python/C++ → MLIR-AIE → LLVM-AIE → XRT/PyXRT (LLVM-AIE is the binary compiler stage, not the whole stack); "what a real workload's job graph looks like" is overstated for xdna-trace: STEEL is a single-operator prefill attention benchmark with a 3-stage/10-pipeline *design* graph, not an end-to-end LLM or driver-level job sequence, and the paper reports no driver jobs/hwctx/tracepoints. There is no published job-count-per-token data in it.
+- Priority claim "first open-source implementation of FlashAttention targeting XDNA-like NPUs" is in tension with the same paper citing DATO and the public IRON MHA/GQA FlashAttention reference designs ([3] evaluates them); read it as "first sparsity-aware/fused prefill formulation" at most, not established priority over DATO/IRON.
+- Device attribution inconsistency for 22.8×: abstract says "on XDNA 2"; §V-A says V-B and V-D results were collected on HX 370 (XDNA2); Fig. 5 caption says "on XDNA 1". Also "38% latency reduction" (abstract) vs "38,% speedup" (§IV-C) are not the same relative baseline wording; quote as paper's headline with device caveat.
+- Internal core-count inconsistency: §V-A says HX 370 has 12 Zen5 cores (24 threads); §V-D/intro says 16 Zen5 CPUs. Minor, but don't quote desktop core count as fact from this paper.
+- Annotation says "on XDNA" generically; the XDNA1 port uses LUT exponentiation and one extra pipeline on last AIE core of first three columns; evaluation of the 22.8× layer-by-layer and 9.17×/1.75× energy is on HX 370 (XDNA2) while 9.6× vs DATO is XDNA1.
+
+## [12] GAMA: High-Performance GEMM Acceleration on AMD Versal ML-Optimized AI Engines (arXiv:2504.09688v2) — status: read 2026-12-27
+
+Sources read: full HTML v2 (https://arxiv.org/html/2504.09688v2). Authors: Endri Taka (UT Austin), Aman Arora (Arizona State). Scope: AMD Versal AIE-ML ("AIE2") VE2802, **not** Ryzen/XDNA2. All absolute numbers below are Versal-specific; only methods are candidates for transfer.
+
+Claims: first comprehensive GEMM design for Versal AIE2; maximizes single-AIE memory utilization via custom buffer address placement, chains AIEs into packs via cascade, and scales to the full array with staggered kernel placement to avoid PLIO routing congestion; reaches 165 TOPS int8 (85% peak) and 83 TBFLOPS bfloat16 (86% peak) in simulator.
+
+Method-transferable facts (read for method, not targets):
+
+- Single-AIE sizing (§IV-A, Eqs. 1–6): kernel tile M,K,N chosen by compute-to-communication ratio γ = compute cycles / max(Comm_A, Comm_B, Comm_C), with comm cycles = bytes / (PLIO_width/8); memory constraint includes ping-pong doubling: M·K·in + K·N·in + M·N·out × 2 ≤ 64 KB; exhaustive search over sizes and AMD MMUL API shapes (e.g. 4×8×8, 8×8×4).
+- Custom buffer address placement (§IV-A, Algorithm 1): AIE memory = 64 KB in 4 banks of 16 KB, two buffer spots per bank; rules: (a) never place ping and pong buffers of the same matrix in the same bank; (b) never in adjacent banks; (c) place A and B buffers in different banks; allocate addresses by exhaustive search; matrix C may share a bank as second buffer, shifting addresses on overflow. The key distinction is *location placement* (constrain buffer to same AIE, BufferOptLevel 0) still causes random bank fragmentation and ~14–16% KCE loss; *address placement* recovers ~12% average KCE while keeping buffers inside the AIE/pack so scaling works. Transferable concept: explicit bank-conflict-aware placement beats compiler auto-placement when buffers are physically constrained; exact bank rules are AIE-ML-bank-specific and need verification on XDNA2 before transfer.
+- Pack chaining + buffer placement (§IV-B): chain 4 AIEs with cascade interface for partial-sum reduction; only last AIE outputs to PL; place the output buffers of the 4th AIE in the 3rd AIE to avoid memory stalls; buffers kept within the pack so the pack can be replicated. Cascade stalls grow with pack size (~7% KCE loss avg for pack 4); pack size choice balances efficiency vs scalability (PLIO limits).
+- Array scaling and congestion avoidance (§IV-C, Eq. 7–8): replicate pack Y×G×X within geometry/resource constraints (rows, columns, AIE cores, PLIO_in ≥ Y·G + G·X, PLIO_out ≥ Y·X); use PLIO broadcast for data reuse; **staggered/zigzag kernel placement** skews kernel placement by 2 rows to avoid PLIO routing congestion in the vertical switch lanes (skew 1 still congested; skew 3 lowers array utilization; first two AIEs of alternate rows unused). Manual placement + buffer address placement also reduces compilation time ~6× (§IV-C). Transferable concept: structured staggered placement can trade a small occupancy loss for routability; the congestion source here is Versal PLIO switch routing, not XDNA2's shim/MemTile DMA/NoC, so transfer is analogical (hypothesis until tested).
+
+Numbers, with conditions (all [12], Versal VE2802 on VEK280 board, Vitis 2024.1, **aiesimulator** (not silicon), AIE 1.25 GHz, PL 300 MHz, 128-bit PLIO, 304 engines in 8×38 grid, 64 KB AIE memory 4×16 KB banks, 512-bit cascade; metrics KCC = kernel compute cycles, KCE = theoretical/measured KCC, TE = throughput efficiency; arrays are geometric/configuration-specific — do not use as XDNA2 targets):
+
+- Single AIE memory utilization with custom address placement: 98% int8-int32, 97% int8-int16, 100% int8-int8, 100% bf16-bf16 (Table II).
+- Single AIE KCE (Table III, best MMUL size per precision): unconstrained (BufferOptLevel 9) 89/94/97/98% (avg ~94%); location-constrained (OptLevel 0) 70/75/83/85% (~16% avg drop); custom address placement 83/88/94/94% (~90% avg, recovers ~12% of loss). For int8-int32/16/8/bf16 kernel shapes (48×240×48, 64×184×64, 64×224×64, 64×96×64) and MMUL APIs 4×8×8 / 8×8×4.
+- Pack of 4 AIEs (Table IV): unconstrained KCE 81/89/90/91% (avg ~88%); location-constrained ~14% loss; custom address recovers ~12% to ~86% avg; cascade stalls account for ~7% KCE reduction vs single AIE. Pack native sizes e.g. int8-int8 64×896×64.
+- Full array (Table V, Y=8,G=4,X=9): 288/304 AIEs = 94.7% array utilization; 2304 memory banks = 94.7%; PLIO in 68 (60.7%), out 72 (85.7%); throughput 165 TOPS int8-int8 (85% peak), 83 TBFLOPS bf16 (86% peak), 133 TOPS int8-int32 (69% TE per §V-E); int8-int8 TE beats CHARM/ARIES by 53.6%/39%, int8-int16 beats AMA by 8.7%, int8-int32 beats MaxEVA by 9% TE (§V-E, Table VI).
+- Compilation time reduced ~6× with manual placement (§IV-C).
+
+Gaps: measurements are aiesimulator, not hardware; no memory tiles used (explicit future work §VI); input/output in PL via PLIO, not DRAM/NoC path; no XDNA2/Ryzen validation; no attention, LLM, decode, ERT/driver, or tracepoints; no per-job observability; no power/energy measurement.
+
+Feature candidates: none for xdna-trace (knowledge only). This is compile-time/design-level placement below the driver trace visibility; useful as method reference for kernel/compiler work (e.g. xdna-prof-adjacent analysis) only if XDNA2 bank/routing behavior is independently verified.
+
+Errata/notes (vs FURTHER_READING [12] annotation):
+
+- Annotation: "GAMA — GEMM on Versal AIE2 (not Ryzen): the techniques transfer (buffer placement, staggered kernel placement, congestion avoidance), the absolute numbers (165 TOPS int8) do not — different array/clocking. Read for method, not targets." Directionally correct; additions: (a) all measurements are from aiesimulator, not silicon (§V-A); (b) "165 TOPS int8" is specifically int8-int8 at 85% of peak; int8-int32 is 133 TOPS (69% TE), bfloat16 is 83 TBFLOPS (86%), so don't quote 165 as generic int8; (c) "AIE2" here is Versal AIE-ML (4th-gen Versal), not the Ryzen XDNA2/AIE-MLv2 product family — the 8×38=304-engine grid, PLIO/PL fabric, 1.25 GHz clock, and PLIO routing-congestion mechanism do not exist on XDNA2's 4×8 shim/MemTile/NoC architecture; (d) "buffer placement" means specifically custom buffer *address*/bank placement (Algorithm 1), not location placement (which was worse); (e) "staggered placement" is a skew-by-2 kernel placement pattern to avoid PLIO vertical switch-lane congestion, a Versal-specific mechanism; the general concept transfers as hypothesis only; (f) the 64 KB / 4×16 KB bank structure looks similar to published XDNA compute-tile memory, but bank count/rules on XDNA2 should be confirmed from AMD docs before treating bank-rule transfer as fact.
+
+## [13] From Loop Nests to Silicon: Mapping AI Workloads onto AMD NPUs with MLIR-AIR (arXiv:2510.14871) — status: read 2026-12-27
+
+Sources read: full HTML v1 (https://arxiv.org/html/2510.14871v1; submitted 2025-10-16; only v1). Authors: AMD RAD + Cornell/Brown collaborators (Erwei Wang et al.). No fetch failure.
+
+Claims: MLIR-AIR is an open-source MLIR-based compiler stack whose AIR dialect exposes spatial/temporal structure (launch/segment/herd, channels, tokens) for spatial accelerators; compiles structured loop nests to AMD NPU programs with compiler-managed tiling, broadcast, dataflow, dependency resolution, and lowering to MLIR-AIE/XRT; demonstrated on GEMM (up to 78.7% compute efficiency, near hand-optimized MLIR-AIE) and a fused LLaMA 2 MHA block in ~150 lines.
+
+Facts — job graph / spatial mapping / trace relevance:
+
+- AIR constructs (§5, §4): `air.launch` (offloaded region, runtime scheduler granularity/iteration space, resource lifetime), `air.segment` (reserved resource pools with optional grid), `air.herd` (group of workers executing concurrently on a grid of physical compute units + local memories; atomic scheduling; contiguous physical placement), `air.channel` (decoupled `put`/`get` stream transfers with backpressure; broadcast specified via affine sets; can cross hierarchy levels), `air.token` (async completion/dependencies, with dependency/concurrency/affinity lists). Compiler builds an ACDG of RAW/WAR/WAW dependencies as SSA tokens (§4). This makes the dataflow graph explicit at compile time; at runtime it becomes one or more driver jobs per launch/design, not one job per air operation (hypothesis for production driver trace until measured).
+- Compilation stages (§7): tiling/parallelism mapping (LinAlg/SCF → `scf.parallel`/`scf.for_all` → air.launch/herd; Fig. 3 compares 1×4, 4×1, 2×2 output-stationary GEMM layouts on MLIR-AIR runtime traces: 2×2 symmetric broadcast reuse reduces stalls); broadcast detection/lowering via affine projection sets; asynchronous dependency analysis; inferring dataflow via air.channel (decouple memcpy, channel splitting for parallelized data movement, bufferization/pipelining); lowering to AMD NPU via MLIR-AIE plus runtime (XRT/ROCr for other targets).
+- Execution traces: §4 says MLIR-AIR provides execution traces capturing key performance metrics during hardware execution, visualized in Chrome Tracing or Perfetto UI to analyze runtime parallelism between compute and data movement. No schema, trace buffer format, capture API, or relation to driver tracepoints is documented; it is a design/runtime-level trace lane, not the amdxdna tracefs surface. (The traces in Fig. 3 are MLIR-AIR memory-tile traces illustrating the 1×4/4×1/2×2 schedules.)
+- MHA case study (§9.3, Table 3): LLaMA 2 MHA block implemented in 155 lines of high-level MLIR; components (QKV projection 16 LOC/169 µs, RoPE 37/121, matmul+invsqrt 39/283, softmax 26/115, matmul 37/146; total 155 LOC/834 µs) and fused version (155 LOC/373 µs, 2.24× speedup); **host and runtime dispatch overheads included**; KV cache implemented as loop-nested air.channel operations targeting persistent DDR, cache size 48×256 data for K and V; prototype **does not yet exploit spatial parallelism across multiple AIE cores** — single-core demonstration of fusion.
+- GEMM evaluation (§9.2, §9.1): run on laptop AMD Ryzen AI 7840 NPU (XDNA1) via XRT, bf16; problem sizes 256–4096; MLIR-AIR-generated MLIR-AIE code compared against published hand-optimized MLIR-AIE matmul; up to 78.7% compute efficiency and "almost identical" performance (§9.2/abstract). Halstead Table 2 (bf16 designs): MLIR-AIR vs MLIR-AIE vocabulary/difficulty/effort: matmul 78/0.64/4713 vs 107/2.35/32040; conv2d 11/0.86/62.27 vs 36/2.87/1938.72; softmax 11/0.63/62.27 vs 18/1.92/692.85; matrix_scalar_add 14 vs 13; effort reduction >80% on complex multi-core designs.
+- Relevance to decode-bound observation: [13]'s MHA numbers are single-core and dispatch-overhead-heavy (2.24× fusion gain comes from eliminating per-kernel dispatch/reconfiguration and improving locality); in xdna-trace terms fused vs unfused would change the number of driver jobs per invocation and inter-job gaps, but the paper gives no NPU driver jobs/hwctx counts and no decode/end-to-end LLM benchmark.
+
+Numbers, with conditions (all [13]; Ryzen AI 7840 = XDNA1, via XRT, bf16; GEMM dims 256–4096; MHA LLaMA2 single-core prototype with host+runtime dispatch included; bf16 for Halstead designs; no XDNA2 results, no warmup/iteration protocol stated for GEMM or MHA in text read):
+
+- GEMM up to 78.7% compute efficiency, performance almost identical to hand-optimized MLIR-AIE.
+- LLaMA2 MHA: separate kernels 834 µs vs fused 373 µs (2.24×) with dispatch overhead included; 155 lines high-level MLIR; KV cache 48×256 K and V in persistent DDR.
+- Halstead effort: matmul 4713 (AIR) vs 32040 (MLIR-AIE); conv2d 62.27 vs 1938.72; softmax 62.27 vs 692.85 (Table 2).
+- 1×4 / 4×1 / 2×2 layout comparison is a runtime-trace illustration (Fig. 3), not a tabulated throughput result; 2×2 has fewer stalls due to symmetric reuse.
+
+Gaps: no driver tracepoints/ioctl/hwctx/job counts; no trace schema/capture path for its Chrome/Perfetto execution traces; no multi-core MHA mapping (single-core prototype); no XDNA2 evaluation; no decode/autoregressive/batching; no warmup/iteration counts stated; no power/energy; no comparison to IRON on same attention kernel; no per-operation DMA-vs-compute timing.
+
+Feature candidates:
+
+1. Separate contribution/experiment: cross-layer trace correlation on a controlled MLIR-AIR/IRON kernel — capture the same fused vs unfused MHA/GEMM design with xdna-trace and with MLIR-AIR's Chrome/Perfetto execution trace (requires recompiling/instrumenting the design), then align driver `xdna_job` spans with design-level compute/data-movement traces to bound what lives inside one job. Use case: calibrate sent→fence interior on a known design; reinforces SEP-1 (not attachable to Lemonade). Grounded in [13] §4/§9.3 and [2] trace access path.
+
+Errata/notes (vs FURTHER_READING [13] annotation):
+
+- Annotation: "MLIR-AIR — a fused multi-head attention in ~150 lines via loop-nest-to-spatial mapping; the cleanest statement of the compiler-driven alternative to hand-placed IRON designs." Clarifications: the ~150 lines is 155 lines of high-level **MLIR** (Table 3), not Python/loop-nest source; the MHA prototype is **single-core** and does not exploit spatial parallelism across multiple AIE cores (§9.3), and its KV cache sits in persistent DDR — so it is a fusion/expressivity demonstration, not a full-array spatial mapping example; the loop-nest-to-spatial mapping demonstration is the GEMM case (§9.2), while MHA uses explicit air.channel/token constructs.
+- "Compiler-driven alternative to hand-placed IRON" is partially misleading: MLIR-AIR still requires programmer-explicit spatial structure (`air.launch/segment/herd`, channels, tokens, placement intent); the compiler handles tiling, broadcast inference, dependency analysis, bufferization, and device lowering, not automatic design-space exploration. The paper positions AIR between Triton and MLIR-AIE, not as automatic placement.
+- Performance numbers are XDNA1 (Ryzen AI 7840) only and include host/runtime dispatch overhead for MHA; the 78.7% GEMM figure is compute efficiency relative to a kernel model, not % of chip TOPS; do not compare directly with [2]/[10] XDNA2 numbers.
+- The "execution traces" in §4 are a distinct trace lane (Chrome/Perfetto from MLIR-AIR runtime), not evidence of amdxdna tracepoints or hardware trace unit.
+
+## [14] Does A Fish Need a Bicycle? The Case for On-Chip NPUs in DBMS (CIDR '26) — status: read 2026-12-27
+
+Sources read: full 11-page PDF (https://www.vldb.org/cidrdb/papers/2026/p24-baumstark.pdf; CIDR 2026, January 18–21, 2026). Authors: Alexander Baumstark, Kai-Uwe Sattler (TU Ilmenau). No fetch failure (web_fetch succeeded; direct curl got 403 but content was read from the PDF).
+
+Claims: on-chip NPUs (oNPUs) are a good fit for latency-sensitive, small-scale ML in DBMSs (learned indexes, learned query optimizers, small real-time ML, small LLM operators, matrix-formulated joins/aggregations) because SRAM/low-latency SoC integration avoids PCIe transfer overhead; they are poor for large models/high throughput due to limited local memory and compute. Evaluates Intel Ultra 9 295K oNPU(I), AMD Ryzen AI 9 HX 370 oNPU(A), Tenstorrent Grayskull aNPU, A100 GPU, Xeon AMX CPU using OpenVINO/IRON/PyTorch/TT-Metalium.
+
+Facts:
+
+- AMD XDNA2 description (§2.1): "the processing elements are VLIW cores (Xilinx Versal AIE-MLv2) running at 1.5 GHz with dedicated vector units and 64 KB of local L1 memory, arranged in a 2D compute grid. Additional memory tiles contribute 512 KB of SRAM each (L2). The detailed grid configuration is not publicly available, but it consists of 32 tiles. Based on the size of the XDNA-2 tile array in Ryzen AI devices, we estimate the total amount of on-chip SRAM in the range of 10–12 MB." Shim tiles access shared main memory (L3); up to 50 TOPS INT8 (+ internal GPU to 80 TOPS claimed); programmable DMA routing/inter-tile communication; IRON exposes memory hierarchy and dataflow, built on MLIR/LLVM, Python/C++ APIs, PyTorch/TensorFlow integration; access also via OpenVINO.
+- Workload-class results (§2.2, §3, §4.1–4.3, Figs. 9–11): learned-index inference (models 30/42/340 KB on 10–240 MB datasets) lowest latency on oNPUs 0.01–0.2 ms including model transfer; DACE optimizer ~0.1 ms on oNPUs vs 0.3–0.4 ms CPU/GPU/aNPU; QF optimizer (81 MB) cannot fit/efficiently run on oNPU or aNPU, GPU wins. Real-time linear+GELU workload (seq window 12): Air (1.5 MB) oNPUs lowest latency; Elec (250 MB) GPU best. LLM operators: similarity filtering over IMDB titles using models tiny-GPT2 40 MB, random/neo GPT2 240 MB, opt-125 450 MB: oNPUs lowest latency below ~0.1 ms for smaller models; oNPU(A) fastest up to 40 MB; latency grows with model size due to limited on-chip memory and compute; aNPU competitive beyond 100 MB. This is single-pass embedding/similarity inference, **not** autoregressive decode.
+- Power: in the energy-efficiency experiment (§2.2/§4, Fig. 5d), "For the oNPUs, we report only the Intel NPU, since the AMD drivers are not providing power information for the NPUs, yet." AMD oNPU(A) has no power/energy number in this paper.
+- Conclusion lessons (§6): (1) ultra-low latency for small models on oNPUs; (2) small inputs still better on CPU due to invocation overhead; (3) performant inference requires INT8/FP16 to match NPU-native precision; (4) device memory limits both model size and number of concurrently loaded models → resource-aware scheduling; (5) data locality critical; (6) custom model support via vendor stacks restrictive. Hardware asks: higher interconnect bandwidth, larger local memory, higher throughput/parallel model execution for variable batch sizes.
+- Relevance to xdna-trace's standing question: [14] provides external evidence that the oNPU's advantage is concentrated in small models and low-latency short requests (where data movement/system integration dominates), and that memory capacity/compute limits degrade larger models — consistent with xdna-trace's README scope ("small continuous models", decode-bound wins, embedding class equivalence-flagged) at the workload-class level, but it measures no decode token loop, no KV cache growth, no per-job timing, and no NPU energy on AMD.
+
+Numbers, with conditions (all [14]; evaluated devices: AMD Ryzen AI 9 HX 370 oNPU(A), Intel Ultra 9 295K oNPU(I), Tenstorrent Grayskull e150 aNPU, NVIDIA A100 GPU, Intel Xeon 9462 with AMX; includes host↔device transfer times where stated; AMD clock stated as 1.5 GHz; no decode benchmark):
+
+- Learned-index inference latency 0.01–0.2 ms on oNPUs including transfer; DACE ~0.1 ms on oNPUs vs 0.3–0.4 ms CPU/GPU/aNPU; QF 81 MB not efficiently executable on oNPUs/aNPU.
+- LLM operator models 40–450 MB; oNPUs fastest below ~0.1 ms for small models, oNPU(A) fastest up to 40 MB, degradation beyond ~100 MB (aNPU/GPU favored).
+- AMD oNPU spec claims in paper: 32 tiles, 1.5 GHz, 64 KB L1/tile, 512 KB L2/MemTile, "10–12 MB" estimated on-chip SRAM, up to 50 TOPS INT8 (80 TOPS with internal GPU); no power reported for AMD.
+- Note the paper self-describes its LLM evaluation as "LLM-based operators ... similarity filtering ... embedding-based inference" (§4.2), not token generation/decode.
+
+Gaps: no autoregressive decode/token throughput/KV-cache; no per-job timing, driver tracepoints, or ERT/firmware detail; no AMD NPU power/energy; numerical SRAM estimate and "grid not public" claim not derived from hardware docs; no XDNA2 tile-level microbenchmark; no launch/dispatch breakdown beyond end-to-end latency including transfers; no Ryzen AI 7 350.
+
+Feature candidates:
+
+1. Separate experiment/upstream-adjacent check: compare [14]'s "AMD drivers are not providing power information" with xdna-trace's GET_INFO sensor power lane on Ryzen AI 7 350 vs Ryzen AI 9 HX 370 — use case: determine whether driver-reported NPU power availability is platform/kernel-driver dependent and document the authoritative ioctl/query path in an issue or doc note. Grounded in [14] §2.2/§4 and Tier 1 [8] `QUERY_SENSORS`. Not a new xdna-trace feature unless a second host is tested; no code change implied.
+
+Errata/notes (vs FURTHER_READING [14] annotation):
+
+- **XDNA2 grid claim:** [14] literally says "The detailed grid configuration is not publicly available, but it consists of 32 tiles" (§2.1). This is the same claim already corrected in the [9] erratum: the grid *is* public — Tier 1 kernel docs [6] give Strix Point 4×8 columns (4 compute tiles + 1 memory tile per column), [3] Table 1 lists 4×8 = 32 compute tiles, [10] §I lists 8×4 compute tiles + 8 memory tiles, [11] §II-C lists eight columns of Shim+Mem+4 AIE = 32 AIEs. So [14]'s premise ("isn't fully public, useful calibration for how much you must reverse-engineer") should **not** be propagated: the 4×8 grid and per-column structure are documented. Whether [14] meant an internal routing/bank-layout detail is unclear; as written it is inaccurate/outdated.
+- Related numbers in [14] conflict with the public geometry: 1.5 GHz (vs [3] 1.3 fixed, [10]/[2] 1.8 turbo, [11] 1.3–1.8); 10–12 MB estimated on-chip SRAM vs 32×64 KB + 8×512 KB = **6 MB** from published tile counts ([6], [3], [11]); [14] doesn't show its arithmetic. Treat the SRAM estimate as a rough paper estimate, not a geometry fact.
+- Annotation calls it a "CIDR '26 workshop paper"; the PDF header says "CIDR'26, 16th Annual Conference on Innovative Data Systems Research, January 18-21, 2026" — it is the CIDR conference, not a workshop. (Title/URL correct.)
+- Annotation emphasizes the AMD/XDNA2 angle, but many results are on Intel oNPU(I) because the AMD device required different frameworks (OpenVINO for Intel vs IRON for AMD) and because AMD power was unavailable; the LLM-operator benchmark is a single-pass embedding/similarity task, not decode-bound autoregressive inference. Don't cite [14] as evidence about decode time.
+- [14]'s "AMD drivers are not providing power information for the NPUs, yet" conflicts with xdna-trace's working GET_INFO sensor PowerSampler on Ryzen AI 7 350 (Tier 1 [8]); likely platform/driver/version or framework-path difference — flag as hypothesis, verify if a HX 370 is available; do not conclude the sensor surface is absent.
+
+## Synthesis for the memory question — addendum 2026-12-27 (Tiers 3–4)
+
+Tiers 3–4 do not overturn the Tier 1–2 conclusion: `sent to device`→`signaling fence` still measures the whole firmware-executed job (ctrlcode fetch, host↔L2/DRAM DMA, array compute, ERT orchestration) as one span, and the driver still exposes no per-job DMA-vs-compute split. What Tiers 3–4 change is the *interpretation* of that span and of the job sequence around it. [3][4][5] show that everything above XRT is an explicit compile flow: IRON/MLIR-AIR/DATO choose at compile time where intermediates live (DDR vs MemTile vs compute-tile local + cascade), and that choice changes both how many driver jobs a workload becomes and which memory level inside the span is binding (shim/DRAM vs MemTile vs compute-tile bandwidth, with ridge points 32.1/10.7/8.0 FLOP/B on XDNA1 and 101/33.7/25.2 on XDNA2, [3] Table 2). So the memory question decomposes: xdna-trace can observe *which mapping class* ran (via jobs per request, hwctx lanes, dispatch gaps, duration scaling — a hypothesis pending controlled IRON/MLIR-AIR measurements, not a paper fact), while the binding on-chip bandwidth level and the DMA/compute split inside a job remain unobservable from trace alone and require compile-time metadata or a re-instrumented design trace lane ([2]/[13]/SEP-1). [10] sharpens the disclosure constraint: peak numbers are meaningless without the binding ceiling — its array-wide 21.4 TFLOPS is 100% of a 55.3 GB/s DRAM ceiling while only ~36% of its 59 TFLOPS compute peak, and it omits warmup; [11] shows a real prefill attention design whose gain is explicitly attributed to fusion/reconfiguration and MemTile-port/sparsity placement (observed off-chip volume is modeled, not measured), while [12]'s buffer-bank/staggered-placement methods are Versal-PLIO-specific and transfer only as hypotheses; [13]'s Chrome/Perfetto design traces are a separate compile/runtime lane, not a production amdxdna lane. [14] adds workload-class calibration (small models / short requests latency-bound on oNPUs, limited memory beyond ~40–100 MB) but measures no decode loop, and its "grid not public"/1.5 GHz/10–12 MB claims conflict with public XDNA2 geometry and other papers' clocks — so cross-paper peak/ceiling comparisons must carry explicit clock and basis disclosure (CAND-3) and shouldn't inherit [14]'s geometry claims. Net effect on the backlog: CAND-2 (shape/dtype metadata roofline) needs an optional *design/fusion* provenance input beside layer dims to name the binding level; [3][11]'s job-shape/fusion fingerprint and [13]'s cross-layer trace correlation are candidate experiments that need controlled workloads on the host NPU, not new tracepoints; the "can measure vs only model" line stands: trace measures job spans, counts, lanes, gaps, power/time; memory-level attribution and DMA-vs-compute shares are model/metadata territory until a recompiled instrumented trace or firmware trace payload exists.

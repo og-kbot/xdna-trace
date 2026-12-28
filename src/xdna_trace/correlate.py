@@ -106,6 +106,12 @@ def build_merged(trace, joined, sse_records, samples=None):
         rec = sse_records.get(span.request_id) if sse_records else None
         if rec is not None:
             stats["completion_tokens"] = rec["completion_tokens"]
+            # FLM usage telemetry passthrough (CAND-2 amendment v1.2);
+            # absent keys stay absent, never zero-filled
+            for key in ("prompt_tokens", "decode_duration_s",
+                        "prefill_duration_s"):
+                if key in rec:
+                    stats[key] = rec[key]
             tok = sse_workload.tok_per_s(rec, span)
             if tok is not None:
                 stats["tok_per_s"] = tok
@@ -277,7 +283,7 @@ def main(args):
     sc = power_mod.find_sidecar(args.trace)
     if sc:
         try:
-            _, samples = power_mod.load_sidecar(sc)
+            _, samples, _clks = power_mod.load_sidecar(sc)
         except (
             ValueError, RecursionError, OSError, TypeError, OverflowError
         ) as exc:

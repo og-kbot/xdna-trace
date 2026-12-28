@@ -141,8 +141,10 @@ def test_invocation_sequence_start_stop_extract(env):
     rc = _run_record(env, duration=0.2)
     assert rc == 0
     invs = _invocations(env)
-    # exact argv sequence (reset is bare: trace-cmd 3.4.0 rejects -e)
-    assert len(invs) == 5, invs
+    # exact argv sequence (reset is bare: trace-cmd 3.4.0 rejects -e).
+    # The frame (FRAME-SPEC.md) adds one `--version` probe, run at JSON
+    # write time — after report, before the finally's reset.
+    assert len(invs) == 6, invs
     assert invs[0] == ["start", "-e", "amdxdna"]
     assert invs[1] == ["stop"]
     assert invs[2][:2] == ["extract", "-o"]
@@ -153,6 +155,7 @@ def test_invocation_sequence_start_stop_extract(env):
     assert staging_dat != env.prefix + ".dat"
     assert invs[3] == ["reset"]
     assert invs[4] == ["report", staging_dat]
+    assert invs[5] == ["--version"]
     assert all(i[0] not in ("record",) for i in invs)
     # final .dat was installed from staging; .json written from parsed report
     assert (env.outdir / "cap.dat").read_text() == "DAT-PARTIAL\n"

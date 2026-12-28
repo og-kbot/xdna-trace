@@ -12,6 +12,8 @@ The per-chunk token timeline is the ordered list of chunk contents;
 tok/s is computed against a request span's duration by the caller
 (`tok_per_s`).
 """
+import math
+
 from .. import jsonio
 
 # Input bounds (documented in SECURITY.md); module-level aliases are
@@ -34,6 +36,9 @@ def parse_sse(text):
     content_deltas = 0
     completion_tokens = None
     had_usage = False
+    prompt_tokens = None
+    decode_duration_s = None
+    prefill_duration_s = None
     for line in text.splitlines():
         if len(line) > MAX_SSE_LINE_CHARS:
             raise ValueError(
@@ -69,6 +74,31 @@ def parse_sse(text):
         elif tokens >= 0:
             had_usage = True
             completion_tokens = tokens
+        pt = usage.get("prompt_tokens")
+        if pt is not None:
+            if isinstance(pt, bool) or not isinstance(pt, int) or pt < 0:
+                raise ValueError(
+                    "SSE sidecar: usage.prompt_tokens must be a "
+                    f"non-negative int, got {pt!r}")
+            prompt_tokens = pt
+        for key, out_name in (
+            ("decoding_duration", "decode_duration_s"),
+            ("prefill_duration_ttft", "prefill_duration_s"),
+        ):
+            val = usage.get(key)
+            if val is None:
+                continue
+            if (isinstance(val, bool)
+                    or not isinstance(val, (int, float))
+                    or not math.isfinite(val)
+                    or val <= 0):
+                raise ValueError(
+                    f"SSE sidecar: usage.{key} must be a finite "
+                    f"positive number, got {val!r}")
+            if out_name == "decode_duration_s":
+                decode_duration_s = float(val)
+            else:
+                prefill_duration_s = float(val)
         choices = chunk.get("choices")
         if isinstance(choices, list) and choices:
             delta = choices[0].get("delta") if isinstance(
@@ -78,10 +108,19 @@ def parse_sse(text):
     if completion_tokens is None:
         # fixtures/older Lemonade: no usage chunk — count content deltas
         completion_tokens = content_deltas
-    return {
+    record = {
         "completion_tokens": completion_tokens,
         "from_usage": had_usage,
     }
+    # FLM usage telemetry (CAND-2 amendment v1.2): absent fields stay
+    # absent, never zero-filled
+    if prompt_tokens is not None:
+        record["prompt_tokens"] = prompt_tokens
+    if decode_duration_s is not None:
+        record["decode_duration_s"] = decode_duration_s
+    if prefill_duration_s is not None:
+        record["prefill_duration_s"] = prefill_duration_s
+    return record
 
 
 def parse_sse_file(path):

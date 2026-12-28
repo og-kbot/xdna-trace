@@ -1,0 +1,211 @@
+# Candidate backlog — xdna-trace ecosystem harvest
+
+Continuity file: every feature idea or separate-contribution idea surfaced
+by the literature harvest lives here with its verdict, until it becomes a
+spec or is rejected. Chat sessions are not artifacts; this file is. Each
+candidate cites its evidence in docs/LITERATURE-NOTES.md (section refs).
+Nothing here is committed work — a candidate only moves to "spec'd" when
+it has its own spec file in docs/ and the operator signed off.
+
+Harvest status: COMPLETE — 14 of 14 references read and logged in
+docs/LITERATURE-NOTES.md (Tiers 1–2: [9][6][7][8][1][2]; Tiers 3–4:
+[3][4][5][10][11][12][13][14]). Errata logged: 5+ vs the original
+annotations across tiers. Spot-checks passed on headline numbers ([2]
+38.05 TOPS, [3] ridge points 101.0/33.7/25.2 FLOP/B).
+
+Framing (operator, 2026-12-27): xdna-trace is the framing device for the
+broader XDNA2 ecosystem research, not the only destination. Candidates may
+target xdna-trace, the benchmarks/docs, upstream (amdxdna, Lemonade), or
+standalone experiments — the host's NPU (Ryzen AI 7 350) is available for
+testing. Every candidate names its use case; a candidate without one is
+vetoed on sight (session precedent: the frame-spec detour).
+
+## xdna-trace candidates
+
+### CAND-1 — Driver-queue vs device-time split — SHIPPED 2026-12-27
+- Implemented: commits 8ec5454 + 997be95; spec docs/CAND1-SPEC.md;
+  glm-5.4 review approve-with-nits, nits fixed; 333 tests pass.
+  Real-capture validation: anomaly tripwire fired on the 120 s capture
+  (2 fence-without-sent) — plausible trace-cmd event loss; per spec,
+  'report this trace'.
+- Source: LITERATURE-NOTES §[7] (tracepoint inventory; `sent to device`
+  phase, already captured by parse.py, unused by report).
+- Use case: blame a slow token to host submission (run→sent) vs
+  device/firmware (sent→fence); RESULTS.md workflow step 2.
+- Cost: report arithmetic only; no new capture. Pass-B semantics
+  (HARVEST-DIFF §2): "sent to device" is emitted unconditionally
+  (also on submit error) — treat as attempted-submit; "signaling
+  fence" is handler entry, before dma_fence_signal; job-free op is
+  lossy (forced DEFAULT_IO).
+- Verdict: SPEC-NOW (operator green-light pending since 2026-12-27).
+
+### CAND-2 — Operator-metadata roofline bounds (memory-bound vs compute-bound) — IMPLEMENTED (amendment v1.1), preliminary verdict H3
+- Implemented: commits eba48d6 (superseded) + 4fa1811 (amendment v1.1);
+  spec docs/CAND2-SPEC.md. glm-5.4 review REJECTED the first verdict
+  path (C1 bracket double-count 1.62x, C2 void per-layer matching,
+  C3 gate-vs-H3 conflict) — amendment implements the aggregate path:
+  R_agg = T_token / sum floors, de-queued brackets, bundled gate,
+  physical gate direction. 409 tests pass.
+- Preliminary measured result (placeholder metadata, DISCLOSED as
+  such): R_agg ~5.5 on the 200tok gemma3-1b capture; full-blob floor
+  estimate ~4.0 — H3 direction: neither published floor explains
+  decode; effective BW ~12.6 GB/s vs 50 microbenchmarked. Real
+  verdict awaits authored per-layer metadata (count-exact instances,
+  real FLM byte-widths) and the residual-path instruments.
+- E4 residual triage (2026-12-27): firmware mailbox bracket = 12.6%
+  (200tok) / 4.4% (stream-100tok) — firmware IPC EXONERATED; CAND-5
+  parked with measured justification (submit p50 0.024 ms, ~0.1%).
+- CORRECTION (same day, provenance check): both correlated captures
+  are qwen3.5:4b (SSE model field), NOT gemma3-1b — the interim "ERT
+  executes at ~1/4 bandwidth" hypothesis was a wrong-model artifact
+  and is RETRACTED. With authored qwen3.5-4b metadata
+  (meta/qwen35-4b.meta.yaml; dims from FLM config.json, blob
+  2750560152 B, dtype 0.667 B/param measured blob/params):
+  clean-200tok → **H1 (DRAM-bound), R_agg 1.26**, tok/s anchor 1.34
+  within gate — the operator's memory-bound prior is CONFIRMED for
+  this model at blob granularity (pre-registered band). q4nx format
+  since documented: FLM dev kit open-sourced (ROCm/flm-dev-kit:
+  Q4NX converter source, q4_npu_eXpress.hpp, dequant.xclbin
+  Dequant_Q4_0_w128x512 — 4-bit in DDR, dequantized on-NPU),
+  validating the floor premise.
+- stream-100tok ANOMALY RESOLVED (2026-12-27): the H3 3.67 reading
+  was a span-bookkeeping artifact, not hardware. FLM usage telemetry
+  (SSE usage chunk) shows decoding_duration 6.79 s = 14.72 tok/s —
+  IDENTICAL to clean-200tok's 14.78 tok/s. Decode finished ~7.1 s
+  into the 21.2 s span; the idle tail (14 SSE pings ~1/s = 14 s)
+  contributed 797 jobs claimed by the no-pid-filter join. Verified:
+  jobs in the decode window = 308 → 3.08 jobs/token vs clean's 3.17.
+  Both captures agree: decode 67.7–67.9 ms/token vs 55 ms DRAM floor
+  → R ≈ 1.24 — H1 confirmed TWICE independently. Tool follow-up
+  (spec-worthy): Bound/T_token should prefer server decoding_duration
+  telemetry (SSE usage chunk) over raw span duration when present.
+- SECOND-MODEL CHECK COMPLETE (2026-12-27, gemma3-1b, commit
+  meta/gemma3-1b.meta.yaml + runs/gemma1b-scaling-20261227 capture):
+  pre-registered floor 24.6 ms/token (blob 1229131768 B / 50 GB/s).
+  Measured: 24.9 ms/token FLM telemetry (40.2 tok/s) -> R 1.01; tool
+  span-based R 1.12. RESULTS.md cross-check 39.3 tok/s -> R 1.03.
+  SCALING LAW CONFIRMED: two models, two architectures (qwen3.5-4b
+  hybrid linear+full attention R 1.24-1.26; gemma3-1b plain GEMM
+  transformer R 1.01-1.12), two blob sizes (2.75 GB / 1.23 GB), one
+  runtime — both at the DRAM weight-streaming wall. tok/s ~= BW/blob
+  is now a measured planning rule for the FLM stack on Ryzen AI 350.
+  Caveats: n=1 trial per model (RESULTS.md 3-trial protocol not run);
+  blob/param ratios differ (qwen 0.667 vs gemma 1.23 B/param — gemma
+  likely Q4 layers + bf16 embedding, decomposition unverified);
+  qwen capture clocks 1267 MHz vs gemma 1106 MHz (disclosed, floor
+  uses fixed BW basis).
+- Tool follow-up queued: telemetry-first T_token (FLM usage
+  decoding_duration > span) — the gemma run shows span-based T_token
+  27.48 vs telemetry 24.9 ms; the anomaly lesson applies generally.
+  FLM_DLL engine sources (public) remain the reference if any future
+  anomaly points at runtime internals.
+- Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
+  §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
+- Use case: THE memory question — classify jobs/request spans as
+  memory-bound vs compute-bound when the operator supplies layer dims +
+  dtype; decode-is-memory-bound is currently a labeled hypothesis ([2]
+  leaves GEMV to future work); this measures it.
+- Cost: new optional metadata input + disclosed bounds computation;
+  model omissions (firmware, DRAM latency, NoC) must be stated.
+  Tier 3–4 amendment: metadata should optionally include fusion/design
+  provenance (layer-by-layer vs fused, which memory level intermediates
+  live in) — [3] Table 2 shows the binding level (shim 101.0 vs MemTile
+  33.7 vs compute 25.2 FLOP/B ridge on XDNA2) depends on it.
+- Verdict: SPEC-NEXT (directly serves the bottleneck question).
+
+### CAND-3 — Peak-basis disclosure in frame (amendment to FRAME-SPEC)
+- Source: LITERATURE-NOTES §[1] Table 1/2 + §[2] peak bases (1.0/1.8 GHz;
+  note [1] used 1.65 GHz — bases disagree between papers, which is itself
+  the argument for disclosing ours).
+- Use case: publish cores × MMAC/cycle × clock formula + basis next to our
+  clock p50 so anyone can compute peaks from our occupancy numbers.
+  Disclosure, not a FLOPs claim; rides along with any next frame change.
+- Verdict: CHEAP-ADD to the next frame-touching change.
+
+### CAND-4 — QUERY_HW_CONTEXTS / QUERY_AIE_LOAD probing in record
+- Source: LITERATURE-NOTES §[8] (per-hwctx migrations/preemptions/errors;
+  load_percent snapshot).
+- Use case: lane interference on shared machines; driver-side busy%
+  cross-check.
+- Verdict: PARKED — new privileged ioctl surface for a problem this host
+  doesn't have (single workload). Fires if we ever trace multi-tenant.
+
+## Separate contributions (not xdna-trace features)
+
+### SEP-1 — Re-instrumented hardware-trace validation lane
+- Source: LITERATURE-NOTES §[2] (trace unit = compile-time IRON
+  instrumentation → ShimTile DMA → XRT host BO; cannot attach to
+  production workloads).
+- Use case: calibrate how much of a production job's sent→fence span is
+  DMA vs compute on MATCHING shapes (build controlled GEMM designs with
+  enable_trace, compare against xdna-trace spans of the same shapes).
+  Reframes FURTHER_READING's "second capture lane" — not attachable to
+  Lemonade/FLM; that erratum is recorded.
+- Verdict: PARKED — heavy; only when calibration blocks a claim.
+
+### SEP-2 — Decode memory-bound measurement (GEMV gap)
+- Source: LITERATURE-NOTES §[2] (GEMV explicitly future work; decode
+  M≈1 mapping labeled hypothesis).
+- Use case: the ecosystem claim "decode is memory-bound on XDNA2" is
+  currently unmeasured in the literature; CAND-2 metadata + our captures
+  could produce the first measurement — candidate standalone writeup or
+  bench-markdown contribution to [2]'s authors / MLIR-AIE community.
+- Verdict: OPEN — depends on CAND-2 existing first.
+
+### SEP-3 — Job-shape fingerprint calibration (fused vs unfused)
+- Source: LITERATURE-NOTES §[3] (fusion level changes jobs-per-request
+  and binding level), §[11] (STEEL prefill design), §[13] (MLIR-AIR
+  155-line MHA, 373 vs 834 µs incl. dispatch) — plus the host NPU.
+- Use case: run controlled fused/unfused IRON/MLIR-AIR workloads on the
+  host NPU, capture with xdna-trace, and test whether job counts/lanes/
+  duration-scaling can fingerprint which mapping class ran — turning the
+  synthesis addendum's "hypothesis pending controlled measurements" into
+  a measured result. Feeds CAND-2 and possibly an upstream writeup.
+- Verdict: OPEN — first concrete use of the host-NPU testing capability;
+  needs a small spec (which designs, how many shapes, success criteria).
+
+### SEP-4 — Cross-paper calibration note (clocks and bases disagree)
+- Source: LITERATURE-NOTES errata: [1] 1.65 GHz vs [2] 1.8 GHz XDNA2
+  peak basis; [14] repeats "grid not public" + 1.5 GHz + 10–12 MB SRAM,
+  contradicting public geometry and [6]; [10] omits warmup; [2]
+  system-level numbers are 100-run wall-clock averages incl. dispatch.
+- Use case: a short standalone note (blog/upstream mail) documenting
+  that XDNA2 performance claims in the literature carry incompatible
+  peak bases — the exact CAND-3 discipline, pointed outward. Positions
+  xdna-trace's frame disclosure as the fix.
+- Verdict: OPEN — cheap, writing-only; do after CAND-3 so the tool
+  practices what the note preaches.
+
+### CAND-5 — Per-job fixed-overhead intercept in report
+- Source: pass B only, found twice independently (A1 §4 ~3 µs/tile
+  calibrated overhead term; B8 §5 small-job crossover where launch+
+  transfer+mailbox dominates). Surfaced by HARVEST-DIFF §4.
+- Use case: separate device time from fixed host/mailbox/setup cost —
+  "the NPU is slow" vs "the path to the NPU is slow"; audit A1's
+  overhead calibration against our captures. Includes a doctor-style
+  per-machine capability probe for the sensor ABI (settles the B8
+  "no AMD power info" contradiction empirically).
+- Verdict: candidate — spec after CAND-1 (needs its bracket).
+
+## Rejected / vetoed
+(none yet)
+
+## Decision log
+- 2026-12-27: frame disclosure shipped (commits e26d648, 71c4ea4,
+  15b9f87); spec peak-refusal rationale corrected from "grid not public"
+  to "trace carries no FLOPs" after primary-source read of [9]
+  (commit 93b211f). Operator rule adopted: agent selection is the
+  operator's call; primary source before digest; candidate without use
+  case is vetoed.
+- 2026-12-27: harvest complete (14/14). Tiers 1–2 + 3–4 delegated to
+  builder (opencode deepseek-v4.1-flash; Tier 1 initially ran spark —
+  operator corrected agent selection, builder directed thereafter).
+  BACKLOG.md is the continuity artifact: this session accumulates and
+  triages; specs are farmed out, reviewed here, then committed.
+- 2026-12-27: pass B (blind, second family) run per operator direction —
+  ember-builder (opencode-go/muse-ember-1.1; new producer-contract agent
+  definition after the reviewer-role agent correctly declined to
+  produce). HARVEST-DIFF.md written by the session (agreed division:
+  diff is judgment work, kept in-session). CAND-1 amended with pass-B
+  semantics; CAND-5 added; CAND-2/CAND-3 confidence raised by
+  independent convergence.

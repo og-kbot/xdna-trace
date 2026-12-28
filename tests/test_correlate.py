@@ -84,6 +84,56 @@ def test_merged_json_structure(tmp_path):
     assert requests[0]["tok_per_s"] == pytest.approx(73 / 2.553, rel=1e-6)
 
 
+def test_correlate_passes_flm_usage_telemetry_through(tmp_path):
+    sse1 = tmp_path / "telemetry.jsonl"
+    sse1.write_text(
+        'data: {"choices":[{"delta":{"content":"hi"}}]}\n'
+        'data: {"choices":[{"delta":{}}],"usage":'
+        '{"prompt_tokens":17,"completion_tokens":9,'
+        '"decoding_duration":0.75,"prefill_duration_ttft":0.125}}\n'
+        'data: [DONE]\n'
+    )
+    sse2 = tmp_path / "plain.jsonl"
+    sse2.write_text(
+        'data: {"choices":[{"delta":{"content":"x"}}]}\n'
+        'data: [DONE]\n'
+    )
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json",
+        f"{FIX}/ma2-lemond-journal.txt",
+        out=out,
+        sse=[str(sse1), str(sse2)],
+    )
+    assert rc == 0
+    reqs = load(out)["correlation"]["requests"]
+    r1, r2 = reqs
+    assert r1["completion_tokens"] == 9
+    assert r1["prompt_tokens"] == 17
+    assert r1["decode_duration_s"] == pytest.approx(0.75)
+    assert r1["prefill_duration_s"] == pytest.approx(0.125)
+    assert r2["completion_tokens"] == 1
+    for key in ("prompt_tokens", "decode_duration_s", "prefill_duration_s"):
+        assert key not in r2
+
+
+def test_correlate_rejects_invalid_flm_telemetry(tmp_path, capsys):
+    bad = tmp_path / "bad-telemetry.jsonl"
+    bad.write_text(
+        'data: {"choices":[],"usage":{"completion_tokens":2,'
+        '"decoding_duration":0}}\n'
+    )
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json", f"{FIX}/ma2-lemond-journal.txt",
+        out=out, sse=[str(bad)],
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "decoding_duration" in err
+    assert "Traceback" not in err
+
+
 def test_per_request_job_counts_match_containment(tmp_path):
     out = tmp_path / "merged.json"
     rc = run_correlate(
@@ -596,3 +646,49 @@ def test_cli_boundary_catches_valueerror_and_overflowerror(
     assert cli.main(["report"]) == 1
     err = capsys.readouterr().err
     assert "invalid input" in err and "Traceback" not in err
+
+
+def test_frame_propagates_into_merged_json(tmp_path):
+    """FRAME-SPEC contract: the frame is data in the trace dict, so the
+    deep copy in build_merged must carry it verbatim into the merged
+    artifact — the merged trace is the artifact most likely to travel
+    alone (attached to an issue), so its frame must not depend on the
+    original trace staying next to it."""
+    import shutil
+    trace_in = tmp_path / "in.json"
+    shutil.copy(f"{FIX}/ma2-pair1.json", trace_in)
+    frame = {
+        "frame_version": 1,
+        "tool_version": "0.10.0",
+        "kernel": "6.14.5",
+        "trace_cmd": "3.4.0",
+        "accel_device": "/dev/accel/accel0",
+        "pci_id": "0x1022:0x17f0",
+        "fw_version": "1.2.3",
+        "tracepoints_enabled": ["xdna_job"],
+        "power_sampling": {"interval_ms": 250, "present": True},
+    }
+    d = json.loads(trace_in.read_text())
+    d["frame"] = frame
+    trace_in.write_text(json.dumps(d))
+    out = tmp_path / "merged.json"
+    rc = run_correlate(str(trace_in), f"{FIX}/ma2-lemond-journal.txt", out=out)
+    assert rc == 0
+    merged = load(out)
+    assert merged["frame"] == frame
+
+
+def test_pre_frame_trace_merged_has_no_frame_key(tmp_path):
+    """Absence stays absence: a pre-frame trace's merged output has no
+    frame key at all — report's build_frame discloses it as null at
+    render time; correlate never invents one."""
+    out = tmp_path / "merged.json"
+    rc = run_correlate(
+        f"{FIX}/ma2-pair1.json",
+        f"{FIX}/ma2-lemond-journal.txt",
+        out=out,
+    )
+    assert rc == 0
+    merged = load(out)
+    assert "frame" not in merged
+    assert "clock" in merged  # the join still needs the offset

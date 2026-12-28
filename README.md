@@ -39,7 +39,7 @@ system and how to fix it. `--json` output suits bug reports:
 .venv/bin/xdna-trace doctor              # unprivileged: partial picture
 sudo .venv/bin/xdna-trace doctor         # full picture (root: sensors + tracepoint fields)
 sudo .venv/bin/xdna-trace record [--duration S | -- CMD...] [-o PREFIX]
-.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json] [--phases]
+.venv/bin/xdna-trace report  [TRACE.json] [--json] [--correlated MERGED.json] [--phases] [--model-meta FILE] [--model-blob-bytes N]
 .venv/bin/xdna-trace correlate TRACE.json --journal FILE [--sse FILE ...] [-o OUT]
 sudo .venv/bin/xdna-trace recover [STATE] [--reset] [--force]
 ```
@@ -136,15 +136,31 @@ can exceed 100% when hardware contexts overlap. The per-lane lines
 below it are each capped at 100%:
 
 ```
+Frame:              tool 0.10.x | kernel 6.14.5 | trace-cmd 3.4.0
+                    NPU clk over window: p10/p50/p90 1261/1267/1267 MHz (484 sidecar samples)
 NPU busy:           161.3%  (job run->signaling-fence pairs / window; aggregate, lanes below)
   lane hwctx.200001.15: 68.8%  (254 jobs)
   lane hwctx.200001.11: 28.3%  (127 jobs)
 Jobs:               381  (dispatch 117.8/s)
 Latency p50/p95/max 16.32 / 17.80 / 18.33 ms
+Split (complete jobs): submit p50/max 0.023/0.071 ms
+                       device p50/p95/max 15.70/17.76/18.15 ms
+No-fence jobs:         2  (failed submit or trace truncation — indistinguishable)
 Mailbox IRQ:        382            (1.00 per job)
 Trace window:       3.235 s
 Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.200001.11 (127)
 ```
+
+The `Frame:` section (spec: docs/FRAME-SPEC.md) discloses the capture
+conditions every number below it sits in; aggregate busy can exceed
+100% when hardware contexts overlap (the per-lane lines below are
+interval-union per hwctx, each <=100%): tool/kernel/trace-cmd
+versions, device identity (PCI id, firmware version), the tracepoints
+enabled, the NPU clock distribution over the window (p10/p50/p90 from
+the power sidecar — the fact that makes cross-run utilization
+comparisons honest), and one fixed definitions line. It carries no
+hostname or username. Pre-frame traces (tool < 0.10) disclose the
+absence instead of backfilling.
 
 - Aggregate busy may exceed 100%: it sums job durations over the
   window, and jobs overlap across hardware contexts. The
@@ -153,10 +169,113 @@ Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.2000
   ceiling.
 - Latency is per-job (one decode token is several jobs),
   nearest-rank percentiles.
+- With `sent to device` events in the trace, a split follows the
+  latency line (spec: `docs/CAND1-SPEC.md`): `Split (complete jobs):
+  submit p50/max ... ms` is host submission cost (run→sent, the
+  attempted-submit emission incl. error path) and `device
+  p50/p95/max ... ms` is firmware+device life (sent→signaling fence,
+  handler entry, not completion). `No-fence jobs: N (failed submit or
+  trace truncation — indistinguishable)` counts run+sent jobs with no
+  fence; a fence without sent-to-device is an `Anomaly jobs` count plus
+  a note to report the trace. Both text and `--json` render the same
+  `SPLIT_DEFINITIONS_NOTE`; `--json` adds a `split` object. Old traces
+  with zero `sent to device` events omit the split with a disclosed
+  note instead.
 - Mailbox IRQ ~1.00/job is the firmware-IPC round trip per job.
 - With a power sidecar present, a derived per-job energy median is
   appended (`Energy/job (derived) ... mJ`); it integrates only the
   jobs long enough to contain >= 2 samples, and prints how many.
+
+#### `--model-meta`: metadata-driven bound classification (CAND-2)
+
+`report --model-meta FILE [--model-blob-bytes N]` turns the capture into
+a falsifiable memory-vs-compute verdict (spec: `docs/CAND2-SPEC.md`,
+amendment v1.1). The metadata file is an operator-supplied YAML subset:
+top-level `model`, optional `clock_basis_hz`, `dram_bw_gbps`,
+`model_blob_bytes`, and a `layers:` list of
+`- {name: ..., m: ..., n: ..., k: ..., dtype_bytes: ..., count: ..., class: gemv|gemm|other}`
+entries (`count:` is a positive per-token instance multiplicity,
+default 1; blob gate and floors use Σ count·bytes). No YAML
+dependency: anything outside that shape is refused with a one-line
+error.
+
+Text adds a `Bound` section after the split block; `--json` adds
+`summary["bound"]`. Per-job durations are the de-queued execution
+primitive `end_i - max(sent_i, end_prev_same_lane)` (never raw
+sent→fence brackets, whose queue time double-counts pipelined jobs).
+The primary verdict is the per-token aggregate
+`R_agg = T_token / Σ_floors(full declared layer set, count-weighted)`.
+`T_token` is source-labelled in both text and JSON
+(`bound.t_token_source`, `bound.t_token_ms`) with priority: (a)
+`telemetry` — Σ `decode_duration_s` / Σ `completion_tokens` over
+correlated requests when every correlated request carries FLM usage
+telemetry (`decode_duration_s` passed through by `correlate` from the
+SSE usage chunk's `decoding_duration`); (b) `span-dequeued` — de-queued
+correlated device time / Σ completion tokens, with `bound.t_token_note`
+naming why telemetry was not used (per-capture downgrade: any request
+missing telemetry downgrades the whole capture); (c) `span-raw` — prior
+span behavior when there are no correlated completion tokens at all.
+Pre-registered bands: H1 DRAM-bound / H2 compute-bound when
+`R_agg ∈ [1.0, 1.5]` for the larger Σ floor; H3 when `R_agg > 2.0`;
+otherwise unclassified. Without a token count the
+bands and floors are printed and the verdict is withheld with the named
+reason `no token count (pass --correlated with SSE)` (exit 0). The
+optional `--fixed-overhead-us US` (non-negative) adds a fixed per-layer
+term to both floors (off by default).
+
+Per-band cluster→layer detail is secondary and only runs when the
+structural gate passes (`jobs/token` on the dominant decode lane ≥
+modeled layer instances/token); otherwise the output prints
+`bundled: N jobs/token < M layers/token — per-layer matching not
+applicable` and no layer identity is claimed. The greedy matcher no
+longer force-matches distant clusters (unmatched layers are listed,
+bounded with `and N more`). When a repeating serialization cycle is
+detected, a `serialization:` line reports its cycle length in jobs and
+submission stagger. The metadata file is copied verbatim into
+`bound.model_meta`; all constants, sources, thresholds, capture-aware
+H3 residual susceptibility lines (citing sidecar/clock/mbox/debug-point
+counts actually present) and assumption lines ship in both text and
+JSON.
+
+Hard sanity gates refuse bad metadata with exit 1 and name the failing
+gate (`[blob-size]`, `[layer-shape]`, `[dtype-bytes]`, `[layer-class]`,
+`[layer-count]`, `[no-layers]`, `[layer-fields]`, `[layer-name]`,
+`[model]`, `[clock-basis]`, `[dram-bw]`, `[fixed-overhead]`,
+`metadata-syntax`): Σ(count·layer bytes) must fall within [0.5×, 1.5×]
+of the model blob size, shapes must be positive integers,
+`dtype_bytes > 0`, at least one layer, class in the allowed set. The
+tok/s gate withholds the verdict ONLY when the observed rate is faster
+than the floor by >2× (`observed/predicted > 2`, i.e. `R_agg < 0.5`,
+`metadata suspect — bound claims withheld`, exit 0); an observed rate
+slower than the floor is the valid H3 measurement and the verdict
+stands.
+
+Without `--model-meta`, output carries the note
+`Bound: no model metadata supplied — bound classification unavailable
+(--model-meta FILE)` and old traces/JSON are otherwise unchanged.
+
+Example (format illustration; synthetic fixture values, not a capture):
+
+```bash
+xdna-trace report cand2-trace.json --model-meta cand2.meta.yaml --model-blob-bytes 3300000000 --correlated cand2.correlated.json
+```
+
+```
+Bound (cand2-synthetic, meta supplied: cand2.meta.yaml):
+  clusters: 3 (matched 3; unmatched 0)
+  floors/token: DRAM 66.00 ms, compute 0.13 ms, binding 66.00 ms (count-weighted)
+  R_agg: T_token 75.40 ms / sum_floors 66.00 ms = 1.14  (source: span-dequeued)
+  T_token note: telemetry incomplete — missing decode_duration_s for req-1; using de-queued device time
+  band    4.8 ms  ≈ layer_a   R_mem 1.20  R_comp 448.20  → DRAM-bound
+  band   15.6 ms  ≈ layer_b   R_mem 1.30  R_comp 485.55  → DRAM-bound
+  band   55.0 ms  ≈ layer_c   R_mem 1.10  R_comp 410.85  → DRAM-bound
+  verdict: H1 (DRAM-bound) — R_agg 1.14
+  tok/s: predicted 15.2 vs observed 12.5 (ratio 1.21; within gate)
+  assumptions: BW 50 GB/s (LITERATURE [2] §5.2.1 effective DRAM BW ~50 GB/s (XDNA2, Ryzen AI 7 350))
+               clocks: no sidecar clock samples — TOPS basis used uncorrected
+               weights-read floor only, activations omitted (R biased down)
+               ...
+```
 
 #### `--phases`: per-token job-phase decomposition (E4)
 

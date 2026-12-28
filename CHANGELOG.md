@@ -1,6 +1,76 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-27)
+
+- report: CAND-2 metadata-driven bound classification (spec:
+  docs/CAND2-SPEC.md). New pure stdlib-only module
+  `src/xdna_trace/bounds.py` (no I/O): YAML-subset metadata parser
+  (top-level `key: value` + `- {k: v, ...}` flow-mapping layers, no
+  PyYAML), named hard sanity gates (blob-size ratio [0.5,1.5],
+  positive-int shapes, dtype_bytes > 0, class set, at least one
+  layer), DRAM/compute floors with [2] constants cited, 1-D gap
+  clusterer (25% of cluster running range), greedy |log R| matcher,
+  table-driven H1/H2/H3/mixed verdict with pre-registered thresholds
+  (1.5 / 2.0 / >50% time weight), and tok/s cross-anchor (>2×
+  disagreement withholds verdict as "metadata suspect — bound claims
+  withheld", exit 0). `report --model-meta FILE [--model-blob-bytes N]`
+  adds the `Bound` text section after split and `summary["bound"]`
+  JSON (verbatim `model_meta`, constants/sources, thresholds,
+  assumption lines); malformed metadata/gate failures exit 1 with the
+  gate named; no metadata prints a note only. Optional
+  `--fixed-overhead-us` (off by default). README + FIXTURE-NOTES
+  updated; 49 new bounds tests + 5 new report tests; 387 total.
+  Amendment v1.2 (telemetry-first T_token): `correlate` passes FLM
+  usage telemetry through to the correlated request dicts
+  (`decode_duration_s` from `decoding_duration`, `prefill_duration_s`
+  from `prefill_duration_ttft`, `prompt_tokens`; absent fields stay
+  absent, durations validated finite > 0 at the SSE edge). `report`
+  / `bounds.analyze_bound` select `T_token` per-capture: telemetry
+  (Σ decode_duration_s / Σ completion_tokens, label `telemetry`) when
+  every correlated request has telemetry, else de-queued device time /
+  completion tokens (label `span-dequeued`) with a note naming the
+  downgrade reason, else prior span behavior (label `span-raw`); source
+  and value disclosed in text and JSON (`bound.t_token_source`,
+  `bound.t_token_ms`). Bands/gates/verdict logic unchanged. 16 new
+  tests (telemetry parse/validation, correlate passthrough, bounds and
+  report all-present/any-missing/absent branches); 425 total.
+
+- report: CAND-1 submit vs device time split (spec:
+  docs/CAND1-SPEC.md). `report.job_pairs()` now records the additive
+  `sent_ts` from `sent to device` phases using the same fence-keyed
+  pairing (one definition shared with the E4 path; phases.py ignores
+  the unknown key); `summarize()` builds a `split` object
+  (`submit_ms` p50/max, `device_ms` p50/p95/max, `n_complete`,
+  `n_no_fence`, `n_anomaly`, `definitions`) with nearest-rank
+  percentiles from `spans.nearest_rank`. Text adds the split lines
+  after Latency; both text and `--json` render one shared
+  `SPLIT_DEFINITIONS_NOTE` constant. Run+sent no-fence jobs are
+  counted and disclosed (failed submit or trace truncation —
+  indistinguishable); fence-without-sent anomalies print a count and
+  note; old traces with zero sent-to-device events omit the split
+  with a disclosed note, exit 0. Frame untouched. E4 `--phases`
+  section and correlate outputs verified byte-identical pre/post on
+  the fixture corpus. 6 new report tests (fixture anchors + synthetic
+  no-fence/anomaly/old-trace/definitions/E4-additive); 331 total,
+  fully offline.
+
+- report/record: frame disclosure block (spec:
+  docs/FRAME-SPEC.md). `record` writes a `frame` dict into the trace
+  JSON — tool/kernel/trace-cmd versions, accel device, PCI id, sysfs
+  fw_version (best-effort, null when not exposed; never guessed),
+  tracepoints enabled (known + unknown newer-kernel events), power
+  sampling interval. `report` renders a `Frame:` section first, in
+  text and `--json` from the same dict, plus the NPU clock
+  distribution over the window (p10/p50/p90 nearest-rank from the
+  sidecar's `npu_clk_mhz` — hard feature: computed strictly, absence
+  disclosed with the reason, never silently omitted) and one shared
+  DEFINITIONS_NOTE constant ("event-derived, NOT FLOPs-vs-peak").
+  No hostname/username (test-asserted). Pre-frame traces disclose
+  `frame: null`; no backfill. One extra `trace-cmd --version` probe
+  at JSON-write time (invocation contract test updated to 6).
+  `load_sidecar` now returns (header, samples, clks); `nearest_rank`
+  hoisted to spans.py so latency and clock percentiles share one
+  definition. 6 new frame tests; 323 total, fully offline.
 
 - upstream: amdxdna tracepoint documentation patch v4 sent
   2026-12-21 (reply to Sashiko review of v3; corrects job-lifecycle

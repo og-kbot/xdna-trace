@@ -119,6 +119,50 @@ def test_sse_usage_chunk_is_authoritative():
 
 
 
+def test_sse_flm_usage_telemetry_parsed_and_absent_keys_omitted():
+    text = "\n".join([
+        'data: {"choices":[{"delta":{"content":"a"}}]}',
+        'data: {"choices":[{"delta":{}}],"usage":'
+        '{"prompt_tokens":10,"completion_tokens":12,"decoding_duration":0.5,'
+        '"prefill_duration_ttft":0.125}}',
+        "data: [DONE]",
+    ])
+    rec = sse_workload.parse_sse(text)
+    assert rec["completion_tokens"] == 12
+    assert rec["prompt_tokens"] == 10
+    assert rec["decode_duration_s"] == pytest.approx(0.5)
+    assert rec["prefill_duration_s"] == pytest.approx(0.125)
+    assert rec["from_usage"] is True
+    plain = sse_workload.parse_sse(
+        'data: {"choices":[{"delta":{"content":"a"}}]}\n')
+    assert plain["completion_tokens"] == 1
+    for key in ("prompt_tokens", "decode_duration_s", "prefill_duration_s"):
+        assert key not in plain
+
+
+@pytest.mark.parametrize("usage,fragment", [
+    ({"decoding_duration": 0}, "decoding_duration"),
+    ({"decoding_duration": -1}, "decoding_duration"),
+    ({"decoding_duration": "fast"}, "decoding_duration"),
+    ({"decoding_duration": True}, "decoding_duration"),
+    ({"prefill_duration_ttft": 0}, "prefill_duration_ttft"),
+    ({"prefill_duration_ttft": None, "decoding_duration": 0.2}, ""),
+    ({"prompt_tokens": "10"}, "prompt_tokens"),
+    ({"prompt_tokens": -1}, "prompt_tokens"),
+    ({"prompt_tokens": True}, "prompt_tokens"),
+])
+def test_sse_flm_telemetry_hostile_values(usage, fragment):
+    import json as _json
+    text = ("data: " + _json.dumps({"usage": usage}) + "\ndata: [DONE]\n")
+    if not fragment:
+        rec = sse_workload.parse_sse(text)
+        assert rec["decode_duration_s"] == pytest.approx(0.2)
+        assert "prefill_duration_s" not in rec
+        return
+    with pytest.raises(ValueError, match=fragment):
+        sse_workload.parse_sse(text)
+
+
 def test_sse_non_object_json_refused():
     """B-04: `data: [1]` must raise a one-line ValueError, not crash
     correlate with an AttributeError traceback."""
@@ -196,3 +240,19 @@ def test_jsonio_dumps_strict_rejects_nonfinite():
     from xdna_trace import jsonio
     with pytest.raises(ValueError):
         jsonio.dumps_strict({"x": float("inf")})
+
+
+def test_journal_completion_from_process_tag_parses():
+    """Found on-host 2026-12-27 (qwen trial 3): completion lines can log
+    from a different subsystem tag than the POST line. The span must
+    close regardless of the tag (CAND-2 trials were blocked by this)."""
+    text = (
+        "Dec 27 21:12:11 host lemond[1963784]: 2026-12-27 21:12:11.922 "
+        "[Info] (Server) POST /api/v1/chat/completions - Streaming\n"
+        "Dec 27 21:12:20 host lemond[1963784]: 2026-12-27 21:12:20.694 "
+        "[Info] (Process) Streaming completed - 200 OK\n"
+    )
+    spans = lemonade_journal.parse_journal(text)
+    assert len(spans) == 1
+    assert spans[0].duration_ns == 8_772_000_000
+    assert spans[0].label == "POST /api/v1/chat/completions - Streaming"

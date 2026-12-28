@@ -3,7 +3,8 @@
 Job pairing rule:
 jobs are paired from `xdna_job` instant events keyed by fence
 (fence_ctx, fence_seqno); start = phase "job run", end = phase
-"signaling fence" (job completion). Busy % is strictly
+"signaling fence" (the firmware-response handler entry, emitted BEFORE
+dma_fence_signal — not the completion instant). Busy % is strictly
 sum(end - start) / trace window from these event pairs — never
 median * count. The trace window is last - first timestamp over all
 parsed instant events.
@@ -33,9 +34,31 @@ import math
 import os
 import sys
 
-from . import jsonio, paths, power as power_mod
+from . import bounds as bounds_mod, jsonio, paths, power as power_mod, spans
 
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
+
+# The frame's definitions line (FRAME-SPEC.md): ONE string, rendered
+# into both the text and --json output so note and number cannot
+# drift. "Event-derived, NOT FLOPs-vs-peak" is deliberate: the XDNA2
+# grid config is not public, so no peak is claimed.
+DEFINITIONS_NOTE = (
+    "busy = sum(job run->fence) / window (aggregate, lanes overlap); "
+    "per-lane = interval-union per hwctx (<=100%); latency = per-job; "
+    "percentiles nearest-rank; event-derived, NOT FLOPs-vs-peak"
+)
+FRAME_VERSION_NOTE = "frame: not recorded (pre-frame capture; xdna-trace < 0.10)"
+
+# CAND-1 split definitions (docs/CAND1-SPEC.md §Definitions): ONE
+# string rendered into both text and --json from the same dict, same
+# rule as FRAME-SPEC's DEFINITIONS_NOTE. The frame's definitions line
+# is NOT extended; the split carries its own note where it appears.
+SPLIT_DEFINITIONS_NOTE = (
+    "submit = job run -> sent to device (attempted submit; unconditional "
+    "emission incl. error path, aie2_ctx.c L468); device = sent to device -> "
+    "signaling fence (handler entry, BEFORE dma_fence_signal, L232/L237); "
+    "no-fence jobs = failed submit OR trace truncation (indistinguishable)"
+)
 
 # Input size cap (documented in SECURITY.md); module-level alias is
 # inspectable/monkeypatchable by callers/tests.
@@ -43,10 +66,9 @@ MAX_JSON_BYTES = jsonio.MAX_JSON_BYTES
 
 
 def _nearest_rank(sorted_vals, pct):
-    if not sorted_vals:
-        return None
-    rank = max(1, math.ceil(pct / 100.0 * len(sorted_vals)))
-    return sorted_vals[rank - 1]
+    # delegates to the shared spans.nearest_rank — one percentile
+    # definition everywhere (report latency and power clock stats)
+    return spans.nearest_rank(sorted_vals, pct)
 
 
 def _union_duration_us(intervals):
@@ -65,12 +87,12 @@ def _union_duration_us(intervals):
     return total + cur_e - cur_s
 
 
-def job_pairs(events):
-    """Fence pairing shared by summarize() and phases.py (E4) — one
-    definition of the rule everywhere, never a fork: xdna_job instant
-    events keyed by (fence_ctx, fence_seqno); run = phase "job run",
-    end = phase "signaling fence". Pairs carry op for the E4
-    cycle-purity check; default summarize output is unchanged."""
+def _job_groups(events):
+    """Fence-keyed grouping shared by job_pairs() and the CAND-1 split
+    in summarize() — one definition of the pairing rule, never forked:
+    xdna_job instant events keyed by (fence_ctx, fence_seqno);
+    run = phase "job run", end = phase "signaling fence", and for
+    CAND-1 sent_ts = phase "sent to device" (attempted submit)."""
     jobs = {}
     for e in events:
         if e["name"] != "xdna_job":
@@ -85,7 +107,176 @@ def job_pairs(events):
                      op=a.get("op"), args=a)
         elif a["phase"] == "signaling fence":
             d["end"] = e["ts"]
-    return [d for d in jobs.values() if "run" in d and "end" in d]
+        elif a["phase"] == "sent to device":
+            # CAND-1: additive key; phases.py ignores unknown keys
+            d["sent_ts"] = e["ts"]
+    return jobs
+
+
+def _complete_pairs(groups):
+    return [d for d in groups.values() if "run" in d and "end" in d]
+
+
+def job_pairs(events):
+    """Fence pairing shared by summarize() and phases.py (E4) — one
+    definition of the rule everywhere, never a fork: xdna_job instant
+    events keyed by (fence_ctx, fence_seqno); run = phase "job run",
+    end = phase "signaling fence". Pairs carry op for the E4
+    cycle-purity check and sent_ts (CAND-1) when a "sent to device"
+    phase exists for the same fence key; default summarize output is
+    unchanged apart from the additive split section."""
+    return _complete_pairs(_job_groups(events))
+
+
+def dequeued_job_records(trace):
+    """Per-job de-queued execution records (CAND2 amendment v1.1 item 2).
+
+    Uses the SAME fence-keyed grouping (`_job_groups`) as the CAND-1
+    split — one definition, never forked.  Per hwctx lane, jobs are
+    ordered by submission (sent_ts) and execution time is
+    end_i - max(sent_i, end_prev_same_lane); clamped at 0 for a wholly
+    contained job and prev_end is the lane's running max end.  Returns
+    dicts with run/sent_ts/end (us), hwctx, and dequeued_ms.
+    """
+    events = [e for e in trace.get("traceEvents", [])
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    groups = _job_groups(events)
+    by_lane = {}
+    for d in groups.values():
+        if "run" in d and "end" in d and "sent_ts" in d:
+            by_lane.setdefault(d.get("hwctx"), []).append(d)
+    records = []
+    for lane, jobs in by_lane.items():
+        jobs_sorted = sorted(
+            jobs, key=lambda d: (d["sent_ts"], d["run"],
+                                 d.get("hseq", 0)))
+        prev_end = None
+        for d in jobs_sorted:
+            start = d["sent_ts"] if prev_end is None else max(
+                d["sent_ts"], prev_end)
+            exec_us = d["end"] - start
+            if exec_us < 0:
+                exec_us = 0.0
+            records.append({
+                "run": d["run"],
+                "sent_ts": d["sent_ts"],
+                "end": d["end"],
+                "hwctx": lane,
+                "hseq": d.get("hseq"),
+                "dequeued_ms": exec_us / 1000.0,
+            })
+            prev_end = d["end"] if prev_end is None else max(
+                prev_end, d["end"])
+    return records
+
+
+def device_bracket_durations_ms(trace):
+    """De-queued per-job execution durations in ms (the ONLY duration
+    used for CAND-2 clustering/per-band detail since amendment v1.1)."""
+    return [r["dequeued_ms"] for r in dequeued_job_records(trace)]
+
+
+def request_decode_telemetry(correlation):
+    """Per-capture FLM decode telemetry (CAND-2 amendment v1.2).
+
+    Returns (decode_total_ms, note).  decode_total_ms is set ONLY when
+    every correlated request carries a valid decode_duration_s; any
+    missing/invalid request downgrades the whole capture (per-capture,
+    not per-request) and returns a note naming the missing requests."""
+    reqs = correlation.get("requests", []) if correlation else []
+    if not reqs:
+        return None, "no correlated requests with decode telemetry"
+    missing = []
+    total_s = 0.0
+    for r in reqs:
+        v = r.get("decode_duration_s") if isinstance(r, dict) else None
+        if (isinstance(v, bool) or not isinstance(v, (int, float))
+                or not math.isfinite(v) or v <= 0):
+            rid = r.get("request_id", "?") if isinstance(r, dict) else "?"
+            missing.append(str(rid))
+        else:
+            total_s += float(v)
+    if missing:
+        return None, (
+            "telemetry incomplete — missing decode_duration_s for "
+            + ", ".join(missing) + "; using de-queued device time")
+    if not math.isfinite(total_s) or total_s <= 0:
+        return None, (
+            "telemetry invalid — decode_duration_s total not positive; "
+            "using de-queued device time")
+    return total_s * 1000.0, None
+
+
+def bound_capture_context(trace, correlation, clks, sidecar_present,
+                          phases=False):
+    """De-queued records + correlated device time + structural/serialization
+    context for the CAND-2 Bound section (amendment v1.1)."""
+    records = dequeued_job_records(trace)
+    spans = []
+    if correlation is not None:
+        for r in correlation.get("requests", []):
+            if "start_ns" in r and "end_ns" in r:
+                spans.append((r["start_ns"] / 1000.0,
+                              r["end_ns"] / 1000.0))
+    attributed = records
+    if spans and records:
+        filtered = [
+            r for r in records
+            if any(s0 <= r["run"] and r["end"] <= s1 for s0, s1 in spans)
+        ]
+        if filtered:
+            attributed = filtered
+    device_time_ms = None
+    if correlation is not None and attributed:
+        device_time_ms = sum(r["dequeued_ms"] for r in attributed)
+    lanes = {}
+    for r in attributed:
+        lanes.setdefault(r["hwctx"], []).append(r)
+    dominant_lane = None
+    decode_jobs = None
+    if lanes:
+        dominant_lane = max(lanes, key=lambda lane: len(lanes[lane]))
+        decode_jobs = len(lanes[dominant_lane])
+    serialization = None
+    lane_order = ([dominant_lane] if dominant_lane in lanes else []) + [
+        lane for lane in lanes if lane != dominant_lane
+    ]
+    for lane in lane_order:
+        jobs = sorted(lanes[lane], key=lambda r: r["sent_ts"])
+        res = bounds_mod.detect_cycle_structure([
+            {"sent_ms": r["sent_ts"] / 1000.0, "end_ms": r["end"] / 1000.0}
+            for r in jobs
+        ])
+        if res is not None:
+            serialization = res
+            serialization["lane"] = lane
+            break
+    events = [e for e in trace.get("traceEvents", [])
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    counts = {}
+    for e in events:
+        name = e.get("name")
+        counts[name] = counts.get(name, 0) + 1
+    capture = {
+        "sidecar_present": bool(sidecar_present),
+        "clock_samples": len(clks) if clks else 0,
+        "mbox_events": {
+            name: counts.get(name, 0)
+            for name in ("mbox_set_tail", "mbox_set_head",
+                         "mbox_rx_worker", "mbox_irq_handle")
+        },
+        "correlated_window": bool(spans),
+        "debug_points": counts.get("amdxdna_debug_point", 0),
+        "phases": bool(phases),
+    }
+    return {
+        "records": records,
+        "device_time_ms": device_time_ms,
+        "decode_jobs": decode_jobs,
+        "dominant_decode_lane": dominant_lane,
+        "serialization": serialization,
+        "capture": capture,
+    }
 
 
 def summarize(trace, samples=None, phases=False, completion_tokens=None,
@@ -106,7 +297,8 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
     ts_all = [e["ts"] for e in events]
     window_us = max(ts_all) - min(ts_all)
 
-    pairs = job_pairs(events)
+    groups = _job_groups(events)
+    pairs = _complete_pairs(groups)
 
     durations_ms = sorted((d["end"] - d["run"]) / 1000.0 for d in pairs)
     busy_us = sum(d["end"] - d["run"] for d in pairs)
@@ -147,6 +339,65 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
         proc["jobs"] += 1
         proc["hwctx"][d.get("hwctx")] = proc["hwctx"].get(d.get("hwctx"), 0) + 1
 
+    # CAND-1: submit vs device time split (docs/CAND1-SPEC.md). One
+    # fence-keyed grouping (`groups` above), pair classes: complete
+    # (run+sent+fence), no_fence (run+sent, no fence), anomaly (fence
+    # without sent), plus the review-amendment stray classes n_no_run
+    # (sent+fence, no run: capture opened mid-job) and n_run_only
+    # (run without sent in a sent-bearing trace: dropped event) —
+    # counted and disclosed, never attributed time. Old traces with
+    # zero sent events omit the section with a disclosed note.
+    any_sent = any("sent_ts" in d for d in groups.values())
+    split = None
+    split_note = None
+    if not any_sent:
+        split_note = "no sent-to-device events in trace — split unavailable"
+    else:
+        complete = [
+            d for d in groups.values()
+            if "run" in d and "end" in d and "sent_ts" in d
+        ]
+        no_fence = [
+            d for d in groups.values()
+            if "run" in d and "sent_ts" in d and "end" not in d
+        ]
+        anomaly = [
+            d for d in groups.values()
+            if "end" in d and "sent_ts" not in d
+        ]
+        no_run = [
+            d for d in groups.values()
+            if "end" in d and "sent_ts" in d and "run" not in d
+        ]
+        run_only = [
+            d for d in groups.values()
+            if "run" in d and "sent_ts" not in d and "end" not in d
+        ]
+        submit_ms = sorted(
+            (d["sent_ts"] - d["run"]) / 1000.0 for d in complete)
+        device_ms = sorted(
+            (d["end"] - d["sent_ts"]) / 1000.0 for d in complete)
+        split = {
+            "submit_ms": {
+                "p50": _nearest_rank(submit_ms, 50),
+                "max": submit_ms[-1] if submit_ms else None,
+            },
+            "device_ms": {
+                "p50": _nearest_rank(device_ms, 50),
+                "p95": _nearest_rank(device_ms, 95),
+                "max": device_ms[-1] if device_ms else None,
+            },
+            "n_complete": len(complete),
+            "n_no_fence": len(no_fence),
+            "n_anomaly": len(anomaly),
+            "n_no_run": len(no_run),
+            "n_run_only": len(run_only),
+            "anomaly_note": (
+                "fence without sent-to-device — unexpected per driver "
+                "source; report this trace" if anomaly else None),
+            "definitions": SPLIT_DEFINITIONS_NOTE,
+        }
+
     n = len(pairs)
     summary = {
         "busy_pct": 100.0 * busy_us / window_us if window_us else 0.0,
@@ -165,6 +416,10 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
             per_process.values(), key=lambda p: -p["jobs"]
         ),
     }
+    if split is not None:
+        summary["split"] = split
+    elif split_note is not None:
+        summary["split_note"] = split_note
     # v0.6.0: derived energy per job (D3) — omitted entirely when the
     # sidecar is absent or a job window has <2 samples (never invented)
     if samples:
@@ -201,8 +456,79 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
     return summary
 
 
+def build_frame(trace, clks, sidecar_present):
+    """Assemble the frame disclosure dict (FRAME-SPEC.md).
+
+    `trace['frame']` is the verbatim record-time capture block (None
+    for pre-frame traces — disclosed, never backfilled). `clks` are
+    the sidecar's (ts, mhz) samples; the clock line is a HARD part of
+    the frame: computed whenever the sidecar yields samples, and its
+    absence — no sidecar, or a sidecar with no readable clock samples
+    — is stated with the reason, never silently omitted.
+    """
+    raw = trace.get("frame")
+    capture = dict(raw) if isinstance(raw, dict) else None
+    stats = power_mod.clock_stats(clks)
+    if stats is not None:
+        clk_note = None
+    elif not sidecar_present:
+        clk_note = "no power sidecar for this capture — clock not sampled"
+    else:
+        clk_note = "power sidecar present but yielded no NPU clock samples"
+    return {
+        "capture": capture,
+        "npu_clk_mhz": stats,
+        "npu_clk_note": clk_note,
+        "definitions": DEFINITIONS_NOTE,
+    }
+
+
+def fmt_frame(frame):
+    """Human format for the frame — FIRST section of report output,
+    so every number below is read inside the frame."""
+    lines = []
+    cap = frame.get("capture")
+    if cap is None:
+        lines.append(f"Frame:              {FRAME_VERSION_NOTE}")
+    else:
+        def _s(v):
+            return str(v) if v is not None else "n/a"
+        lines.append(
+            f"Frame:              tool {_s(cap.get('tool_version'))} | "
+            f"kernel {_s(cap.get('kernel'))} | "
+            f"trace-cmd {_s(cap.get('trace_cmd'))}"
+        )
+        lines.append(
+            f"                    device {_s(cap.get('accel_device'))} | "
+            f"pci {_s(cap.get('pci_id'))} | fw {_s(cap.get('fw_version'))}"
+        )
+        tps = cap.get("tracepoints_enabled")
+        tp = ", ".join(tps) if tps else "n/a"
+        lines.append(f"                    tracepoints: {tp}")
+    clk = frame.get("npu_clk_mhz")
+    if clk is not None:
+        lines.append(
+            f"                    NPU clk over window: "
+            f"p10/p50/p90 {clk['p10']}/{clk['p50']}/{clk['p90']} MHz "
+            f"({clk['n']} sidecar samples)"
+        )
+    else:
+        lines.append(f"                    NPU clk: {frame['npu_clk_note']}")
+    lines.append(f"                    definitions: {frame['definitions']}")
+    return lines
+
+
 def _fmt(summary):
     lines = []
+    # frame is a HARD section of report output (FRAME-SPEC.md); direct
+    # summarize() callers get the disclosed absence, not a KeyError
+    frame = summary.get("frame") or {
+        "capture": None,
+        "npu_clk_mhz": None,
+        "npu_clk_note": "n/a (frame not computed by this call)",
+        "definitions": DEFINITIONS_NOTE,
+    }
+    lines.extend(fmt_frame(frame))
     lines.append(
         f"NPU busy:           {summary['busy_pct']:.1f}%"
         f"  ({BUSY_WINDOW_NOTE}"
@@ -227,6 +553,47 @@ def _fmt(summary):
         f"Latency p50/p95/max {_num(lat['p50'])} / {_num(lat['p95'])} / "
         f"{_num(lat['max'])} ms"
     )
+    if "split" in summary:
+        sp = summary["split"]
+        sub = sp["submit_ms"]
+        dev = sp["device_ms"]
+        lines.append(
+            f"Split (complete jobs): submit p50/max "
+            f"{_num(sub['p50'], '.3f')}/{_num(sub['max'], '.3f')} ms"
+        )
+        lines.append(
+            f"                       device p50/p95/max "
+            f"{_num(dev['p50'], '.2f')}/{_num(dev['p95'], '.2f')}/"
+            f"{_num(dev['max'], '.2f')} ms"
+        )
+        lines.append(
+            f"No-fence jobs:         {sp['n_no_fence']}  "
+            "(failed submit or trace truncation — indistinguishable)"
+        )
+        if sp["n_anomaly"] > 0:
+            lines.append(
+                f"Anomaly jobs:          {sp['n_anomaly']}  "
+                f"({sp['anomaly_note']})"
+            )
+        if sp["n_no_run"] or sp["n_run_only"]:
+            lines.append(
+                f"Partial jobs:          {sp['n_no_run']} head-truncated "
+                "(sent+fence, no run), "
+                f"{sp['n_run_only']} run-only (dropped sent) — counted, "
+                "never attributed time"
+            )
+        lines.append(
+            f"Split definitions:     {sp['definitions']}"
+        )
+    elif summary.get("split_note"):
+        lines.append(f"note: {summary['split_note']}")
+    if "bound" in summary:
+        lines.extend(fmt_bound(summary["bound"]))
+    else:
+        lines.append(
+            "Bound: no model metadata supplied — bound classification "
+            "unavailable (--model-meta FILE)"
+        )
     irqpj = _num(summary["irq_per_job"])
     lines.append(
         f"Mailbox IRQ:        {summary['mailbox_irq']}"
@@ -270,6 +637,153 @@ def find_trace(path_arg):
     # F-06: newest-mtime + name tie-break, the shared rule (paths.newest)
     # that recover also uses — one definition of "newest" everywhere.
     return paths.newest(candidates)
+
+
+def fmt_bound(bound):
+    """Human format for the CAND-2 Bound section (amendment v1.1)."""
+    meta_name = bound.get("meta_file") or "metadata"
+    lines = [
+        f"Bound ({bound['model']}, meta supplied: {meta_name}):"
+    ]
+    c = bound["clusters"]
+    lines.append(
+        f"  clusters: {c['n']} (matched {c['matched']}; "
+        f"unmatched {c['unmatched']})"
+    )
+    fl = bound.get("floors", {})
+    if fl:
+        lines.append(
+            "  floors/token: DRAM "
+            f"{fl['per_token_dram_ms']:.2f} ms, compute "
+            f"{fl['per_token_compute_ms']:.2f} ms, binding "
+            f"{fl['per_token_binding_ms']:.2f} ms (count-weighted)"
+        )
+    agg = bound.get("aggregate", {})
+    src = bound.get("t_token_source") or agg.get("t_token_source") or "n/a"
+    if agg.get("t_token_ms") is not None:
+        lines.append(
+            (f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
+             f"sum_floors {agg['floor_ms']:.2f} ms = "
+             f"{agg['r_agg']:.2f}" if agg.get("r_agg") is not None else
+             f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
+             f"sum_floors n/a")
+            + f"  (source: {src})"
+        )
+    else:
+        lines.append(
+            f"  R_agg: T_token n/a (source: {src}) — no token count "
+            "(pass --correlated with SSE)"
+        )
+    tnote = bound.get("t_token_note") or agg.get("t_token_note")
+    if tnote:
+        lines.append(f"  T_token note: {tnote}")
+    sg = bound.get("structural_gate", {})
+    if sg.get("bundled"):
+        lines.append(f"  {sg['message']}")
+    for band in bound["bands"]:
+        if band["matched_layer"] is None:
+            if sg.get("bundled"):
+                lines.append(
+                    f"  band {band['median_ms']:6.1f} ms  de-queued "
+                    f"(n={band['n']}; no layer identity)"
+                )
+            else:
+                lines.append(
+                    f"  band {band['median_ms']:6.1f} ms  unmatched"
+                )
+        else:
+            lines.append(
+                f"  band {band['median_ms']:6.1f} ms  \u2248 "
+                f"{band['matched_layer']}   R_mem {band['r_mem']:.2f}  "
+                f"R_comp {band['r_comp']:.2f}  \u2192 "
+                f"{band['classification']}"
+            )
+    lay = bound["layers"]
+    if lay["unmatched"] or lay["unmodeled_other"]:
+        extra = []
+        if lay["unmatched"]:
+            extra.append("unmatched: "
+                         + bounds_mod.format_name_list(lay["unmatched"]))
+        if lay["unmodeled_other"]:
+            extra.append("unmodeled (class other): "
+                         + bounds_mod.format_name_list(
+                             lay["unmodeled_other"]))
+        lines.append(f"  layers: {lay['n']} ({'; '.join(extra)})")
+    bv = bound.get("band_verdict")
+    if bv is not None:
+        if bv["arm"] == "mixed":
+            parts = [
+                f"{arm} {p['pct']:.0f}% ({p['clusters']} clusters)"
+                for arm, p in sorted(bv["partition"].items())
+            ]
+            uncl = bv.get("unclassified", {})
+            lines.append(
+                f"  bands verdict: mixed — " + ", ".join(parts)
+                + f"; unclassified {uncl.get('pct', 0.0):.0f}% "
+                  f"({uncl.get('clusters', 0)} clusters)"
+            )
+        elif bv["arm"] not in ("unclassified",):
+            lines.append(
+                f"  bands verdict: {bv['arm']} ({bv['label']}) — "
+                f"{bv['matched_time_pct']:.0f}% of classified time"
+            )
+    v = bound["verdict"]
+    if v["arm"] == "withheld":
+        lines.append(f"  verdict: withheld — {v['reason']}")
+    elif v["arm"] == "mixed":
+        parts = [
+            f"{arm} {p['pct']:.0f}% ({p['clusters']} clusters)"
+            for arm, p in sorted(v.get("partition", {}).items())
+        ]
+        uncl = v.get("unclassified", {})
+        lines.append(
+            f"  verdict: mixed — " + ", ".join(parts)
+            + f"; unclassified {uncl.get('pct', 0.0):.0f}%"
+        )
+    else:
+        extra = ""
+        if v.get("r_agg") is not None:
+            extra = f" — R_agg {v['r_agg']:.2f}"
+        elif v.get("matched_time_pct") is not None:
+            extra = (f" — {v['matched_time_pct']:.0f}% of matched token "
+                     f"time, R\u0304 {v['r_weighted_mean']:.2f}")
+        lines.append(f"  verdict: {v['arm']} ({v['label']}){extra}")
+        if v.get("residual_path"):
+            lines.append("  residual path (H3):")
+            for item in v["residual_path"]:
+                lines.append(f"    - {item}")
+    ser = bound.get("serialization")
+    if ser:
+        lines.append(
+            f"  serialization: {ser['cycle_length_jobs']}-job cycle "
+            f"detected, stagger {ser['stagger_us']:.1f} \u00b5s between "
+            f"consecutive submissions (max {ser['stagger_max_us']:.1f} "
+            f"\u00b5s, n={ser['jobs']})"
+        )
+    ts = bound["tok_s"]
+    pred = ("n/a" if ts["predicted"] is None
+            else f"{ts['predicted']:.1f}")
+    obs_val = ts.get("observed")
+    if obs_val is None:
+        obs_val = ts.get("effective_observed")
+    obs = ("n/a" if obs_val is None else f"{obs_val:.1f}")
+    if ts["ratio"] is not None:
+        gate = ("within gate" if ts["within_gate"]
+                else ts["note"])
+        lines.append(
+            f"  tok/s: predicted {pred} vs observed {obs} "
+            f"(ratio {ts['ratio']:.2f}; {gate})"
+        )
+    else:
+        lines.append(
+            f"  tok/s: predicted {pred} vs observed {obs} ({ts['note']})"
+        )
+    assumptions = bound["assumptions"]
+    if assumptions:
+        lines.append(f"  assumptions: {assumptions[0]}")
+        for a in assumptions[1:]:
+            lines.append(f"               {a}")
+    return lines
 
 
 def fmt_phases(pd):
@@ -332,11 +846,15 @@ def main(args):
             path, MAX_JSON_BYTES, desc="trace JSON"
         )
         # v0.6.0: power sidecar is enrichment — absent => warn, never fail
+        # (the frame's clock line DISCLOSES the absence — hard feature,
+        # FRAME-SPEC.md — but report still exits 0)
         samples = None
+        clks = None
         sc = power_mod.find_sidecar(path)
+        sidecar_present = sc is not None
         if sc:
             try:
-                _, samples = power_mod.load_sidecar(sc)
+                _, samples, clks = power_mod.load_sidecar(sc)
             except (
                 ValueError, TypeError, KeyError, UnicodeDecodeError,
                 RecursionError, OSError, OverflowError,
@@ -352,7 +870,9 @@ def main(args):
         # summarize can compute the decomposition; the request section
         # below is unchanged
         correlation = None
-        if getattr(args, "phases", False) and args.correlated:
+        _need_corr = getattr(args, "phases", False) or getattr(
+            args, "model_meta", None)
+        if _need_corr and getattr(args, "correlated", None):
             try:
                 correlation = jsonio.load_json_path(
                     args.correlated, MAX_JSON_BYTES,
@@ -396,6 +916,71 @@ def main(args):
             completion_tokens=completion_tokens,
             decode_span_us=decode_span_us,
             request_spans_us=request_spans_us)
+        summary["frame"] = build_frame(trace, clks, sidecar_present)
+        model_meta_path = getattr(args, "model_meta", None)
+        if model_meta_path:
+            try:
+                with open(model_meta_path, "r", encoding="utf-8") as fh:
+                    meta_text = fh.read(1_000_001)
+                if len(meta_text) > 1_000_000:
+                    print(
+                        f"error: {model_meta_path}: model metadata too "
+                        "large (>1 MB)", file=sys.stderr)
+                    return 1
+            except (OSError, UnicodeDecodeError) as exc:
+                print(
+                    f"error: cannot read model metadata {model_meta_path}: "
+                    f"{exc}", file=sys.stderr)
+                return 1
+            observed_tok_s = None
+            if correlation is not None:
+                observed_tok_s = bounds_mod.observed_tok_s_from_requests(
+                    correlation.get("requests", []))
+            clock_p50 = None
+            if clks:
+                cstats = power_mod.clock_stats(clks)
+                if cstats is not None:
+                    clock_p50 = cstats.get("p50")
+            overhead_us = getattr(args, "fixed_overhead_us", None)
+            if overhead_us is not None and overhead_us < 0:
+                print(
+                    f"error: {model_meta_path}: bounds gate failed "
+                    f"[fixed-overhead]: --fixed-overhead-us must be "
+                    f"non-negative, got {overhead_us:g}",
+                    file=sys.stderr)
+                return 1
+            ctx = bound_capture_context(
+                trace, correlation, clks, sidecar_present,
+                phases=getattr(args, "phases", False))
+            telemetry_decode_ms, telemetry_note = request_decode_telemetry(
+                correlation)
+            try:
+                bound = bounds_mod.analyze_bound(
+                    meta_text,
+                    [r["dequeued_ms"] for r in ctx["records"]],
+                    blob_bytes=getattr(args, "model_blob_bytes", None),
+                    observed_tok_s=observed_tok_s,
+                    fixed_overhead_ms=(
+                        (overhead_us or 0.0) / 1000.0),
+                    clock_p50_mhz=clock_p50,
+                    meta_file=os.path.basename(model_meta_path),
+                    completion_tokens=completion_tokens,
+                    device_time_ms=ctx["device_time_ms"],
+                    decode_jobs=ctx["decode_jobs"],
+                    capture=ctx["capture"],
+                    serialization=ctx["serialization"],
+                    telemetry_decode_ms=telemetry_decode_ms,
+                    telemetry_note=telemetry_note,
+                )
+            except bounds_mod.BoundsError as exc:
+                print(f"error: {model_meta_path}: {exc}", file=sys.stderr)
+                return 1
+            summary["bound"] = bound
+        elif getattr(args, "model_blob_bytes", None) is not None:
+            print(
+                "error: --model-blob-bytes requires --model-meta FILE",
+                file=sys.stderr)
+            return 1
     except (
         ValueError, TypeError, KeyError, UnicodeDecodeError,
         RecursionError, OSError, OverflowError,

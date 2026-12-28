@@ -20,6 +20,18 @@ import math
 import time
 
 
+def nearest_rank(sorted_vals, pct):
+    """Nearest-rank percentile over a pre-sorted ascending list.
+
+    ONE shared definition: report latency and the frame clock stats
+    (power.py) both use this — never a forked percentile.
+    """
+    if not sorted_vals:
+        return None
+    rank = max(1, math.ceil(pct / 100.0 * len(sorted_vals)))
+    return sorted_vals[rank - 1]
+
+
 @dataclass(frozen=True)
 class RequestSpan:
     pid: int

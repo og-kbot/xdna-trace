@@ -78,9 +78,10 @@ import tempfile
 import time
 from datetime import datetime
 
-from . import jsonio, parse, paths, power, tracepoints
+from . import doctor, jsonio, parse, paths, power, tracepoints
 from .spans import sample_clock
 from .tracepoints import SUBSYSTEM
+from xdna_trace import __version__ as _TOOL_VERSION
 
 # Module-level so tests can inject a fake /sys root. Root ALWAYS
 # uses the hardcoded default; the env seam is honored only when not
@@ -321,6 +322,59 @@ def save_state(sysfs_root=None):
     for name, path in _event_dirs(sysfs_root):
         state["events"][name] = _read_enable(path)
     return state
+
+
+def build_capture_frame(events_enabled, sampler_on, trace_cmd_path):
+    """The record-time frame block (FRAME-SPEC.md): the fixed facts
+    of this capture. Written verbatim into the trace JSON; report
+    renders it unchanged and attaches derived clock stats. Best-effort
+    fields are null when the platform does not expose them — never
+    guessed. No hostname, no username (README privacy posture; a test
+    asserts the absence)."""
+    frame = {
+        "frame_version": 1,
+        "tool_version": _TOOL_VERSION,
+        "kernel": os.uname().release,
+        "trace_cmd": None,
+        "accel_device": None,
+        "pci_id": None,
+        "fw_version": None,
+        "tracepoints_enabled": sorted(events_enabled),
+        "power_sampling": {
+            "interval_ms": int(power.INTERVAL_S * 1000),
+            "present": bool(sampler_on),
+        },
+    }
+    try:
+        ver = doctor._trace_cmd_version(trace_cmd_path)
+        if ver is not None:
+            frame["trace_cmd"] = ".".join(str(p) for p in ver)
+    except (OSError, ValueError):
+        pass
+    dev = doctor._find_accel_dev()
+    if dev:
+        frame["accel_device"] = dev
+        # sysfs twin of the device node: <vendor>:<device> and the
+        # driver's fw_version file when present. Bounded reads: these
+        # are one-line sysfs attributes, but never trust /sys blindly.
+        try:
+            dev_name = os.path.basename(dev)  # accel0
+            sroot = os.path.join("/sys/class/accel", dev_name, "device")
+            ven = open(os.path.join(sroot, "vendor")).read(32).strip()
+            dev_id = open(os.path.join(sroot, "device")).read(32).strip()
+            if (re.fullmatch(r"0x[0-9a-fA-F]+", ven)
+                    and re.fullmatch(r"0x[0-9a-fA-F]+", dev_id)):
+                frame["pci_id"] = f"{ven}:{dev_id}"
+        except OSError:
+            pass
+        try:
+            fw = open(os.path.join(
+                "/sys/class/accel", dev_name, "device", "fw_version"
+            )).read(256).strip()
+            frame["fw_version"] = fw or None
+        except OSError:
+            pass
+    return frame
 
 
 def restore_state(state, sysfs_root=None):
@@ -1068,7 +1122,7 @@ def _record_main(args):
         # state when parser-required events are missing; warn on unknown
         # (kernel newer than parser — captured, counted, reported).
         try:
-            _, unknown_events = tracepoints.probe(SYSFS_ROOT)
+            known_formats, unknown_events = tracepoints.probe(SYSFS_ROOT)
         except tracepoints.TracepointDrift as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -1346,6 +1400,14 @@ def _record_main(args):
                         local = time.localtime(clock["realtime_ns"] / 1e9)
                         trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
                         trace["clock"]["journal_tz_name"] = list(time.tzname)
+                        # frame (FRAME-SPEC.md): fixed capture facts, written
+                        # verbatim — known events + unknown (newer-kernel)
+                        # events are exactly what `-e amdxdna` enabled.
+                        trace["frame"] = build_capture_frame(
+                            list(known_formats) + list(unknown_events),
+                            sampler_started,
+                            TRACE_CMD,
+                        )
                         if _interrupted_sig is not None:
                             exit_code = 128 + _interrupted_sig
                         else:
