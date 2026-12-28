@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (2026-12-27)
 
 - report: CAND-2 metadata-driven bound classification (spec:
   docs/CAND2-SPEC.md). New pure stdlib-only module
