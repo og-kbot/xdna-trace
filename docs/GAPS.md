@@ -26,36 +26,13 @@ SKIP-NONPAPER (light treatment only) / PROBE (code/システム task).
 | W2-16 | MLPerf power methodology, Ryzen AI (IPDPS-W '26) | Standardized MLPerf bridge on Windows; latency-constraint sweep | YES — no Linux/LLM MLPerf-class harness with NPU attribution exists | PARTIAL — dual absolute/baseline-subtracted energy reporting; baseline-stability disclosure (they have neither) | Baseline-stability diagnostic (S, same as W2-15 — merged candidate) | Reference + merged candidate |
 | W2-17 | EnerInfer (arXiv 2606.23001) | Joint NPU+DDR DVFS grid on phones/laptop (no AMD hw; no GB/s; cannot split BW vs power) | YES — DDR-frequency sweep for the floor basis does not exist in literature; 50 GB/s is an operating-point value | PARTIAL — qualifies the wall claim per clock state; their QoE metric (deliberately lowered tok/s floor) is orthogonal | Frame: disclose DDR/memory frequency (or absent) beside NPU clock (S); DDR-frequency sweep experiment (M, defines our floor curve) | Reference + 2 candidates |
 
-## Cross-source synthesis (wave-2, the auditable version)
+## Cross-source synthesis
 
-1. **Energy attribution**: no ecosystem tool attributes energy per
-   operator or per request from userspace on Linux — our per-request
-   return-to-baseline integration is already ahead of both papers'
-   package-level subtraction; the upgrade path is a baseline-stability
-   diagnostic (S) → external-contribution candidate.
-2. **Floor basis**: the 50 GB/s constant is an operating-point value;
-   the DDR-frequency sweep (M) is the defined experiment to replace
-   the borrowed constant with a measured curve. Until then, "at the
-   wall" must be stated per captured NPU/DDR clock state (frame
-   addition, S).
-| W2-18 | OllamaAMDNPU community changelog | QUEUED (SKIP-NONPAPER, light) | Compare their findings (0.6% AIE utilisation, decode misattribution) against ours; contact candidate |
-| W2-19 | HPEC '25 performance-energy characterization | DONE-READ |
-4. **Two-stack comparison (W2-18, new)**: FLM reaches the DRAM wall
-   (our result) while the open llama.cpp XDNA2 backend sits at 0.6%
-   AIE utilisation (W2-18 Phase 11) — the ecosystem gap is OPEN
-   TOOLING, not silicon. xdna-trace is the instrument that measures
-   and distinguishes the two; collaboration candidate.
-5. **Model-comparison control (W2-17, two families)**: deepseek-v4.1
-   (arm A) and muse-ember-1.1 (arm B, blind) extracted EnerInfer
-   independently — docs/LITERATURE-NOTES-B2.md is the arm-B record.
-   Convergence: joint NPU+DDR scaling, no AMD hardware, whole-device
-   gains 4.2-11% vs component 65%, no MHz/GB/s disclosed, no
-   contradiction of R_agg at max clocks. Complementary deltas: arm B
-   adds the mechanistic hypothesis (superlinear V/f power) and the
-   critique that QoE non-binding is justified by cited reading rates,
-   not a user study. Both flag the same smuggling risk: component-
-   plane gains quoted as device gains. Factual extraction is
-   low-variance across families.
+Superseded by docs/REQUIREMENTS.md (2026-12-27): requirements are now
+derived from first principles (problem -> fix -> benefit -> audience)
+in that file; this ledger is the index/status surface. Historical
+synthesis text lives in git history (commit 6b487b7 and successors)
+and in docs/research/.
 
 ## Original harvest (14 refs) — backfilled compact rows
 
