@@ -38,8 +38,13 @@ SKIP-NONPAPER (light treatment only) / PROBE (code/システム task).
    the borrowed constant with a measured curve. Until then, "at the
    wall" must be stated per captured NPU/DDR clock state (frame
    addition, S).
-3. **Per-operator attribution**: only achievable via isolation
-   benchmarks (M) — out of userspace-trace scope; documented boundary.
+| W2-18 | OllamaAMDNPU community changelog | QUEUED (SKIP-NONPAPER, light) | Compare their findings (0.6% AIE utilisation, decode misattribution) against ours; contact candidate |
+| W2-19 | HPEC '25 performance-energy characterization | DONE-READ |
+4. **Two-stack comparison (W2-18, new)**: FLM reaches the DRAM wall
+   (our result) while the open llama.cpp XDNA2 backend sits at 0.6%
+   AIE utilisation (W2-18 Phase 11) — the ecosystem gap is OPEN
+   TOOLING, not silicon. xdna-trace is the instrument that measures
+   and distinguishes the two; collaboration candidate.
 
 ## Original harvest (14 refs) — backfilled compact rows
 
@@ -69,9 +74,9 @@ marked SHIPPED.
 
 | Ref | Source | Status | Plan |
 |---|---|---|---|
-| W2-18 | OllamaAMDNPU community changelog | QUEUED (SKIP-NONPAPER, light) | Compare their findings (0.6% AIE utilisation, decode misattribution) against ours; contact candidate |
+| W2-18 | OllamaAMDNPU community changelog | DONE-READ (light) | Custom llama.cpp XDNA2 backend, Ryzen AI MAX 385 (Strix Halo). Key: Phase 11 found **0.6% AIE utilisation** (dispatch/compute-bound on their stack); Phase 7→9 corrected a decode misattribution (43.8 t/s was Vulkan, not NPU — same measurement-hygiene lesson as our stream-100tok). Gap? YES, ecosystem-level: two independent stacks on XDNA2 — FLM at the DRAM wall vs open tooling at 0.6% utilisation — and xdna-trace is the instrument that measures and distinguishes them. Contact/collaboration candidate; their 21-source survey worth a pass |
 | W2-19 | HPEC '25 performance-energy characterization | DONE-READ | Measures: TTFT/TPOT, EDP, CNN batch sweeps, hybrid NPU-prefill/GPU-decode; no per-phase energy split, power method/domain undisclosed. Gap? NO (knowledge only; lacks what we have). Adopt? NO (EDP undefined/fixed-100-token; power method unstated; hybrid result non-transferable). Candidate: none — knowledge only. Verdict: reference + cautionary methodology example |
-| W2-20 | AMD Vitis AI power methodology | QUEUED (SKIP-NONPAPER, light) | Rail-level reference for validating sensor-ioctl figures |
+| W2-20 | AMD Vitis AI power methodology | DONE-READ (light) | Rail-level (4×AIE rails + total) on VEK385 eval board via System Controller RAFT utility, steady-state protocol (sample ≥10 s post-start). NOT available on client Ryzen AI (board-specific SC) — confirms our sensor-ioctl is the only client-side option; rail validation would need a VEK385. Reference only |
 | W2-21 | NPU ML training on client (arXiv 2504.03083) | DONE-READ | Measures: GPT-2 124M GEMM-only fine-tuning via IRON/MLIR-AIE bare-metal tile-level kernels + XRT 2.18.0 on Phoenix XDNA1 (Ryzen 9 7940HS), 2.8–3.1× GEMM, 1.7×/1.2× e2e FLOPS/s, 1.4× FLOPS/W battery (whole-system battery `power_now` at 4 Hz); no tracepoints/job attribution, no DRAM bandwidth, no NPU clock, no XDNA2. Gap? NO — knowledge only (no measurement/capability our Linux XDNA2 userspace path lacks; confirms training gap is tooling not silicon; tile-level observability is a different layer than amdxdma tracepoints). Adopt? NO (compute-bound GEMM regime, not decode streaming; weaker energy method; out-of-tree XRT on XDNA1). Candidate: none — knowledge only. Verdict: reference + ecosystem-gap context (client NPU training remains research prototype; no production/Linux training stack to trace)
-| W2-22 | Mainline FW_BUF_TRACE UAPI | QUEUED (PROBE) | Host-kernel capability probe (doctor-style); if present: payload-format reverse-engineering → E4 in-job questions |
-| W2-23 | DeepWiki xdna-driver | SKIP-NONPAPER | Verify-against-source reference only; no read |
+| W2-22 | Mainline FW_BUF_TRACE UAPI | PROBE DONE — FEASIBLE | Host kernel 7.3.9-arch1-1 kallsyms shows amdxdna_drm_get_array_ioctl + aie2_get_array (+ aie2_get_array_async_error, amdxdna_cbuf_* infrastructure) are LIVE. Next: runtime ioctl probe (FW_BUF_TRACE param on test hwctx) → payload reverse-engineering → E4 in-job questions. Un-parked candidate is feasible on this machine |
+| W2-23 | DeepWiki xdna-driver | SKIP-NONPAPER (closed) | Verify-against-source reference only |
