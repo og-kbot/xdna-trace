@@ -59,18 +59,29 @@ TOPS_FALLBACK_SOURCE = (
 BLOB_SIZE_RATIO_MIN = 0.5
 BLOB_SIZE_RATIO_MAX = 1.5
 CLUSTER_GAP_FRACTION = 0.25          # gap >= 25% of running cluster range
-H1_MEM_BAND_MAX = 1.5                # H1: R_mem in [1.0, 1.5]
-H2_COMPUTE_BAND_MAX = 1.5            # H2: R_comp in [1.0, 1.5]
-H3_FLOOR_RATIO = 2.0                 # H3: R > 2.0 vs BOTH floors
-VERDICT_DOMINANCE_PCT = 50.0         # time-weighted majority (>50%)
-TOK_S_GATE_FACTOR = 2.0              # disagreement >2x withholds verdict
+H1_MEM_BAND_MAX = 1.5                # H1: R_agg in [1.0, 1.5], DRAM >= compute
+H2_COMPUTE_BAND_MAX = 1.5            # H2: R_agg in [1.0, 1.5], compute >= DRAM
+H3_FLOOR_RATIO = 2.0                 # H3: R_agg > 2.0
+VERDICT_DOMINANCE_PCT = 50.0         # per-band partition majority (>50%)
+TOK_S_GATE_FACTOR = 2.0              # observed >2x floor tok/s withholds
+MATCH_MAX_RATIO = 2.0                # cluster/layer match only within 2x
+MATCH_MAX_LOG_R = math.log(MATCH_MAX_RATIO)
+CYCLE_DETECT_MIN_FRACTION = 0.8      # serialization pattern match threshold
+CYCLE_DETECT_MAX_K = 8
+UNMATCHED_LAYER_DISPLAY_CAP = 8
+
+# Named verdict reasons (amendment v1.1)
+NO_TOKEN_COUNT_REASON = "no token count (pass --correlated with SSE)"
+NO_DEVICE_TIME_REASON = "no correlated request device time"
+METADATA_SUSPECT_REASON = "metadata suspect — bound claims withheld"
 
 ALLOWED_CLASSES = ("gemv", "gemm", "other")
 MODELED_CLASSES = ("gemv", "gemm")
 _ALLOWED_TOP_KEYS = {
     "model", "clock_basis_hz", "dram_bw_gbps", "model_blob_bytes", "layers",
 }
-_LAYER_KEYS = {"name", "m", "n", "k", "dtype_bytes", "class"}
+_LAYER_KEYS = {"name", "m", "n", "k", "dtype_bytes", "class", "count"}
+_REQUIRED_LAYER_KEYS = {"name", "m", "n", "k", "dtype_bytes", "class"}
 
 DRAM_FLOOR_FORMULA = "ms = m*n*k*dtype_bytes / (BW_gbps * 1e6)"
 COMPUTE_FLOOR_FORMULA = "ms = 2*m*n*k / (TOPS_achievable * 1e9)"
@@ -336,7 +347,7 @@ def validate_metadata(meta, blob_bytes=None):
                 f"bounds gate failed [layer-fields]: layer #{idx + 1} must "
                 "be a mapping")
         unknown = set(raw) - _LAYER_KEYS
-        missing = _LAYER_KEYS - set(raw)
+        missing = _REQUIRED_LAYER_KEYS - set(raw)
         if unknown or missing:
             detail = []
             if missing:
@@ -368,9 +379,14 @@ def validate_metadata(meta, blob_bytes=None):
                 f"bounds gate failed [layer-class]: layer {name!r} "
                 f"class={cls!r} must be one of "
                 f"{', '.join(ALLOWED_CLASSES)}")
+        count = raw.get("count", 1)
+        if not _is_int(count) or count <= 0:
+            raise BoundsError(
+                f"bounds gate failed [layer-count]: layer {name!r} "
+                f"count={count!r} must be a positive integer")
         layers.append({
             "name": name, "m": raw["m"], "n": raw["n"], "k": raw["k"],
-            "dtype_bytes": float(dt), "class": cls,
+            "dtype_bytes": float(dt), "class": cls, "count": count,
         })
 
     meta_blob = meta.get("model_blob_bytes")
@@ -389,7 +405,8 @@ def validate_metadata(meta, blob_bytes=None):
             f"bounds gate failed [blob-size]: model blob bytes={blob!r} "
             "must be a positive integer")
     layer_bytes_sum = sum(
-        l["m"] * l["n"] * l["k"] * l["dtype_bytes"] for l in layers)
+        l["count"] * l["m"] * l["n"] * l["k"] * l["dtype_bytes"]
+        for l in layers)
     ratio = layer_bytes_sum / blob
     if not (BLOB_SIZE_RATIO_MIN <= ratio <= BLOB_SIZE_RATIO_MAX):
         raise BoundsError(
@@ -422,11 +439,27 @@ def tops_for_dtype_bytes(dtype_bytes):
 
 def dram_floor_ms(m, n, k, dtype_bytes, dram_bw_gbps, fixed_overhead_ms=0.0):
     """DRAM floor in ms (CAND2-SPEC §Floors; weight bytes once per token)."""
+    if not _is_number(dram_bw_gbps) or dram_bw_gbps <= 0:
+        raise BoundsError(
+            f"bounds gate failed [dram-bw]: denominator dram_bw_gbps="
+            f"{dram_bw_gbps!r} must be > 0")
+    if not _is_number(fixed_overhead_ms) or fixed_overhead_ms < 0:
+        raise BoundsError(
+            "bounds gate failed [fixed-overhead]: fixed_overhead_ms must "
+            f"be non-negative, got {fixed_overhead_ms!r}")
     return (m * n * k * dtype_bytes) / (dram_bw_gbps * 1e6) + fixed_overhead_ms
 
 
 def compute_floor_ms(m, n, k, tops_achievable, fixed_overhead_ms=0.0):
     """Compute floor in ms (CAND2-SPEC §Floors; 2*m*n*k FLOPs)."""
+    if not _is_number(tops_achievable) or tops_achievable <= 0:
+        raise BoundsError(
+            f"bounds gate failed [tops]: denominator tops_achievable="
+            f"{tops_achievable!r} must be > 0")
+    if not _is_number(fixed_overhead_ms) or fixed_overhead_ms < 0:
+        raise BoundsError(
+            "bounds gate failed [fixed-overhead]: fixed_overhead_ms must "
+            f"be non-negative, got {fixed_overhead_ms!r}")
     return (2.0 * m * n * k) / (tops_achievable * 1e9) + fixed_overhead_ms
 
 
@@ -520,7 +553,9 @@ def floor_plan(layers, dram_bw_gbps=DEFAULT_DRAM_BW_GBPS,
 def match_clusters(clusters, plan):
     """Greedy |log R| matching, each cluster and layer used at most once.
 
-    R is cluster median / binding floor (max of the two floors).  Returns
+    R is cluster median / binding floor (max of the two floors).  A pair
+    is only a candidate when it is within MATCH_MAX_RATIO of the floor;
+    distant clusters stay unmatched (no forced layer identity).  Returns
     a list of result dicts aligned with `clusters`, plus the unmatched
     plan entries under key `unmatched_layers` (attached to the return
     tuple (results, unmatched_layers)).
@@ -530,10 +565,10 @@ def match_clusters(clusters, plan):
         med = cluster["median_ms"]
         for li, layer in enumerate(plan):
             if med <= 0 or layer["binding_floor_ms"] <= 0:
-                score = float("inf")
-            else:
-                score = abs(math.log(med / layer["binding_floor_ms"]))
-            pairs.append((score, ci, li))
+                continue
+            score = abs(math.log(med / layer["binding_floor_ms"]))
+            if score <= MATCH_MAX_LOG_R:
+                pairs.append((score, ci, li))
     pairs.sort(key=lambda t: (t[0], t[1], t[2]))
     used_c = set()
     used_l = set()
@@ -594,27 +629,52 @@ def classify_cluster(r_mem, r_comp, dram_floor, compute_floor):
     return "unclassified", "unclassified"
 
 
-def compute_verdict(results):
-    """Aggregate matched clusters into H1/H2/H3/mixed by time weight.
+def classify_aggregate(r_agg, sum_dram_ms, sum_compute_ms):
+    """Aggregate per-token verdict arms (amendment v1.1 item 1/5)."""
+    if r_agg is None:
+        return "unclassified", "unclassified"
+    if (sum_dram_ms >= sum_compute_ms
+            and 1.0 <= r_agg <= H1_MEM_BAND_MAX):
+        return "H1", "DRAM-bound"
+    if (sum_compute_ms >= sum_dram_ms
+            and 1.0 <= r_agg <= H2_COMPUTE_BAND_MAX):
+        return "H2", "compute-bound"
+    if r_agg > H3_FLOOR_RATIO:
+        return "H3", "neither floor explains"
+    return "unclassified", "unclassified"
 
-    `results` are matched cluster dicts from match_clusters (unmatched
-    ones have arm None and are ignored).  Strict >50% matched-cluster
-    time selects an arm; otherwise the partition is reported as mixed.
+
+def compute_verdict(results):
+    """Per-band partition over CLASSIFIED arms only (amendment item 7).
+
+    Unclassified matched time is reported separately, never as an arm.
+    Unmatched clusters (arm None) are ignored here (they have no layer
+    identity).  Strict >50% classified time selects a dominant arm;
+    otherwise the classified partition is reported as mixed.
     """
-    matched = [r for r in results if r.get("arm") is not None]
-    total_time = sum(r["total_ms"] for r in matched)
-    if not matched or total_time <= 0:
+    classified = [r for r in results if r.get("arm") in ("H1", "H2", "H3")]
+    unclassified = [r for r in results if r.get("arm") == "unclassified"]
+    total_time = sum(r["total_ms"] for r in classified)
+    unclassified_time = sum(r["total_ms"] for r in unclassified)
+    all_time = total_time + unclassified_time
+    unclassified_info = {
+        "time_ms": unclassified_time,
+        "pct": (100.0 * unclassified_time / all_time) if all_time > 0 else 0.0,
+        "clusters": len(unclassified),
+    }
+    if not classified or total_time <= 0:
         return {
-            "arm": "withheld",
-            "label": "withheld — no matched clusters",
+            "arm": "unclassified",
+            "label": "unclassified",
             "withheld": False,
-            "reason": "no matched clusters",
+            "reason": None,
             "matched_time_pct": 0.0,
             "r_weighted_mean": None,
             "partition": {},
+            "unclassified": unclassified_info,
         }
     by_arm = {}
-    for r in matched:
+    for r in classified:
         arm = r["arm"]
         b = by_arm.setdefault(arm, {"time_ms": 0.0, "clusters": 0})
         b["time_ms"] += r["total_ms"]
@@ -626,8 +686,7 @@ def compute_verdict(results):
             "pct": 100.0 * b["time_ms"] / total_time,
             "clusters": b["clusters"],
         }
-    r_mean = sum(r["r_binding"] * r["total_ms"] for r in matched) / total_time
-    # dominant arm if strictly > VERDICT_DOMINANCE_PCT of matched time
+    r_mean = sum(r["r_binding"] * r["total_ms"] for r in classified) / total_time
     dominant = None
     for arm in ("H1", "H2", "H3"):
         if partition.get(arm, {}).get("pct", 0.0) > VERDICT_DOMINANCE_PCT:
@@ -648,16 +707,131 @@ def compute_verdict(results):
             "matched_time_pct": pct,
             "r_weighted_mean": r_mean,
             "partition": partition,
+            "unclassified": unclassified_info,
         }
     return {
         "arm": "mixed",
-        "label": "mixed — clusters split across arms",
+        "label": "mixed — classified clusters split across arms",
         "withheld": False,
         "reason": None,
         "matched_time_pct": 0.0,
         "r_weighted_mean": r_mean,
         "partition": partition,
+        "unclassified": unclassified_info,
     }
+
+
+def detect_cycle_structure(jobs_ms, max_cycle=CYCLE_DETECT_MAX_K,
+                           min_fraction=CYCLE_DETECT_MIN_FRACTION):
+    """Detect a repeating serialization cycle on one lane.
+
+    `jobs_ms` is a submission-ordered list of dicts with sent_ms/end_ms.
+    A job is marked queued when its submission precedes the previous
+    job's end; the boolean pattern repeats with the token cycle.  Returns
+    {cycle_length_jobs, stagger_us, stagger_max_us, jobs, confidence} or
+    None when no periodic pattern is present (report line, not a gate).
+    """
+    ordered = sorted(jobs_ms, key=lambda d: d.get("sent_ms", 0.0))
+    n = len(ordered)
+    if n < 4:
+        return None
+    queued = []
+    for i, job in enumerate(ordered):
+        if i == 0:
+            queued.append(False)
+        else:
+            queued.append(job.get("sent_ms", 0.0)
+                          < ordered[i - 1].get("end_ms", 0.0))
+    if not any(queued):
+        return None
+    scores = {}
+    for k in range(2, min(max_cycle, n // 2) + 1):
+        compare = n - k
+        if compare <= 0:
+            continue
+        matches = sum(1 for i in range(k, n) if queued[i] == queued[i - k])
+        scores[k] = matches / compare
+    if not scores:
+        return None
+    best = max(scores.values())
+    if best < min_fraction:
+        return None
+    # prefer the smallest period that is essentially as good as the best
+    k = min(k for k, sc in scores.items() if sc >= best - 0.02)
+    deltas = [
+        ordered[i].get("sent_ms", 0.0) - ordered[i - 1].get("sent_ms", 0.0)
+        for i in range(1, n) if queued[i]
+    ]
+    if not deltas:
+        return None
+    deltas.sort()
+    mid = len(deltas) // 2
+    med = (deltas[mid] if len(deltas) % 2
+           else (deltas[mid - 1] + deltas[mid]) / 2)
+    return {
+        "cycle_length_jobs": k,
+        "stagger_us": med * 1000.0,
+        "stagger_max_us": deltas[-1] * 1000.0,
+        "jobs": n,
+        "confidence": scores[k],
+    }
+
+
+def build_residual_path(capture, fixed_overhead_ms=0.0):
+    """Capture-aware H3 residual suspects (amendment item 6).
+
+    Only instruments this capture actually carries are listed, each with
+    the cited event/sample counts.  `capture` keys (all optional):
+    sidecar_present, clock_samples, mbox_events {name: count},
+    correlated_window, debug_points, phases.
+    """
+    cap = capture or {}
+    mbox = cap.get("mbox_events") or {}
+    set_tail = int(mbox.get("mbox_set_tail", 0) or 0)
+    set_head = int(mbox.get("mbox_set_head", 0) or 0)
+    rx_worker = int(mbox.get("mbox_rx_worker", 0) or 0)
+    irq = int(mbox.get("mbox_irq_handle", 0) or 0)
+    mbox_total = set_tail + set_head + rx_worker + irq
+    correlated = bool(cap.get("correlated_window"))
+    clock_samples = int(cap.get("clock_samples", 0) or 0)
+    debug_points = int(cap.get("debug_points", 0) or 0)
+    lines = []
+    if set_tail or rx_worker:
+        lines.append(
+            "firmware execution inside ERT — E4 firmware bracket: "
+            f"mbox set_tail {set_tail}, rx_worker {rx_worker}, irq {irq}; "
+            f"correlated window {'present' if correlated else 'absent'}"
+            + (" (run --phases --correlated)"
+               if correlated and not cap.get("phases") else ""))
+    overhead_state = (
+        f"optional fixed-overhead term ON ({fixed_overhead_ms * 1000:g} µs/layer)"
+        if fixed_overhead_ms > 0 else
+        "optional fixed-overhead term OFF")
+    lines.append(
+        "per-job fixed overhead — CAND-5 overhead intercept (not yet "
+        f"implemented; {overhead_state})")
+    if mbox_total:
+        lines.append(
+            "mailbox IPC queueing — mbox events in capture: "
+            f"set_tail {set_tail}, set_head {set_head}, rx_worker "
+            f"{rx_worker}, irq {irq}")
+    if cap.get("sidecar_present") and clock_samples > 0:
+        lines.append(
+            "clock throttling — power sidecar present, "
+            f"{clock_samples} NPU clock samples")
+    if debug_points > 0:
+        lines.append(
+            "driver scheduling gaps — "
+            f"{debug_points} amdxdna_debug_point events in capture")
+    return lines
+
+
+def format_name_list(names, cap=UNMATCHED_LAYER_DISPLAY_CAP):
+    """Bounded name list for text output (cap + 'and N more')."""
+    names = list(names or [])
+    if len(names) <= cap:
+        return ", ".join(names)
+    return ", ".join(names[:cap]) + f" and {len(names) - cap} more"
 
 
 def _fmt_num(v, spec=".2f"):
@@ -685,15 +859,21 @@ def _assumptions(meta, dram_bw, dram_bw_source, clock_line, plan,
         clock_line,
         "weights-read floor only, activations omitted (R biased down)",
         "weights not cacheable: L2 4 MB vs model >= 0.5 GB [2]/[6]",
+        ("primary verdict: aggregate per-token R_agg = T_token / "
+         "sum_floors (count: weighted); T_token = correlated request "
+         "device time / completion tokens; de-queued job durations only"),
         ("thresholds pre-registered: H1/H2 band 1.0–"
-         f"{H1_MEM_BAND_MAX:g}, H3 R > {H3_FLOOR_RATIO:g} vs both floors, "
-         f"dominance > {VERDICT_DOMINANCE_PCT:g}% matched time "
-         "(CAND2-SPEC §Decision rule)"),
-        ("clusters: 1-D gaps, split at >= "
+         f"{H1_MEM_BAND_MAX:g}, H3 R_agg > {H3_FLOOR_RATIO:g}, "
+         f"per-band dominance > {VERDICT_DOMINANCE_PCT:g}% classified time "
+         "(CAND2-SPEC §Decision rule + amendment v1.1)"),
+        ("clusters: 1-D gaps on de-queued durations, split at >= "
          f"{CLUSTER_GAP_FRACTION:.0%} of the cluster running range "
          "(single knob, fingerprints only — a cluster is not a layer)"),
         ("floors omit firmware, DRAM latency, NoC, and per-job fixed "
          "overhead unless disclosed above"),
+        ("tok/s gate: withhold only when observed is FASTER than the floor "
+         f"(observed/predicted > {TOK_S_GATE_FACTOR:g}x, R_agg < "
+         f"{1.0 / TOK_S_GATE_FACTOR:g}); slower than floor is H3"),
         overhead_line,
     ]
     if used_tops:
@@ -701,15 +881,26 @@ def _assumptions(meta, dram_bw, dram_bw_source, clock_line, plan,
     if meta.get("clock_basis_hz") is not None:
         lines.append(
             f"clock_basis_hz metadata override: {meta['clock_basis_hz']:g} Hz")
+    if any(l.get("count", 1) != 1 for l in plan):
+        lines.append(
+            "layer instance counts: "
+            + ", ".join(f"{l['name']} x{l['count']}"
+                        for l in plan if l.get("count", 1) != 1))
     return lines
 
 
 def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
                   observed_tok_s=None, fixed_overhead_ms=0.0,
-                  clock_p50_mhz=None, clock_basis_hz=None,
-                  meta_file=None):
-    """Full pure pipeline: metadata gates -> clusters -> floors -> match
-    -> verdict -> tok/s cross-anchor -> disclosure dict."""
+                  clock_p50_mhz=None, meta_file=None,
+                  completion_tokens=None, device_time_ms=None,
+                  decode_jobs=None, capture=None, serialization=None):
+    """Full pure pipeline: metadata gates -> de-queued bands -> per-token
+    floors -> aggregate R_agg verdict -> structural gate (per-band detail)
+    -> tok/s gate -> disclosure dict (amendment v1.1)."""
+    if not _is_number(fixed_overhead_ms) or fixed_overhead_ms < 0:
+        raise BoundsError(
+            "bounds gate failed [fixed-overhead]: --fixed-overhead-us must "
+            f"be non-negative, got {fixed_overhead_ms * 1000:g} µs")
     meta = parse_metadata(meta_text)
     cfg = validate_metadata(meta, blob_bytes)
     dram_bw = cfg["dram_bw_gbps"] or DEFAULT_DRAM_BW_GBPS
@@ -721,10 +912,45 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
     unmodeled = [
         l["name"] for l in cfg["layers"] if l["class"] not in MODELED_CLASSES
     ]
-    clusters = cluster_durations(durations_ms)
-    results, unmatched_layers = match_clusters(clusters, plan)
+    modeled_layers_per_token = sum(int(l.get("count", 1)) for l in plan)
+    sum_dram_ms = sum(l.get("count", 1) * l["dram_floor_ms"] for l in plan)
+    sum_compute_ms = sum(
+        l.get("count", 1) * l["compute_floor_ms"] for l in plan)
+    per_token_floor_ms = sum(
+        l.get("count", 1) * l["binding_floor_ms"] for l in plan)
+    if per_token_floor_ms <= 0:
+        per_token_floor_ms = None
 
-    # matched-time shares for band report
+    clusters = cluster_durations(durations_ms)
+    if completion_tokens is not None and completion_tokens > 0:
+        tokens = float(completion_tokens)
+    else:
+        tokens = None
+    if tokens is not None and decode_jobs is not None:
+        jobs_per_token = decode_jobs / tokens
+    elif tokens is not None and durations_ms:
+        jobs_per_token = len(durations_ms) / tokens
+    else:
+        jobs_per_token = None
+    structural_passed = (
+        jobs_per_token is not None
+        and modeled_layers_per_token > 0
+        and jobs_per_token >= modeled_layers_per_token
+    )
+    bundled_message = None
+    if not structural_passed:
+        shown = "jobs/token unknown" if jobs_per_token is None else (
+            f"{jobs_per_token:.2f}")
+        bundled_message = (
+            f"bundled: {shown} jobs/token < {modeled_layers_per_token} "
+            "layers/token — per-layer matching not applicable")
+
+    if structural_passed:
+        results, unmatched_layers = match_clusters(clusters, plan)
+    else:
+        results = []
+        unmatched_layers = [l["name"] for l in plan]
+
     matched_total = sum(r["total_ms"] for r in results
                         if r.get("matched_layer") is not None)
     bands = []
@@ -748,58 +974,150 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
                 else None),
         }
         bands.append(band)
+    if not structural_passed:
+        # keep band medians for the de-queued distribution, but no
+        # cluster->layer identity is claimed
+        bands = []
+        for c in clusters:
+            bands.append({
+                "median_ms": c["median_ms"],
+                "min_ms": c["min_ms"],
+                "max_ms": c["max_ms"],
+                "n": c["n"],
+                "total_ms": c["total_ms"],
+                "matched_layer": None,
+                "r_mem": None,
+                "r_comp": None,
+                "r_binding": None,
+                "binding": None,
+                "arm": None,
+                "classification": "bundled",
+                "matched_share_pct": None,
+            })
     matched_count = sum(1 for b in bands if b["matched_layer"] is not None)
     matched_time_total = matched_total
 
-    verdict = compute_verdict(results)
-    if verdict["arm"] == "H3":
-        verdict["residual_path"] = [
-            "firmware execution inside ERT — E4 firmware bracket (run "
-            "--phases with --correlated)",
-            "per-job fixed overhead — CAND-5 overhead intercept (not yet "
-            "implemented; optional fixed-overhead term is a disclosed probe)",
-            "mailbox IPC queueing — mbox tail/head/IRQ events in this trace",
-            "clock throttling — power sidecar npu_clk_mhz samples",
-            "driver scheduling gaps — debug_point run gaps in this trace",
-        ]
-
-    # tok/s cross-anchor: sum of per-layer binding floors over the
-    # per-token layer set -> predicted tok/s
-    if plan:
-        per_token_floor_ms = sum(l["binding_floor_ms"] for l in plan)
-        predicted_tok_s = (
-            1000.0 / per_token_floor_ms if per_token_floor_ms > 0 else None)
+    # --- aggregate per-token verdict (primary) ---------------------------
+    if device_time_ms is None and tokens is not None and durations_ms:
+        device_time_ms = sum(float(d) for d in durations_ms)
+    t_token_ms = None
+    if tokens is not None and device_time_ms is not None:
+        t_token_ms = float(device_time_ms) / tokens
+    observed_input = observed_tok_s
+    predicted_tok_s = (
+        1000.0 / per_token_floor_ms if per_token_floor_ms else None)
+    r_agg = None
+    aggregate = {
+        "t_token_ms": t_token_ms,
+        "dram_floor_ms": sum_dram_ms,
+        "compute_floor_ms": sum_compute_ms,
+        "floor_ms": per_token_floor_ms,
+        "r_agg": None,
+        "arm": None,
+        "label": None,
+        "withheld": False,
+        "reason": None,
+    }
+    if tokens is None:
+        verdict = {
+            "arm": "withheld",
+            "label": f"withheld — {NO_TOKEN_COUNT_REASON}",
+            "withheld": True,
+            "reason": NO_TOKEN_COUNT_REASON,
+            "r_agg": None,
+            "t_token_ms": None,
+            "floor_ms": per_token_floor_ms,
+            "partition": {},
+        }
+    elif t_token_ms is None or per_token_floor_ms is None:
+        verdict = {
+            "arm": "withheld",
+            "label": f"withheld — {NO_DEVICE_TIME_REASON}",
+            "withheld": True,
+            "reason": NO_DEVICE_TIME_REASON,
+            "r_agg": None,
+            "t_token_ms": t_token_ms,
+            "floor_ms": per_token_floor_ms,
+            "partition": {},
+        }
     else:
-        per_token_floor_ms = None
-        predicted_tok_s = None
+        r_agg = t_token_ms / per_token_floor_ms
+        arm, label = classify_aggregate(
+            r_agg, sum_dram_ms, sum_compute_ms)
+        verdict = {
+            "arm": arm,
+            "label": label,
+            "withheld": False,
+            "reason": None,
+            "r_agg": r_agg,
+            "t_token_ms": t_token_ms,
+            "floor_ms": per_token_floor_ms,
+            "partition": {},
+        }
+        aggregate.update({
+            "r_agg": r_agg, "arm": arm, "label": label,
+            "withheld": False, "reason": None,
+        })
+
+    # secondary per-band verdict only when structural gate passed
+    band_verdict = None
+    if structural_passed and results:
+        band_verdict = compute_verdict(results)
+
+    # --- tok/s cross-anchor + gate (direction fixed, item 5) -------------
+    effective_observed = observed_input
+    observed_source = "requests" if observed_input is not None else None
+    if effective_observed is None and t_token_ms and t_token_ms > 0:
+        effective_observed = 1000.0 / t_token_ms
+        observed_source = "device-time derived"
     ratio = None
+    observed_over_predicted = None
     within_gate = None
     gate_note = None
-    if predicted_tok_s is not None and observed_tok_s is not None \
-            and observed_tok_s > 0:
-        ratio = predicted_tok_s / observed_tok_s
-        within_gate = (1.0 / TOK_S_GATE_FACTOR <= ratio
-                       <= TOK_S_GATE_FACTOR)
-        if within_gate:
-            gate_note = "within gate"
-        else:
+    if (tokens is not None and predicted_tok_s is not None
+            and effective_observed is not None and effective_observed > 0):
+        ratio = predicted_tok_s / effective_observed
+        observed_over_predicted = effective_observed / predicted_tok_s
+        # withhold ONLY when observed is faster than the floor by >2x
+        # (observed/predicted > 2, equivalently predicted/observed < 0.5)
+        gate_triggered = observed_over_predicted > TOK_S_GATE_FACTOR
+        within_gate = not gate_triggered
+        if gate_triggered:
             gate_note = (
-                f"OUTSIDE gate >{TOK_S_GATE_FACTOR:g}x — "
-                "metadata suspect — bound claims withheld")
+                f"OUTSIDE gate: observed faster than floor by "
+                f">{TOK_S_GATE_FACTOR:g}x — {METADATA_SUSPECT_REASON}")
+            prior = verdict
             verdict = {
                 "arm": "withheld",
-                "label": "metadata suspect — bound claims withheld",
+                "label": METADATA_SUSPECT_REASON,
                 "withheld": True,
-                "reason": "metadata suspect — bound claims withheld",
-                "matched_time_pct": verdict.get("matched_time_pct", 0.0),
-                "r_weighted_mean": verdict.get("r_weighted_mean"),
-                "partition": verdict.get("partition", {}),
-                "withheld_verdict": verdict,
+                "reason": METADATA_SUSPECT_REASON,
+                "r_agg": prior.get("r_agg"),
+                "t_token_ms": prior.get("t_token_ms"),
+                "floor_ms": prior.get("floor_ms"),
+                "partition": prior.get("partition", {}),
+                "suppressed_arm": prior.get("arm"),
             }
-    elif predicted_tok_s is not None and observed_tok_s is None:
-        gate_note = "observed tok/s unavailable (pass --correlated with SSE)"
+            aggregate.update({
+                "arm": "withheld",
+                "label": METADATA_SUSPECT_REASON,
+                "withheld": True,
+                "reason": METADATA_SUSPECT_REASON,
+            })
+        else:
+            gate_note = "within gate"
+    elif tokens is None:
+        gate_note = NO_TOKEN_COUNT_REASON
     elif predicted_tok_s is None:
         gate_note = "no modeled layers — predicted tok/s unavailable"
+    elif effective_observed is None:
+        gate_note = "observed tok/s unavailable (pass --correlated with SSE)"
+
+    # capture-aware residual path only for a standing H3 verdict
+    if verdict["arm"] == "H3":
+        verdict["residual_path"] = build_residual_path(
+            capture, fixed_overhead_ms)
+        verdict["residual_capture"] = dict(capture or {})
 
     if cfg["clock_basis_hz"] is not None:
         clock_line = (
@@ -807,8 +1125,6 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
             f"{cfg['clock_basis_hz']:g} Hz")
     elif clock_p50_mhz is not None:
         clock_line = f"clocks from sidecar (p50 {clock_p50_mhz:g} MHz)"
-    elif clock_basis_hz is not None:
-        clock_line = f"clocks from sidecar (p50 {clock_basis_hz:g} MHz)"
     else:
         clock_line = (
             "clocks: no sidecar clock samples — TOPS basis used uncorrected")
@@ -838,12 +1154,20 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
             "h3_floor_ratio": H3_FLOOR_RATIO,
             "dominance_time_pct": VERDICT_DOMINANCE_PCT,
             "tok_s_gate_factor": TOK_S_GATE_FACTOR,
+            "match_max_ratio": MATCH_MAX_RATIO,
             "cluster_gap_fraction": CLUSTER_GAP_FRACTION,
             "blob_size_ratio_min": BLOB_SIZE_RATIO_MIN,
             "blob_size_ratio_max": BLOB_SIZE_RATIO_MAX,
+            "cycle_detect_min_fraction": CYCLE_DETECT_MIN_FRACTION,
         },
         "fixed_overhead_us": fixed_overhead_ms * 1000.0,
         "fixed_overhead_enabled": fixed_overhead_ms > 0,
+        "verdict_rule": (
+            "R_agg = T_token / sum_floors(full declared layer set incl "
+            "count); H1 iff sum(DRAM) >= sum(compute) and R in [1.0,1.5]; "
+            "H2 symmetric; H3 iff R > 2.0; else unclassified. Withhold "
+            "only if observed > 2x predicted floor tok/s (R_agg < 0.5)"
+        ),
     }
     return {
         "model": cfg["model"],
@@ -853,8 +1177,8 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
         "blob_source": cfg["blob_source"],
         "blob_ratio": cfg["blob_ratio"],
         "durations_source": (
-            "complete sent->fence device brackets (fence-keyed grouping "
-            "shared with split)"),
+            "de-queued per-job execution time: end_i - max(sent_i, "
+            "end_prev_same_lane) over complete sent->fence device brackets"),
         "clusters": {
             "n": len(bands),
             "matched": matched_count,
@@ -862,18 +1186,40 @@ def analyze_bound(meta_text, durations_ms, *, blob_bytes=None,
         },
         "layers": {
             "n": len(plan),
+            "instances_per_token": modeled_layers_per_token,
             "matched": len(plan) - len(unmatched_layers),
             "unmatched": unmatched_layers,
             "unmodeled_other": unmodeled,
         },
+        "floors": {
+            "per_token_dram_ms": sum_dram_ms,
+            "per_token_compute_ms": sum_compute_ms,
+            "per_token_binding_ms": per_token_floor_ms,
+        },
+        "aggregate": aggregate,
+        "structural_gate": {
+            "passed": structural_passed,
+            "bundled": not structural_passed,
+            "jobs_per_token": jobs_per_token,
+            "layers_per_token": modeled_layers_per_token,
+            "message": bundled_message,
+        },
         "bands": bands,
+        "band_verdict": band_verdict,
         "verdict": verdict,
+        "serialization": serialization,
         "tok_s": {
             "predicted": predicted_tok_s,
-            "observed": observed_tok_s,
+            "observed": observed_input,
+            "effective_observed": effective_observed,
+            "observed_source": observed_source,
             "ratio": ratio,
+            "observed_over_predicted": observed_over_predicted,
             "within_gate": within_gate,
             "gate_factor": TOK_S_GATE_FACTOR,
+            "gate_rule": (
+                "withhold only if observed > 2x predicted floor tok/s "
+                "(observed faster than floor; R_agg < 0.5)"),
             "per_token_floor_ms": per_token_floor_ms,
             "note": gate_note,
         },

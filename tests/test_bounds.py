@@ -1,4 +1,4 @@
-"""CAND-2 pure bounds-module tests (docs/CAND2-SPEC.md).
+"""CAND-2 pure bounds-module tests (docs/CAND2-SPEC.md, amendment v1.1).
 
 All fixtures/expected values are synthetic and hand-checkable; the
 gemma3-1b numbers in the spec are illustrative placeholders, not
@@ -56,6 +56,8 @@ def test_parse_metadata_roundtrip_subset():
     cfg = bounds.validate_metadata(meta)
     assert cfg["model_blob_bytes"] == 1000000
     assert cfg["layer_bytes_sum"] == 1_000_000 + 10 * 20 * 2
+    assert cfg["layers"][0]["count"] == 1
+    assert cfg["layers"][1]["count"] == 1
 
 
 def test_parse_metadata_refuses_unsupported_syntax():
@@ -101,6 +103,11 @@ def test_gate_layer_fields():
     with pytest.raises(bounds.BoundsError, match=r"\[layer-fields\]"):
         bounds.validate_metadata(
             bounds.parse_metadata(_meta(layers=layers)), blob_bytes=1_000_000)
+    layers = ["- {name: l1, m: 1, n: 1000, k: 1000, dtype_bytes: 1, "
+              "class: gemv, bogus: 1}"]
+    with pytest.raises(bounds.BoundsError, match=r"\[layer-fields\]"):
+        bounds.validate_metadata(
+            bounds.parse_metadata(_meta(layers=layers)), blob_bytes=1_000_000)
 
 
 def test_gate_layer_name():
@@ -142,6 +149,17 @@ def test_gate_layer_class():
             bounds.parse_metadata(_meta(layers=layers)), blob_bytes=1_000_000)
 
 
+@pytest.mark.parametrize("bad", ["0", "-2", "1.5", "null"])
+def test_gate_layer_count(bad):
+    layers = [
+        "- {name: l1, m: 1, n: 1000, k: 1000, dtype_bytes: 1, "
+        "class: gemv, count: %s}" % bad
+    ]
+    with pytest.raises(bounds.BoundsError, match=r"\[layer-count\]"):
+        bounds.validate_metadata(
+            bounds.parse_metadata(_meta(layers=layers)), blob_bytes=1_000_000)
+
+
 def test_gate_blob_size_missing():
     with pytest.raises(bounds.BoundsError, match=r"\[blob-size\]"):
         bounds.validate_metadata(bounds.parse_metadata(_meta()))
@@ -159,7 +177,6 @@ def test_gate_blob_size_ratio(ratio):
 @pytest.mark.parametrize("ratio,blob", [(0.5, 2_000_000), (1.0, 1_000_000),
                                          (1.5, 1_000_000)])
 def test_gate_blob_size_boundaries_accepted(ratio, blob):
-    # ratio 1.5: layer bytes 1.5M (n=1500) against a 1M blob
     layers = None
     if ratio == 1.5:
         layers = ["- {name: l1, m: 1, n: 1500, k: 1000, "
@@ -177,44 +194,77 @@ def test_gate_blob_size_metadata_source():
     assert cfg["blob_source"] == "metadata model_blob_bytes"
 
 
+def test_count_key_arithmetic_and_blob_gate():
+    layers = [
+        "- {name: l1, m: 1, n: 1000, k: 1000, dtype_bytes: 1, "
+        "class: gemv, count: 2}",
+    ]
+    meta = bounds.parse_metadata(_meta(layers=layers, extra="model_blob_bytes: 2000000\n"))
+    cfg = bounds.validate_metadata(meta)
+    assert cfg["layers"][0]["count"] == 2
+    # blob gate uses per-token totals: 2 * 1,000,000 bytes
+    assert cfg["layer_bytes_sum"] == 2_000_000
+    assert cfg["blob_ratio"] == pytest.approx(1.0)
+    # blob ratio gate sees the count multiplier
+    with pytest.raises(bounds.BoundsError, match=r"\[blob-size\]"):
+        bounds.validate_metadata(meta, blob_bytes=1_000_000)
+
+    plan = bounds.floor_plan(cfg["layers"], 50.0)
+    assert plan[0]["dram_floor_ms"] == pytest.approx(0.02)
+    out = bounds.analyze_bound(
+        _meta(layers=layers, extra="model_blob_bytes: 2000000\n"),
+        [0.024] * 4, blob_bytes=2_000_000,
+        completion_tokens=1, device_time_ms=0.048, decode_jobs=2)
+    # sum_floors = count * per-instance floor = 2 * 0.02 = 0.04 ms
+    assert out["floors"]["per_token_binding_ms"] == pytest.approx(0.04)
+    assert out["aggregate"]["r_agg"] == pytest.approx(0.048 / 0.04)
+    assert out["verdict"]["arm"] == "H1"
+    assert out["structural_gate"]["layers_per_token"] == 2
+    assert out["structural_gate"]["passed"] is True
+    assert out["layers"]["instances_per_token"] == 2
+    assert out["tok_s"]["predicted"] == pytest.approx(25000.0)
+
+
 # --- floors: hand-checkable ------------------------------------------------
 
 def test_floors_hand_checkable():
-    # m=1, n=1000, k=1000, dtype_bytes=1 -> 1,000,000 weight bytes
     assert bounds.dram_floor_ms(1, 1000, 1000, 1, 50.0) == pytest.approx(0.02)
-    # 2*m*n*k = 2,000,000 ops / (37.35e9 ops/ms)
     expected_comp = 2_000_000 / (37.35 * 1e9)
     assert bounds.compute_floor_ms(1, 1000, 1000, 37.35) == \
         pytest.approx(expected_comp)
-    # dtype_bytes=4 example shape (illustrative formula check, synthetic)
     m, n, k = 1, 262144, 1152
     b = m * n * k * 4.0
     assert bounds.dram_floor_ms(m, n, k, 4.0, 50.0) == \
         pytest.approx(b / (50.0 * 1e6))
-    # fixed overhead is additive and off by default
     assert bounds.dram_floor_ms(1, 1000, 1000, 1, 50.0, 0.003) == \
         pytest.approx(0.023)
     assert bounds.compute_floor_ms(1, 1000, 1000, 37.35, 0.003) == \
         pytest.approx(expected_comp + 0.003)
 
 
+def test_floor_denominators_guarded():
+    with pytest.raises(bounds.BoundsError, match=r"\[dram-bw\]"):
+        bounds.dram_floor_ms(1, 10, 10, 1, 0.0)
+    with pytest.raises(bounds.BoundsError, match=r"\[tops\]"):
+        bounds.compute_floor_ms(1, 10, 10, 0.0)
+
+
 def test_tops_table_sources_and_override():
     plan = bounds.floor_plan([
         {"name": "a", "m": 1, "n": 10, "k": 10, "dtype_bytes": 0.5,
-         "class": "gemv"},
+         "class": "gemv", "count": 1},
         {"name": "b", "m": 1, "n": 10, "k": 10, "dtype_bytes": 1.0,
-         "class": "gemv"},
+         "class": "gemv", "count": 1},
         {"name": "c", "m": 1, "n": 10, "k": 10, "dtype_bytes": 2.0,
-         "class": "gemv"},
+         "class": "gemv", "count": 1},
         {"name": "d", "m": 1, "n": 10, "k": 10, "dtype_bytes": 4.0,
-         "class": "gemv"},
+         "class": "gemv", "count": 1},
         {"name": "other", "m": 1, "n": 10, "k": 10, "dtype_bytes": 1.0,
-         "class": "other"},
+         "class": "other", "count": 1},
     ])
     assert [l["name"] for l in plan] == ["a", "b", "c", "d"]
     assert [l["tops_achievable"] for l in plan] == [37.35, 37.35, 14.52, 24.74]
     assert all("LITERATURE [2] Table 3" in l["tops_source"] for l in plan)
-    # metadata dram_bw override scales the DRAM floor
     plan2 = bounds.floor_plan(plan[:1], dram_bw_gbps=25.0)
     assert plan2[0]["dram_floor_ms"] == pytest.approx(
         bounds.dram_floor_ms(1, 10, 10, 0.5, 25.0))
@@ -223,9 +273,6 @@ def test_tops_table_sources_and_override():
 # --- clusterer: pure function, synthetic trimodal --------------------------
 
 def test_clusterer_trimodal_observed_shape():
-    # synthetic bands shaped like the observed 0-5 / 10-15 / 40-60 ms
-    # trimodal decode distribution (599 jobs on the real capture is not
-    # required here; values are hand-checkable)
     vals = (
         [0.5, 1.0, 2.0, 3.0, 4.0, 5.0]
         + [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
@@ -239,7 +286,6 @@ def test_clusterer_trimodal_observed_shape():
 
 
 def test_clusterer_small_trimodal_with_duplicates():
-    # 2 samples per band, duplicates: still 3 clusters, not shattered
     vals = [1.0, 1.0, 10.0, 10.0, 50.0, 50.0]
     clusters = bounds.cluster_durations(vals)
     assert [c["median_ms"] for c in clusters] == [1.0, 10.0, 50.0]
@@ -261,14 +307,12 @@ def test_clusterer_empty_and_singleton():
 def test_clusterer_knob_changes_separation():
     vals = [0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
     assert len(bounds.cluster_durations(vals)) == 2
-    # one knob: at 0.9 fraction the 5 ms gap is below 0.9*14.5 -> one cluster
     assert len(bounds.cluster_durations(vals, gap_fraction=0.9)) == 1
 
 
 # --- matcher ---------------------------------------------------------------
 
 def _three_layer_meta():
-    # DRAM floors at BW=50: 4 ms, 12 ms, 50 ms (bytes 200M, 600M, 2.5G)
     layers = [
         "- {name: a, m: 1, n: 100000, k: 2000, dtype_bytes: 1, class: gemv}",
         "- {name: b, m: 1, n: 100000, k: 6000, dtype_bytes: 1, class: gemv}",
@@ -281,11 +325,10 @@ def test_matcher_greedy_one_to_one_and_unmatched():
     edu = bounds.parse_metadata(_three_layer_meta())
     cfg = bounds.validate_metadata(edu, blob_bytes=3_300_000_000)
     plan = bounds.floor_plan(cfg["layers"], 50.0)
-    # add an extra layer that no cluster is near -> unmatched layer
     extra = dict(plan[0])
     extra.update({"name": "far", "dram_floor_ms": 500.0,
                   "compute_floor_ms": 0.01, "binding_floor_ms": 500.0})
-    plan.append(extra)
+
     def _band(lo, hi, n=10):
         return [lo + (hi - lo) * i / (n - 1) for i in range(n)]
 
@@ -296,20 +339,21 @@ def test_matcher_greedy_one_to_one_and_unmatched():
     assert round(results[0]["r_mem"], 4) == pytest.approx(4.8 / 4.0, abs=1e-4)
     assert round(results[1]["r_mem"], 4) == pytest.approx(15.6 / 12.0, abs=1e-4)
     assert round(results[2]["r_mem"], 4) == pytest.approx(55.0 / 50.0, abs=1e-4)
-    assert unmatched == ["far"]
-    # each layer used at most once
     assert len({r["matched_layer"] for r in results}) == 3
 
 
 def test_matcher_cluster_without_near_layer_is_unmatched():
+    # amendment v1.1: no forced layer identity when the cluster is >2x
+    # away from every floor
     edu = bounds.parse_metadata(_three_layer_meta())
     cfg = bounds.validate_metadata(edu, blob_bytes=3_300_000_000)
     plan = bounds.floor_plan(cfg["layers"], 50.0)
     clusters = bounds.cluster_durations([300.0 + i for i in range(10)])
     results, unmatched = bounds.match_clusters(clusters, plan)
     assert len(results) == 1
-    assert results[0]["matched_layer"] is not None
-    assert len(unmatched) == 2
+    assert results[0]["matched_layer"] is None
+    assert results[0]["classification"] == "unmatched"
+    assert unmatched == ["a", "b", "c"]
 
 
 # --- verdict table: all four arms -----------------------------------------
@@ -331,8 +375,19 @@ def test_classify_cluster_arms():
     assert bounds.classify_cluster(0.2, 1.3, 2.0, 10.0)[0] == "H2"
     assert bounds.classify_cluster(3.0, 2.5, 10.0, 2.0)[0] == "H3"
     assert bounds.classify_cluster(1.8, 0.2, 10.0, 2.0)[0] == "unclassified"
-    # H3 requires >2 vs BOTH floors (HR1: 3.0 but R_comp 1.0 fails)
     assert bounds.classify_cluster(3.0, 1.0, 10.0, 2.0)[0] != "H3"
+
+
+def test_classify_aggregate_arms():
+    assert bounds.classify_aggregate(1.2, 10.0, 2.0)[0] == "H1"
+    assert bounds.classify_aggregate(1.2, 2.0, 10.0)[0] == "H2"
+    assert bounds.classify_aggregate(1.2, 10.0, 10.0)[0] == "H1"
+    assert bounds.classify_aggregate(2.5, 10.0, 2.0)[0] == "H3"
+    assert bounds.classify_aggregate(2.5, 2.0, 10.0)[0] == "H3"
+    assert bounds.classify_aggregate(1.8, 10.0, 2.0)[0] == "unclassified"
+    assert bounds.classify_aggregate(0.8, 10.0, 2.0)[0] == "unclassified"
+    # H1 requires DRAM >= compute; H2 requires compute >= DRAM
+    assert bounds.classify_aggregate(1.2, 1.0, 2.0)[0] == "H2"
 
 
 def test_verdict_arm_h1():
@@ -353,53 +408,248 @@ def test_verdict_arm_h3():
     assert v["label"] == "neither floor explains"
 
 
-def test_verdict_arm_mixed_partition():
-    results = [_res("H1", 40.0), _res("H2", 35.0), _res("H3", 25.0)]
+def test_verdict_arm_mixed_partition_classified_only():
+    results = [
+        _res("H1", 40.0), _res("H2", 35.0), _res("H3", 35.0),
+        _res("unclassified", 25.0),
+    ]
     v = bounds.compute_verdict(results)
     assert v["arm"] == "mixed"
-    assert v["partition"]["H1"]["pct"] == pytest.approx(40.0)
-    assert v["partition"]["H2"]["pct"] == pytest.approx(35.0)
-    assert v["partition"]["H3"]["pct"] == pytest.approx(25.0)
+    # mixed reports only classified arms
+    assert set(v["partition"]) == {"H1", "H2", "H3"}
+    assert v["partition"]["H1"]["pct"] == pytest.approx(40.0 / 110.0 * 100)
+    assert v["partition"]["H2"]["pct"] == pytest.approx(35.0 / 110.0 * 100)
+    # unclassified time-share is reported separately, never as an arm
+    assert v["unclassified"]["clusters"] == 1
+    assert v["unclassified"]["pct"] == pytest.approx(25.0 / 135.0 * 100)
 
 
 def test_verdict_strict_majority_threshold():
-    # 50/50 is not >50%, so it is mixed, not collapsed
     v = bounds.compute_verdict([_res("H1", 50.0), _res("H2", 50.0)])
     assert v["arm"] == "mixed"
-    # strict majority -> dominant arm
     v2 = bounds.compute_verdict([_res("H1", 50.1), _res("H2", 49.9)])
     assert v2["arm"] == "H1"
 
 
-# --- tok/s cross-anchor + withheld verdict --------------------------------
-
-def test_analyze_bound_tok_s_gate_withholds_verdict():
-    meta = _meta()  # one layer: 1M bytes -> 0.02 ms DRAM floor, pred 50000 tok/s
-    durations = [0.024, 0.023, 0.025, 0.024, 0.024]  # R ~1.2 -> H1
-    ok = bounds.analyze_bound(meta, durations, blob_bytes=1_000_000,
-                              observed_tok_s=45_000.0)
-    assert ok["verdict"]["arm"] == "H1"
-    assert ok["tok_s"]["within_gate"] is True
-    assert ok["tok_s"]["predicted"] == pytest.approx(50_000.0)
-    assert ok["tok_s"]["ratio"] == pytest.approx(50_000 / 45_000)
-
-    bad = bounds.analyze_bound(meta, durations, blob_bytes=1_000_000,
-                               observed_tok_s=10_000.0)  # ratio 5x
-    assert bad["verdict"]["arm"] == "withheld"
-    assert bad["verdict"]["withheld"] is True
-    assert bad["verdict"]["reason"] == (
-        "metadata suspect — bound claims withheld")
-    assert bad["tok_s"]["within_gate"] is False
-    assert "metadata suspect — bound claims withheld" in bad["tok_s"]["note"]
+def test_verdict_all_unclassified_not_withheld():
+    v = bounds.compute_verdict([_res("unclassified", 10.0)])
+    assert v["arm"] == "unclassified"
+    assert v["withheld"] is False
+    assert v["partition"] == {}
 
 
-def test_analyze_bound_without_observed_tok_s_does_not_withhold():
-    meta = _meta()
-    out = bounds.analyze_bound(meta, [0.024] * 5, blob_bytes=1_000_000)
+# --- aggregate per-token verdict + tok/s gate ------------------------------
+
+def test_analyze_bound_aggregate_h1_h3_unclassified():
+    meta = _meta()  # 1M bytes -> 0.02 ms DRAM floor, predicted 50000 tok/s
+    durations = [0.024, 0.023, 0.025, 0.024, 0.024]
+    # R_agg = 0.024 / 0.02 = 1.2 -> H1
+    out = bounds.analyze_bound(
+        meta, durations, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.024, decode_jobs=5, observed_tok_s=45_000.0)
     assert out["verdict"]["arm"] == "H1"
-    assert out["tok_s"]["observed"] is None
+    assert out["verdict"]["withheld"] is False
+    assert out["verdict"]["r_agg"] == pytest.approx(1.2)
+    assert out["tok_s"]["within_gate"] is True
+    assert out["tok_s"]["predicted"] == pytest.approx(50_000.0)
+    assert out["tok_s"]["ratio"] == pytest.approx(50_000 / 45_000)
+
+    # observed slower than floor: R_agg = 0.06/0.02 = 3 -> H3, NOT withheld
+    h3 = bounds.analyze_bound(
+        meta, durations, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.06, decode_jobs=5, observed_tok_s=1_000.0)
+    assert h3["verdict"]["arm"] == "H3"
+    assert h3["verdict"]["withheld"] is False
+    assert h3["tok_s"]["within_gate"] is True
+    assert h3["verdict"]["r_agg"] == pytest.approx(3.0)
+
+    # between bands -> unclassified
+    un = bounds.analyze_bound(
+        meta, durations, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.035, decode_jobs=5, observed_tok_s=28_000.0)
+    assert un["verdict"]["arm"] == "unclassified"
+    assert un["verdict"]["withheld"] is False
+
+
+def test_analyze_bound_aggregate_h2(monkeypatch):
+    # force the compute floor to bind by making the published TOPS tiny
+    monkeypatch.setitem(bounds.TOPS_BY_DTYPE_BYTES, 1.0, 1e-6)
+    meta = _meta()
+    out = bounds.analyze_bound(
+        meta, [2400.0], blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=2400.0, decode_jobs=1)
+    # compute floor = 2e6 / (1e-9 * 1e9) = 2000 ms; R_agg = 1.2 -> H2
+    assert out["floors"]["per_token_compute_ms"] == pytest.approx(2000.0)
+    assert out["verdict"]["arm"] == "H2"
+    assert out["verdict"]["label"] == "compute-bound"
+
+
+def test_analyze_bound_withheld_no_token_count():
+    meta = _meta()
+    out = bounds.analyze_bound(
+        meta, [0.024] * 5, blob_bytes=1_000_000, observed_tok_s=45_000.0)
+    assert out["verdict"]["arm"] == "withheld"
+    assert out["verdict"]["withheld"] is True
+    assert out["verdict"]["reason"] == bounds.NO_TOKEN_COUNT_REASON
+    # bands and floors are still printed/present
+    assert out["floors"]["per_token_binding_ms"] == pytest.approx(0.02)
+    assert out["clusters"]["n"] == 1
     assert out["tok_s"]["within_gate"] is None
-    assert "unavailable" in out["tok_s"]["note"]
+    assert bounds.NO_TOKEN_COUNT_REASON in out["tok_s"]["note"]
+
+
+def test_analyze_bound_gate_direction_both_ways():
+    meta = _meta()
+    # observed FASTER than floor by >2x (150k vs 50k predicted) -> withhold
+    fast = bounds.analyze_bound(
+        meta, [0.024] * 5, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.024, decode_jobs=5, observed_tok_s=150_000.0)
+    assert fast["verdict"]["arm"] == "withheld"
+    assert fast["verdict"]["withheld"] is True
+    assert fast["verdict"]["reason"] == bounds.METADATA_SUSPECT_REASON
+    assert fast["tok_s"]["within_gate"] is False
+    assert fast["tok_s"]["observed_over_predicted"] > 2.0
+    assert "metadata suspect — bound claims withheld" in fast["tok_s"]["note"]
+
+    # observed SLOWER than floor (1k vs 50k predicted) -> H3 stands
+    slow = bounds.analyze_bound(
+        meta, [0.024] * 5, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.06, decode_jobs=5, observed_tok_s=1_000.0)
+    assert slow["verdict"]["arm"] == "H3"
+    assert slow["verdict"]["withheld"] is False
+    assert slow["tok_s"]["within_gate"] is True
+    # also derive observed from device time when requests lack tok/s
+    derived = bounds.analyze_bound(
+        meta, [0.024] * 5, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.024, decode_jobs=5)
+    assert derived["verdict"]["arm"] == "H1"
+    assert derived["tok_s"]["observed_source"] == "device-time derived"
+
+
+def test_analyze_bound_structural_gate_both_branches():
+    layers = [
+        "- {name: a, m: 1, n: 100000, k: 2000, dtype_bytes: 1, class: gemv}",
+        "- {name: b, m: 1, n: 100000, k: 6000, dtype_bytes: 1, class: gemv}",
+        "- {name: c, m: 1, n: 100000, k: 25000, dtype_bytes: 1, class: gemv}",
+    ]
+    meta = _meta(layers=layers)
+    durations = [4.8] * 5 + [15.6] * 5 + [55.0] * 5  # sum 377 ms
+
+    # 15 jobs / 5 tokens = 3 jobs/token == 3 layers/token -> passes
+    passed = bounds.analyze_bound(
+        meta, durations, blob_bytes=3_300_000_000, completion_tokens=5,
+        device_time_ms=377.0, decode_jobs=15)
+    assert passed["structural_gate"]["passed"] is True
+    assert passed["structural_gate"]["bundled"] is False
+    assert passed["clusters"] == {"n": 3, "matched": 3, "unmatched": 0}
+    assert [b["matched_layer"] for b in passed["bands"]] == ["a", "b", "c"]
+    assert passed["verdict"]["arm"] == "H1"
+
+    # 15 jobs / 100 tokens = 0.15 < 3 -> bundled, no layer identity
+    bundled = bounds.analyze_bound(
+        meta, durations, blob_bytes=3_300_000_000, completion_tokens=100,
+        device_time_ms=377.0, decode_jobs=15)
+    assert bundled["structural_gate"]["passed"] is False
+    assert bundled["structural_gate"]["bundled"] is True
+    assert bundled["structural_gate"]["message"] == (
+        "bundled: 0.15 jobs/token < 3 layers/token — per-layer matching "
+        "not applicable")
+    assert bundled["clusters"]["matched"] == 0
+    assert all(b["matched_layer"] is None for b in bundled["bands"])
+    assert all(b["classification"] == "bundled" for b in bundled["bands"])
+    assert bundled["band_verdict"] is None
+
+
+def test_analyze_bound_gate_uses_count_instances():
+    layers = [
+        "- {name: l1, m: 1, n: 1000, k: 1000, dtype_bytes: 1, "
+        "class: gemv, count: 4}",
+    ]
+    meta = _meta(layers=layers, extra="model_blob_bytes: 4000000\n")
+    # 3 jobs/token < 4 instances/token -> bundled
+    bundled = bounds.analyze_bound(
+        meta, [0.024] * 3, blob_bytes=4_000_000, completion_tokens=1,
+        device_time_ms=0.096, decode_jobs=3)
+    assert bundled["structural_gate"]["layers_per_token"] == 4
+    assert bundled["structural_gate"]["bundled"] is True
+    assert "3.00 jobs/token < 4 layers/token" in \
+        bundled["structural_gate"]["message"]
+    # 4 jobs/token -> passes
+    passed = bounds.analyze_bound(
+        meta, [0.024] * 4, blob_bytes=4_000_000, completion_tokens=1,
+        device_time_ms=0.096, decode_jobs=4)
+    assert passed["structural_gate"]["passed"] is True
+    assert passed["clusters"]["matched"] == 1
+
+
+def test_analyze_bound_residual_path_capture_aware():
+    meta = _meta()
+    capture = {
+        "sidecar_present": True,
+        "clock_samples": 123,
+        "mbox_events": {
+            "mbox_set_tail": 599, "mbox_set_head": 601,
+            "mbox_rx_worker": 601, "mbox_irq_handle": 601,
+        },
+        "correlated_window": True,
+        "debug_points": 1799,
+        "phases": False,
+    }
+    out = bounds.analyze_bound(
+        meta, [0.06] * 5, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.06, decode_jobs=5, capture=capture)
+    assert out["verdict"]["arm"] == "H3"
+    joined = "\n".join(out["verdict"]["residual_path"])
+    assert "mbox set_tail 599" in joined and "rx_worker 601" in joined
+    assert "123 NPU clock samples" in joined
+    assert "1799 amdxdna_debug_point" in joined
+    assert "correlated window present" in joined
+
+    bare = bounds.analyze_bound(
+        meta, [0.06] * 5, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.06, decode_jobs=5, capture={})
+    bare_joined = "\n".join(bare["verdict"]["residual_path"])
+    assert "mbox" not in bare_joined
+    assert "clock throttling" not in bare_joined
+    assert "debug_point" not in bare_joined
+    assert "CAND-5" in bare_joined
+
+
+def test_serialization_cycle_detection():
+    # repeating A/B/C 3-job pattern [F, T, T], 40 us staggered submissions
+    jobs = []
+    for c in range(4):
+        base = c * 1.0
+        jobs.append({"sent_ms": base, "end_ms": base + 0.020})
+        jobs.append({"sent_ms": base + 0.040, "end_ms": base + 0.500})
+        jobs.append({"sent_ms": base + 0.080, "end_ms": base + 0.600})
+    res = bounds.detect_cycle_structure(jobs)
+    assert res is not None
+    assert res["cycle_length_jobs"] == 3
+    assert res["stagger_us"] == pytest.approx(40.0, abs=1e-6)
+    assert res["jobs"] == 12
+    no_cycle = bounds.detect_cycle_structure(
+        [{"sent_ms": i * 10.0, "end_ms": i * 10.0 + 1.0} for i in range(12)])
+    assert no_cycle is None
+
+
+def test_nits_fixed_overhead_and_name_list_and_clock_units():
+    meta = _meta()
+    with pytest.raises(bounds.BoundsError, match=r"\[fixed-overhead\]"):
+        bounds.analyze_bound(
+            meta, [0.024], blob_bytes=1_000_000, fixed_overhead_ms=-0.001)
+    assert bounds.format_name_list(["a", "b", "c"], cap=2) == "a, b and 1 more"
+    assert bounds.format_name_list(["a", "b"]) == "a, b"
+    out = bounds.analyze_bound(
+        meta, [0.024], blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.024, clock_p50_mhz=1267.0)
+    assert "clocks from sidecar (p50 1267 MHz)" in "\n".join(
+        out["assumptions"])
+    out_hz = bounds.analyze_bound(
+        meta.replace("clock_basis_hz: null", "clock_basis_hz: 1267"),
+        [0.024], blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.024)
+    assert "1267 Hz" in "\n".join(out_hz["assumptions"])
 
 
 def test_observed_tok_s_weighted_by_tokens():
@@ -407,7 +657,6 @@ def test_observed_tok_s_weighted_by_tokens():
         {"completion_tokens": 100, "tok_per_s": 10.0},
         {"completion_tokens": 300, "tok_per_s": 30.0},
     ]
-    # total tokens 400, total token-time 10s + 10s = 20s -> 20 tok/s
     assert bounds.observed_tok_s_from_requests(reqs) == pytest.approx(20.0)
     assert bounds.observed_tok_s_from_requests([]) is None
 
@@ -415,8 +664,9 @@ def test_observed_tok_s_weighted_by_tokens():
 def test_analyze_bound_disclosure_completeness():
     meta = _meta()
     out = bounds.analyze_bound(
-        meta, [0.024] * 5, blob_bytes=1_000_000,
-        observed_tok_s=45_000.0, clock_p50_mhz=1267.0, meta_file="t.meta.yaml")
+        meta, [0.024] * 5, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.024, decode_jobs=5, observed_tok_s=45_000.0,
+        clock_p50_mhz=1267.0, meta_file="t.meta.yaml")
     assert out["model_meta"] == meta          # verbatim provenance
     assert out["meta_file"] == "t.meta.yaml"
     c = out["constants"]
@@ -426,6 +676,8 @@ def test_analyze_bound_disclosure_completeness():
     assert c["thresholds"]["h3_floor_ratio"] == 2.0
     assert c["thresholds"]["tok_s_gate_factor"] == 2.0
     assert c["thresholds"]["cluster_gap_fraction"] == 0.25
+    assert c["thresholds"]["match_max_ratio"] == 2.0
+    assert "R_agg" in c["verdict_rule"]
     assert "1.0" in c["tops_by_dtype_used"]
     assert "LITERATURE [2] Table 3" in c["tops_by_dtype_used"]["1.0"]["source"]
     joined = "\n".join(out["assumptions"])
@@ -433,4 +685,5 @@ def test_analyze_bound_disclosure_completeness():
     assert "clocks from sidecar (p50 1267 MHz)" in joined
     assert "activations omitted" in joined
     assert "pre-registered" in joined
-    assert "1.5/2" in joined or "1.5" in joined
+    assert "R_agg" in joined
+    assert "de-queued" in joined

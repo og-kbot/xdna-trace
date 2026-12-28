@@ -128,18 +128,124 @@ def job_pairs(events):
     return _complete_pairs(_job_groups(events))
 
 
-def device_bracket_durations_ms(trace):
-    """Complete sent->fence device brackets in ms, using the SAME
-    fence-keyed grouping (`_job_groups`) as the CAND-1 split — one
-    definition, never forked (CAND2-SPEC §Analysis)."""
+def dequeued_job_records(trace):
+    """Per-job de-queued execution records (CAND2 amendment v1.1 item 2).
+
+    Uses the SAME fence-keyed grouping (`_job_groups`) as the CAND-1
+    split — one definition, never forked.  Per hwctx lane, jobs are
+    ordered by submission (sent_ts) and execution time is
+    end_i - max(sent_i, end_prev_same_lane); clamped at 0 for a wholly
+    contained job and prev_end is the lane's running max end.  Returns
+    dicts with run/sent_ts/end (us), hwctx, and dequeued_ms.
+    """
     events = [e for e in trace.get("traceEvents", [])
               if isinstance(e, dict) and e.get("ph") == "i"]
     groups = _job_groups(events)
-    return [
-        (d["end"] - d["sent_ts"]) / 1000.0
-        for d in groups.values()
-        if "run" in d and "end" in d and "sent_ts" in d
+    by_lane = {}
+    for d in groups.values():
+        if "run" in d and "end" in d and "sent_ts" in d:
+            by_lane.setdefault(d.get("hwctx"), []).append(d)
+    records = []
+    for lane, jobs in by_lane.items():
+        jobs_sorted = sorted(
+            jobs, key=lambda d: (d["sent_ts"], d["run"],
+                                 d.get("hseq", 0)))
+        prev_end = None
+        for d in jobs_sorted:
+            start = d["sent_ts"] if prev_end is None else max(
+                d["sent_ts"], prev_end)
+            exec_us = d["end"] - start
+            if exec_us < 0:
+                exec_us = 0.0
+            records.append({
+                "run": d["run"],
+                "sent_ts": d["sent_ts"],
+                "end": d["end"],
+                "hwctx": lane,
+                "hseq": d.get("hseq"),
+                "dequeued_ms": exec_us / 1000.0,
+            })
+            prev_end = d["end"] if prev_end is None else max(
+                prev_end, d["end"])
+    return records
+
+
+def device_bracket_durations_ms(trace):
+    """De-queued per-job execution durations in ms (the ONLY duration
+    used for CAND-2 clustering/per-band detail since amendment v1.1)."""
+    return [r["dequeued_ms"] for r in dequeued_job_records(trace)]
+
+
+def bound_capture_context(trace, correlation, clks, sidecar_present,
+                          phases=False):
+    """De-queued records + correlated device time + structural/serialization
+    context for the CAND-2 Bound section (amendment v1.1)."""
+    records = dequeued_job_records(trace)
+    spans = []
+    if correlation is not None:
+        for r in correlation.get("requests", []):
+            if "start_ns" in r and "end_ns" in r:
+                spans.append((r["start_ns"] / 1000.0,
+                              r["end_ns"] / 1000.0))
+    attributed = records
+    if spans and records:
+        filtered = [
+            r for r in records
+            if any(s0 <= r["run"] and r["end"] <= s1 for s0, s1 in spans)
+        ]
+        if filtered:
+            attributed = filtered
+    device_time_ms = None
+    if correlation is not None and attributed:
+        device_time_ms = sum(r["dequeued_ms"] for r in attributed)
+    lanes = {}
+    for r in attributed:
+        lanes.setdefault(r["hwctx"], []).append(r)
+    dominant_lane = None
+    decode_jobs = None
+    if lanes:
+        dominant_lane = max(lanes, key=lambda lane: len(lanes[lane]))
+        decode_jobs = len(lanes[dominant_lane])
+    serialization = None
+    lane_order = ([dominant_lane] if dominant_lane in lanes else []) + [
+        lane for lane in lanes if lane != dominant_lane
     ]
+    for lane in lane_order:
+        jobs = sorted(lanes[lane], key=lambda r: r["sent_ts"])
+        res = bounds_mod.detect_cycle_structure([
+            {"sent_ms": r["sent_ts"] / 1000.0, "end_ms": r["end"] / 1000.0}
+            for r in jobs
+        ])
+        if res is not None:
+            serialization = res
+            serialization["lane"] = lane
+            break
+    events = [e for e in trace.get("traceEvents", [])
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    counts = {}
+    for e in events:
+        name = e.get("name")
+        counts[name] = counts.get(name, 0) + 1
+    capture = {
+        "sidecar_present": bool(sidecar_present),
+        "clock_samples": len(clks) if clks else 0,
+        "mbox_events": {
+            name: counts.get(name, 0)
+            for name in ("mbox_set_tail", "mbox_set_head",
+                         "mbox_rx_worker", "mbox_irq_handle")
+        },
+        "correlated_window": bool(spans),
+        "debug_points": counts.get("amdxdna_debug_point", 0),
+        "phases": bool(phases),
+    }
+    return {
+        "records": records,
+        "device_time_ms": device_time_ms,
+        "decode_jobs": decode_jobs,
+        "dominant_decode_lane": dominant_lane,
+        "serialization": serialization,
+        "capture": capture,
+    }
 
 
 def summarize(trace, samples=None, phases=False, completion_tokens=None,
@@ -503,7 +609,7 @@ def find_trace(path_arg):
 
 
 def fmt_bound(bound):
-    """Human format for the CAND-2 Bound section (docs/CAND2-SPEC.md)."""
+    """Human format for the CAND-2 Bound section (amendment v1.1)."""
     meta_name = bound.get("meta_file") or "metadata"
     lines = [
         f"Bound ({bound['model']}, meta supplied: {meta_name}):"
@@ -513,11 +619,42 @@ def fmt_bound(bound):
         f"  clusters: {c['n']} (matched {c['matched']}; "
         f"unmatched {c['unmatched']})"
     )
+    fl = bound.get("floors", {})
+    if fl:
+        lines.append(
+            "  floors/token: DRAM "
+            f"{fl['per_token_dram_ms']:.2f} ms, compute "
+            f"{fl['per_token_compute_ms']:.2f} ms, binding "
+            f"{fl['per_token_binding_ms']:.2f} ms (count-weighted)"
+        )
+    agg = bound.get("aggregate", {})
+    if agg.get("t_token_ms") is not None:
+        lines.append(
+            f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
+            f"sum_floors {agg['floor_ms']:.2f} ms = "
+            f"{agg['r_agg']:.2f}" if agg.get("r_agg") is not None else
+            f"  R_agg: T_token {agg['t_token_ms']:.2f} ms / "
+            f"sum_floors n/a"
+        )
+    else:
+        lines.append(
+            "  R_agg: T_token n/a — no token count (pass --correlated "
+            "with SSE)"
+        )
+    sg = bound.get("structural_gate", {})
+    if sg.get("bundled"):
+        lines.append(f"  {sg['message']}")
     for band in bound["bands"]:
         if band["matched_layer"] is None:
-            lines.append(
-                f"  band {band['median_ms']:6.1f} ms  unmatched"
-            )
+            if sg.get("bundled"):
+                lines.append(
+                    f"  band {band['median_ms']:6.1f} ms  de-queued "
+                    f"(n={band['n']}; no layer identity)"
+                )
+            else:
+                lines.append(
+                    f"  band {band['median_ms']:6.1f} ms  unmatched"
+                )
         else:
             lines.append(
                 f"  band {band['median_ms']:6.1f} ms  \u2248 "
@@ -529,35 +666,71 @@ def fmt_bound(bound):
     if lay["unmatched"] or lay["unmodeled_other"]:
         extra = []
         if lay["unmatched"]:
-            extra.append("unmatched: " + ", ".join(lay["unmatched"]))
+            extra.append("unmatched: "
+                         + bounds_mod.format_name_list(lay["unmatched"]))
         if lay["unmodeled_other"]:
             extra.append("unmodeled (class other): "
-                         + ", ".join(lay["unmodeled_other"]))
+                         + bounds_mod.format_name_list(
+                             lay["unmodeled_other"]))
         lines.append(f"  layers: {lay['n']} ({'; '.join(extra)})")
+    bv = bound.get("band_verdict")
+    if bv is not None:
+        if bv["arm"] == "mixed":
+            parts = [
+                f"{arm} {p['pct']:.0f}% ({p['clusters']} clusters)"
+                for arm, p in sorted(bv["partition"].items())
+            ]
+            uncl = bv.get("unclassified", {})
+            lines.append(
+                f"  bands verdict: mixed — " + ", ".join(parts)
+                + f"; unclassified {uncl.get('pct', 0.0):.0f}% "
+                  f"({uncl.get('clusters', 0)} clusters)"
+            )
+        elif bv["arm"] not in ("unclassified",):
+            lines.append(
+                f"  bands verdict: {bv['arm']} ({bv['label']}) — "
+                f"{bv['matched_time_pct']:.0f}% of classified time"
+            )
     v = bound["verdict"]
-    if v["arm"] == "mixed":
-        parts = []
-        for arm, p in sorted(v["partition"].items()):
-            parts.append(f"{arm} {p['pct']:.0f}% ({p['clusters']} clusters)")
+    if v["arm"] == "withheld":
+        lines.append(f"  verdict: withheld — {v['reason']}")
+    elif v["arm"] == "mixed":
+        parts = [
+            f"{arm} {p['pct']:.0f}% ({p['clusters']} clusters)"
+            for arm, p in sorted(v.get("partition", {}).items())
+        ]
+        uncl = v.get("unclassified", {})
         lines.append(
             f"  verdict: mixed — " + ", ".join(parts)
+            + f"; unclassified {uncl.get('pct', 0.0):.0f}%"
         )
-    elif v["arm"] == "withheld":
-        lines.append(f"  verdict: {v['label']}")
     else:
-        lines.append(
-            f"  verdict: {v['arm']} ({v['label']}) — "
-            f"{v['matched_time_pct']:.0f}% of matched token time, "
-            f"R\u0304 {v['r_weighted_mean']:.2f}"
-        )
+        extra = ""
+        if v.get("r_agg") is not None:
+            extra = f" — R_agg {v['r_agg']:.2f}"
+        elif v.get("matched_time_pct") is not None:
+            extra = (f" — {v['matched_time_pct']:.0f}% of matched token "
+                     f"time, R\u0304 {v['r_weighted_mean']:.2f}")
+        lines.append(f"  verdict: {v['arm']} ({v['label']}){extra}")
         if v.get("residual_path"):
             lines.append("  residual path (H3):")
             for item in v["residual_path"]:
                 lines.append(f"    - {item}")
+    ser = bound.get("serialization")
+    if ser:
+        lines.append(
+            f"  serialization: {ser['cycle_length_jobs']}-job cycle "
+            f"detected, stagger {ser['stagger_us']:.1f} \u00b5s between "
+            f"consecutive submissions (max {ser['stagger_max_us']:.1f} "
+            f"\u00b5s, n={ser['jobs']})"
+        )
     ts = bound["tok_s"]
     pred = ("n/a" if ts["predicted"] is None
             else f"{ts['predicted']:.1f}")
-    obs = ("n/a" if ts["observed"] is None else f"{ts['observed']:.1f}")
+    obs_val = ts.get("observed")
+    if obs_val is None:
+        obs_val = ts.get("effective_observed")
+    obs = ("n/a" if obs_val is None else f"{obs_val:.1f}")
     if ts["ratio"] is not None:
         gate = ("within gate" if ts["within_gate"]
                 else ts["note"])
@@ -733,16 +906,31 @@ def main(args):
                 if cstats is not None:
                     clock_p50 = cstats.get("p50")
             overhead_us = getattr(args, "fixed_overhead_us", None)
+            if overhead_us is not None and overhead_us < 0:
+                print(
+                    f"error: {model_meta_path}: bounds gate failed "
+                    f"[fixed-overhead]: --fixed-overhead-us must be "
+                    f"non-negative, got {overhead_us:g}",
+                    file=sys.stderr)
+                return 1
+            ctx = bound_capture_context(
+                trace, correlation, clks, sidecar_present,
+                phases=getattr(args, "phases", False))
             try:
                 bound = bounds_mod.analyze_bound(
                     meta_text,
-                    device_bracket_durations_ms(trace),
+                    [r["dequeued_ms"] for r in ctx["records"]],
                     blob_bytes=getattr(args, "model_blob_bytes", None),
                     observed_tok_s=observed_tok_s,
                     fixed_overhead_ms=(
                         (overhead_us or 0.0) / 1000.0),
                     clock_p50_mhz=clock_p50,
                     meta_file=os.path.basename(model_meta_path),
+                    completion_tokens=completion_tokens,
+                    device_time_ms=ctx["device_time_ms"],
+                    decode_jobs=ctx["decode_jobs"],
+                    capture=ctx["capture"],
+                    serialization=ctx["serialization"],
                 )
             except bounds_mod.BoundsError as exc:
                 print(f"error: {model_meta_path}: {exc}", file=sys.stderr)

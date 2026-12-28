@@ -188,37 +188,58 @@ absence instead of backfilling.
 
 #### `--model-meta`: metadata-driven bound classification (CAND-2)
 
-`report --model-meta FILE [--model-blob-bytes N]` turns the duration
-clusters into a falsifiable memory-vs-compute verdict (spec:
-`docs/CAND2-SPEC.md`). The metadata file is an operator-supplied YAML
-subset: top-level `model`, optional `clock_basis_hz`, `dram_bw_gbps`,
+`report --model-meta FILE [--model-blob-bytes N]` turns the capture into
+a falsifiable memory-vs-compute verdict (spec: `docs/CAND2-SPEC.md`,
+amendment v1.1). The metadata file is an operator-supplied YAML subset:
+top-level `model`, optional `clock_basis_hz`, `dram_bw_gbps`,
 `model_blob_bytes`, and a `layers:` list of
-`- {name: ..., m: ..., n: ..., k: ..., dtype_bytes: ..., class: gemv|gemm|other}`
-entries. No YAML dependency: anything outside that shape is refused
-with a one-line error.
+`- {name: ..., m: ..., n: ..., k: ..., dtype_bytes: ..., count: ..., class: gemv|gemm|other}`
+entries (`count:` is a positive per-token instance multiplicity,
+default 1; blob gate and floors use Σ count·bytes). No YAML
+dependency: anything outside that shape is refused with a one-line
+error.
 
 Text adds a `Bound` section after the split block; `--json` adds
-`summary["bound"]`. On success it reports clusters from the existing
-fence-keyed sent→fence device brackets, greedy `|log R|` layer matching,
-the DRAM and compute floors (BW default 50 GB/s [2] §5.2.1; TOPS from
-[2] Tables 2–3 by dtype width), and a time-weighted verdict (H1
-DRAM-bound / H2 compute-bound / H3 neither floor explains / mixed
-partition). The metadata file is copied verbatim into
-`bound.model_meta`; all constants, sources, thresholds and assumption
-lines ship in both text and JSON. The optional
-`--fixed-overhead-us US` adds a fixed per-layer term to both floors
-(off by default).
+`summary["bound"]`. Per-job durations are the de-queued execution
+primitive `end_i - max(sent_i, end_prev_same_lane)` (never raw
+sent→fence brackets, whose queue time double-counts pipelined jobs).
+The primary verdict is the per-token aggregate
+`R_agg = T_token / Σ_floors(full declared layer set, count-weighted)`,
+where `T_token` = correlated request device time / completion tokens
+from `--correlated` + SSE. Pre-registered bands: H1 DRAM-bound / H2
+compute-bound when `R_agg ∈ [1.0, 1.5]` for the larger Σ floor; H3
+when `R_agg > 2.0`; otherwise unclassified. Without a token count the
+bands and floors are printed and the verdict is withheld with the named
+reason `no token count (pass --correlated with SSE)` (exit 0). The
+optional `--fixed-overhead-us US` (non-negative) adds a fixed per-layer
+term to both floors (off by default).
+
+Per-band cluster→layer detail is secondary and only runs when the
+structural gate passes (`jobs/token` on the dominant decode lane ≥
+modeled layer instances/token); otherwise the output prints
+`bundled: N jobs/token < M layers/token — per-layer matching not
+applicable` and no layer identity is claimed. The greedy matcher no
+longer force-matches distant clusters (unmatched layers are listed,
+bounded with `and N more`). When a repeating serialization cycle is
+detected, a `serialization:` line reports its cycle length in jobs and
+submission stagger. The metadata file is copied verbatim into
+`bound.model_meta`; all constants, sources, thresholds, capture-aware
+H3 residual susceptibility lines (citing sidecar/clock/mbox/debug-point
+counts actually present) and assumption lines ship in both text and
+JSON.
 
 Hard sanity gates refuse bad metadata with exit 1 and name the failing
 gate (`[blob-size]`, `[layer-shape]`, `[dtype-bytes]`, `[layer-class]`,
-`[no-layers]`, `[layer-fields]`, `[layer-name]`, `[model]`,
-`[clock-basis]`, `[dram-bw]`, `metadata-syntax`): Σ(layer bytes) must
-fall within [0.5×, 1.5×] of the model blob size, shapes must be positive
-integers, `dtype_bytes > 0`, at least one layer, class in the allowed
-set. A metadata file that passes gates but disagrees with SSE-observed
-tok/s by more than 2× withholds the verdict with
-`metadata suspect — bound claims withheld` (exit 0, not a bad-input
-error).
+`[layer-count]`, `[no-layers]`, `[layer-fields]`, `[layer-name]`,
+`[model]`, `[clock-basis]`, `[dram-bw]`, `[fixed-overhead]`,
+`metadata-syntax`): Σ(count·layer bytes) must fall within [0.5×, 1.5×]
+of the model blob size, shapes must be positive integers,
+`dtype_bytes > 0`, at least one layer, class in the allowed set. The
+tok/s gate withholds the verdict ONLY when the observed rate is faster
+than the floor by >2× (`observed/predicted > 2`, i.e. `R_agg < 0.5`,
+`metadata suspect — bound claims withheld`, exit 0); an observed rate
+slower than the floor is the valid H3 measurement and the verdict
+stands.
 
 Without `--model-meta`, output carries the note
 `Bound: no model metadata supplied — bound classification unavailable
@@ -227,17 +248,19 @@ Without `--model-meta`, output carries the note
 Example (format illustration; synthetic fixture values, not a capture):
 
 ```bash
-xdna-trace report cand2-trace.json --model-meta cand2.meta.yaml --model-blob-bytes 3300000000
+xdna-trace report cand2-trace.json --model-meta cand2.meta.yaml --model-blob-bytes 3300000000 --correlated cand2.correlated.json
 ```
 
 ```
 Bound (cand2-synthetic, meta supplied: cand2.meta.yaml):
   clusters: 3 (matched 3; unmatched 0)
+  floors/token: DRAM 66.00 ms, compute 0.13 ms, binding 66.00 ms (count-weighted)
+  R_agg: T_token 75.40 ms / sum_floors 66.00 ms = 1.14
   band    4.8 ms  ≈ layer_a   R_mem 1.20  R_comp 448.20  → DRAM-bound
   band   15.6 ms  ≈ layer_b   R_mem 1.30  R_comp 485.55  → DRAM-bound
   band   55.0 ms  ≈ layer_c   R_mem 1.10  R_comp 410.85  → DRAM-bound
-  verdict: H1 (DRAM-bound) — 100% of matched token time, R̄ 1.15
-  tok/s: predicted 15.2 vs observed 14.0 (ratio 1.08; within gate)
+  verdict: H1 (DRAM-bound) — R_agg 1.14
+  tok/s: predicted 15.2 vs observed 12.5 (ratio 1.21; within gate)
   assumptions: BW 50 GB/s (LITERATURE [2] §5.2.1 effective DRAM BW ~50 GB/s (XDNA2, Ryzen AI 7 350))
                clocks: no sidecar clock samples — TOPS basis used uncorrected
                weights-read floor only, activations omitted (R biased down)

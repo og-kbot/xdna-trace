@@ -75,7 +75,8 @@ fixture re-capture should restate this line for the new host.
 
 No new capture fixture is added: CAND-2 tests construct synthetic
 events/metadata in-memory (the gemma3-1b numbers in docs/CAND2-SPEC.md
-are illustrative placeholders, not anchors). Pinned synthetic values:
+are illustrative placeholders, not anchors). Amendment v1.1 anchors
+(aggregate per-token path, de-queued durations):
 
 - Trimodal clusterer shape (observed 0–5 / 10–15 / 40–60 ms bands):
   bands `[0.5,1,2,3,4,5]`, `[10..15]`, `[40..60 step 2]` -> 3 clusters,
@@ -83,10 +84,45 @@ are illustrative placeholders, not anchors). Pinned synthetic values:
 - Report fixture metadata (`cand2-synthetic`), three gemv layers with
   `dtype_bytes=1` and (n,k) = (100000,2000)/(100000,6000)/(100000,25000)
   -> layer bytes 200M/600M/2.5G (sum 3.3G; blob 3,300,000,000, ratio
-  1.0); DRAM floors at BW 50 GB/s = 4.0 / 12.0 / 50.0 ms.
-- Synthetic trace device brackets (5 samples per band):
+  1.0); DRAM floors at BW 50 GB/s = 4.0 / 12.0 / 50.0 ms (compute
+  binding 0.13 ms total, DRAM dominates).
+- Synthetic trace de-queued durations (5 samples per band):
   medians 4.80 / 15.60 / 55.00 ms -> R_mem 1.20 / 1.30 / 1.10, all
-  DRAM-binding, verdict H1 (100% matched time, R̄ 1.1477).
-- tok/s anchor: predicted 1000/(4+12+50) = 15.1515; observed 14.0 ->
-  ratio 1.082 (within 2× gate); observed 1.0 -> ratio 15.15 (withheld,
-  exit 0).
+  DRAM-binding; total de-queued device time = 377 ms.
+- Aggregate anchor: completion_tokens=5 -> T_token = 377/5 =
+  75.40 ms; Σ_floors (count-weighted) = 66.00 ms; R_agg = 1.1424 ->
+  H1. Structural gate: 15 jobs / 5 tokens = 3.00 jobs/token == 3
+  layers/token -> passes, per-band matching enabled. (tokens=100 ->
+  0.15 jobs/token < 3 -> `bundled`.)
+- tok/s anchor: predicted 1000/66 = 15.1515; observed 12.5 -> ratio
+  1.212 (within gate; slower-than-floor is not a gate trigger).
+  Observed 40 tok/s -> observed/predicted 2.64 > 2 -> withheld
+  metadata suspect, exit 0. Slower observation (tokens=2 -> R_agg
+  2.86 -> H3, observed 5 tok/s) stands un-withheld.
+- Synthetic pipelined C1 fixture (4 cycles x 3 jobs, 40 us stagger,
+  bracket containment, run==sent): lane union 200.0 ms == Σ de-queued
+  200.0 ms, vs raw sent->fence bracket sum 399.52 ms (1.997x) — the C1
+  double-count.
+- Serialization detection fixture: repeating 3-job [F,T,T] pattern,
+  40 us stagger -> cycle_length_jobs=3, stagger_us=40.0.
+
+## CAND-2 amendment v1.1 real-capture de-queued constants
+   (runs/npu-clean-200tok-20261219.json, computed once)
+
+- De-queued records (complete sent+fence pairs, all 599):
+  hwctx.131385.14 n=407 sum(dequeued)=8640.053 ms; hwctx.131385.13
+  n=192 sum=216.771 ms; total 8856.824 ms.
+- Per-lane Σ de-queued equals the union of sent->end intervals exactly
+  (8640.053 / 216.771 ms). busy_pct_by_lane uses the union of run->end
+  intervals: 8648.929 / 219.512 ms; difference is the submit (run->sent)
+  time only (8.876 / 2.741 ms).
+- Correlated request span (598 jobs contained): de-queued device time
+  8847.373 ms = 8630.602 (lane 14) + 216.771 (lane 13); / 128 tokens
+  -> T_token = 69.120 ms/token. Dominant decode lane hwctx.131385.14:
+  406 jobs / 128 tokens = 3.17 jobs/token (structural gate vs ~180
+  modeled layers/token -> bundled).
+- Serialization reading: 3-job cycle detected on dominant lane 14
+  (n=406, pattern confidence 0.995), stagger median 12.0 us (max
+  38.0 us) between consecutive submissions.
+- Capture carries: mbox set_tail 599 / set_head 601 / rx_worker 601 /
+  irq_handle 601; amdxdna_debug_point 1799; correlated window present.

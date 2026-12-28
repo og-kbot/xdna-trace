@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from conftest import load_report_text
+from xdna_trace import bounds as bounds_mod
 from xdna_trace import report as report_mod
 from xdna_trace.report import find_trace, main, summarize
 
@@ -613,12 +614,15 @@ layers:
 """
 
 # DRAM floors at BW=50 GB/s: 4.0 / 12.0 / 50.0 ms; compute floors are
-# tiny, so binding = DRAM for all three.  Synthetic device brackets:
+# tiny, so binding = DRAM for all three.  Synthetic de-queued durations:
 #   band 1 median 4.80 ms  -> R_mem 1.20
 #   band 2 median 15.60 ms -> R_mem 1.30
 #   band 3 median 55.00 ms -> R_mem 1.10
-# predicted tok/s = 1000 / (4 + 12 + 50) = 15.1515...
-# observed 14.0 tok/s -> ratio 1.082 (within 2x gate)
+# total de-queued device time = 5*(4.8+15.6+55) = 377 ms
+# completion tokens = 5 -> T_token = 75.4 ms; sum_floors = 66.0 ms
+# R_agg = 75.4/66 = 1.1424 -> H1; jobs/token = 15/5 = 3 == layers/token
+# predicted tok/s = 1000 / 66 = 15.1515; observed 12.5 -> ratio 1.212
+# (within 2x gate; observed slower than floor is not a gate trigger)
 _CAND2_BANDS_MS = [
     [4.70, 4.75, 4.80, 4.85, 4.90],
     [15.50, 15.55, 15.60, 15.65, 15.70],
@@ -664,15 +668,20 @@ def _write_cand2_meta(tmp_path, text=_CAND2_META, name="cand2.meta.yaml"):
     return p
 
 
+def _cand2_corr(tmp_path, tokens=5, tok_s=12.5, name="cand2.correlated.json"):
+    corr = tmp_path / name
+    corr.write_text(json.dumps({"correlation": {"requests": [
+        {"request_id": "req-1", "duration_s": 0.4, "jobs": 15,
+         "lane_max_pct": 50.0,
+         "completion_tokens": tokens, "tok_per_s": tok_s},
+    ]}}))
+    return corr
+
+
 def test_cand2_bound_fixture_anchors_and_provenance(tmp_path, capsys):
     trace = _cand2_trace(tmp_path)
     meta = _write_cand2_meta(tmp_path)
-    corr = tmp_path / "cand2.correlated.json"
-    corr.write_text(json.dumps({"correlation": {"requests": [
-        {"request_id": "req-1", "duration_s": 7.0, "jobs": 15,
-         "lane_max_pct": 50.0,
-         "completion_tokens": 100, "tok_per_s": 14.0},
-    ]}}))
+    corr = _cand2_corr(tmp_path)
     rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
                           json_flag=True, correlated=corr))
     assert rc == 0
@@ -691,11 +700,18 @@ def test_cand2_bound_fixture_anchors_and_provenance(tmp_path, capsys):
     assert [round(x["r_mem"], 3) for x in b["bands"]] == [1.2, 1.3, 1.1]
     assert all(x["binding"] == "DRAM" for x in b["bands"])
     assert all(x["classification"] == "DRAM-bound" for x in b["bands"])
+    # amendment v1.1 aggregate verdict path
+    assert b["structural_gate"]["passed"] is True
+    assert b["structural_gate"]["jobs_per_token"] == pytest.approx(3.0)
+    assert b["structural_gate"]["layers_per_token"] == 3
+    assert b["floors"]["per_token_binding_ms"] == pytest.approx(66.0)
+    assert b["aggregate"]["t_token_ms"] == pytest.approx(75.4)
+    assert b["aggregate"]["r_agg"] == pytest.approx(75.4 / 66.0)
     assert b["verdict"]["arm"] == "H1"
     assert b["verdict"]["withheld"] is False
     assert b["tok_s"]["predicted"] == pytest.approx(1000.0 / 66.0)
-    assert b["tok_s"]["observed"] == pytest.approx(14.0)
-    assert b["tok_s"]["ratio"] == pytest.approx((1000.0 / 66.0) / 14.0)
+    assert b["tok_s"]["observed"] == pytest.approx(12.5)
+    assert b["tok_s"]["ratio"] == pytest.approx((1000.0 / 66.0) / 12.5)
     assert b["tok_s"]["within_gate"] is True
     # constants + sources + thresholds + assumptions are all in JSON
     c = b["constants"]
@@ -709,6 +725,7 @@ def test_cand2_bound_fixture_anchors_and_provenance(tmp_path, capsys):
     assert "activations omitted" in joined
     assert "BW 50 GB/s" in joined
     assert "pre-registered" in joined
+    assert "R_agg" in joined
 
     # text renders the same facts from the same dict
     rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000,
@@ -717,17 +734,42 @@ def test_cand2_bound_fixture_anchors_and_provenance(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "Bound (cand2-synthetic, meta supplied: cand2.meta.yaml):" in text
     assert "clusters: 3 (matched 3; unmatched 0)" in text
-    assert "≈ layer_a" in text and "R_mem 1.20" in text
+    assert "\u2248 layer_a" in text and "R_mem 1.20" in text
+    assert "R_agg: T_token 75.40 ms / sum_floors 66.00 ms = 1.14" in text
     assert "verdict: H1 (DRAM-bound)" in text
-    assert "tok/s: predicted 15.2 vs observed 14.0" in text
+    assert "tok/s: predicted 15.2 vs observed 12.5" in text
     assert "within gate" in text
     for line in b["assumptions"]:
         assert line in text
 
 
+def test_cand2_structural_gate_bundled_text_and_json(tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    meta = _write_cand2_meta(tmp_path)
+    corr = _cand2_corr(tmp_path, tokens=100, tok_s=1.0,
+                       name="bundled.correlated.json")
+    rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                          json_flag=True, correlated=corr))
+    assert rc == 0
+    data = json.loads(
+        capsys.readouterr().out.split("\nRequests (correlated):")[0])
+    b = data["bound"]
+    assert b["structural_gate"]["passed"] is False
+    assert b["structural_gate"]["bundled"] is True
+    assert b["clusters"]["matched"] == 0
+    assert b["band_verdict"] is None
+    assert "bundled: 0.15 jobs/token < 3 layers/token" in         b["structural_gate"]["message"]
+
+    rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                           correlated=corr))
+    assert rc2 == 0
+    text = capsys.readouterr().out
+    assert ("bundled: 0.15 jobs/token < 3 layers/token — per-layer "
+            "matching not applicable") in text
+
+
 def test_cand2_gate_failures_exit_1_named(tmp_path, capsys):
     trace = _cand2_trace(tmp_path)
-    # ratio outside [0.5, 1.5] -> blob-size gate named
     meta = _write_cand2_meta(tmp_path)
     rc = main(_cand2_args(trace, meta, blob=100))
     assert rc == 1
@@ -735,7 +777,6 @@ def test_cand2_gate_failures_exit_1_named(tmp_path, capsys):
     assert "[blob-size]" in err
     assert "Traceback" not in err
 
-    # malformed YAML subset -> syntax error, exit 1, one-line
     bad = _write_cand2_meta(tmp_path, "model: x\nlayers:\n  - not-a-flow\n",
                             name="bad.meta.yaml")
     rc = main(_cand2_args(trace, bad, blob=3_300_000_000))
@@ -744,12 +785,13 @@ def test_cand2_gate_failures_exit_1_named(tmp_path, capsys):
     assert "metadata-syntax" in err
     assert "Traceback" not in err
 
-    # each named gate from the metadata path
     cases = [
         ("no-layers", "model: x\nlayers:\n"),
         ("layer-class", _CAND2_META.replace("class: gemv}", "class: conv}")),
         ("layer-shape", _CAND2_META.replace("m: 1", "m: 0", 1)),
         ("dtype-bytes", _CAND2_META.replace("dtype_bytes: 1", "dtype_bytes: 0", 1)),
+        ("layer-count", _CAND2_META.replace(
+            "class: gemv}", "class: gemv, count: 0}", 1)),
     ]
     for gate, text in cases:
         mp = _write_cand2_meta(tmp_path, text, name=f"{gate}.meta.yaml")
@@ -759,6 +801,15 @@ def test_cand2_gate_failures_exit_1_named(tmp_path, capsys):
         assert f"[{gate}]" in err, (gate, err)
         assert "Traceback" not in err
 
+    # negative --fixed-overhead-us refused with named gate, exit 1
+    args = _cand2_args(trace, meta, blob=3_300_000_000)
+    args.fixed_overhead_us = -1.0
+    rc = main(args)
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "[fixed-overhead]" in err
+    assert "non-negative" in err
+
 
 def test_cand2_absent_metadata_note_only(tmp_path, capsys):
     trace = _cand2_trace(tmp_path)
@@ -767,7 +818,6 @@ def test_cand2_absent_metadata_note_only(tmp_path, capsys):
     out = capsys.readouterr().out
     assert ("Bound: no model metadata supplied — bound classification "
             "unavailable (--model-meta FILE)") in out
-    # JSON absent-metadata path keeps the old shape (no bound key)
     rc = main(_cand2_args(trace, json_flag=True))
     assert rc == 0
     data = json.loads(capsys.readouterr().out)
@@ -785,16 +835,35 @@ def test_cand2_old_trace_without_sent_no_crash(tmp_path, capsys):
     assert "no model metadata supplied" in capsys.readouterr().out
 
 
-def test_cand2_tok_s_gate_withholds_verdict_exit_0(tmp_path, capsys):
+def test_cand2_old_trace_with_metadata_combination(tmp_path, capsys):
+    events = [
+        _job(0.0, 1, 1, "job run"),
+        _job(2000.0, 1, 1, "signaling fence"),
+    ]
+    p = _write_trace(tmp_path, events)
+    meta = _write_cand2_meta(tmp_path)
+    rc = main(_cand2_args(p, meta, blob=3_300_000_000, json_flag=True))
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    b = data["bound"]
+    assert b["clusters"]["n"] == 0
+    assert b["verdict"]["arm"] == "withheld"
+    assert b["verdict"]["reason"] == "no token count (pass --correlated with SSE)"
+    assert b["structural_gate"]["bundled"] is True
+    rc2 = main(_cand2_args(p, meta, blob=3_300_000_000))
+    assert rc2 == 0
+    text = capsys.readouterr().out
+    assert "Bound (cand2-synthetic" in text
+    assert "withheld — no token count" in text
+
+
+def test_cand2_gate_withholds_observed_faster_than_floor_exit_0(
+        tmp_path, capsys):
     trace = _cand2_trace(tmp_path)
     meta = _write_cand2_meta(tmp_path)
-    # observed 1.0 tok/s vs predicted 15.15 -> >2x disagreement
-    corr = tmp_path / "suspect.correlated.json"
-    corr.write_text(json.dumps({"correlation": {"requests": [
-        {"request_id": "req-1", "duration_s": 7.0, "jobs": 15,
-         "lane_max_pct": 50.0,
-         "completion_tokens": 100, "tok_per_s": 1.0},
-    ]}}))
+    # observed 40 tok/s vs predicted 15.15 -> observed >2x floor tok/s
+    corr = _cand2_corr(tmp_path, tokens=5, tok_s=40.0,
+                       name="suspect.correlated.json")
     rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
                           json_flag=True, correlated=corr))
     assert rc == 0
@@ -805,9 +874,165 @@ def test_cand2_tok_s_gate_withholds_verdict_exit_0(tmp_path, capsys):
     assert b["verdict"]["withheld"] is True
     assert b["verdict"]["reason"] == "metadata suspect — bound claims withheld"
     assert b["tok_s"]["within_gate"] is False
+    assert b["tok_s"]["observed_over_predicted"] > 2.0
 
     rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000, correlated=corr))
     assert rc2 == 0
     text = capsys.readouterr().out
     assert "metadata suspect — bound claims withheld" in text
     assert "ratio" in text and "OUTSIDE gate" in text
+
+
+def test_cand2_observed_slower_than_floor_h3_stands_exit_0(tmp_path, capsys):
+    trace = _cand2_trace(tmp_path)
+    meta = _write_cand2_meta(tmp_path)
+    # tokens=2 -> T_token=188.5 ms vs floor 66 ms -> R_agg=2.86 -> H3;
+    # observed 5 tok/s is slower than predicted 15.15 (old gate would
+    # have wrongly withheld this H3 measurement)
+    corr = _cand2_corr(tmp_path, tokens=2, tok_s=5.0,
+                       name="slow.correlated.json")
+    rc = main(_cand2_args(trace, meta, blob=3_300_000_000,
+                          json_flag=True, correlated=corr))
+    assert rc == 0
+    raw_out = capsys.readouterr().out
+    data = json.loads(raw_out.split("\nRequests (correlated):")[0])
+    b = data["bound"]
+    assert b["verdict"]["arm"] == "H3"
+    assert b["verdict"]["withheld"] is False
+    assert b["tok_s"]["within_gate"] is True
+
+    rc2 = main(_cand2_args(trace, meta, blob=3_300_000_000, correlated=corr))
+    assert rc2 == 0
+    text = capsys.readouterr().out
+    assert "verdict: H3 (neither floor explains)" in text
+    assert "residual path (H3):" in text
+
+
+def test_cand2_dequeued_primitive_matches_lane_union_c1_fixture():
+    """Synthetic pipelined C1 pattern: 3-job cycles with 40 us staggered
+    submissions and bracket containment.  Sum of de-queued durations per
+    hwctx lane MUST equal the lane union used by busy_pct_by_lane, while
+    raw sent->fence brackets double-count queue time."""
+    events = []
+    seq = 0
+    for cycle in range(4):
+        base = cycle * 100_000.0  # 100 ms between cycles
+        # job A: 9 ms; job B submitted +40 us, queued behind A (ends 41 ms);
+        # job C submitted +80 us, queued behind B (ends 50 ms)
+        for off_us, end_us in ((0.0, 9000.0), (40.0, 41000.0),
+                               (80.0, 50000.0)):
+            ts = base + off_us
+            events.append(_job(ts, 7, seq, "job run"))
+            events.append(_job(ts, 7, seq, "sent to device"))
+            events.append(_job(base + end_us, 7, seq, "signaling fence"))
+            seq += 1
+    trace = {"traceEvents": events, "clock": {}}
+    recs = report_mod.dequeued_job_records(trace)
+    assert len(recs) == 12
+    sum_deq_ms = sum(r["dequeued_ms"] for r in recs)
+    # 4 cycles * 50 ms lane union = 200 ms (raw brackets sum 399.52 ms)
+    assert sum_deq_ms == pytest.approx(200.0)
+    summary = summarize(trace)
+    lane = summary["busy_pct_by_lane"][0]
+    lane_union_us = lane["busy_pct"] / 100.0 * summary["window_s"] * 1e6
+    assert sum_deq_ms * 1000.0 == pytest.approx(lane_union_us)
+    # the old bracket sum double-counts queue time (C1)
+    brackets_ms = []
+    groups = report_mod._job_groups(events)
+    for d in groups.values():
+        brackets_ms.append((d["end"] - d["sent_ts"]) / 1000.0)
+    assert sum(brackets_ms) == pytest.approx(399.52)
+    assert sum(brackets_ms) > sum_deq_ms * 1.9
+
+
+def test_cand2_real_capture_dequeued_constants():
+    """Real 200tok capture anchors (computed once, FIXTURE-NOTES)."""
+    runs = Path(__file__).parent.parent / "runs"
+    trace_path = runs / "npu-clean-200tok-20261219.json"
+    corr_path = runs / "npu-clean-200tok-20261219.correlated.json"
+    if not trace_path.exists():
+        pytest.skip("real capture not present")
+    trace = json.loads(trace_path.read_text())
+    corr = json.loads(corr_path.read_text())["correlation"]
+    recs = report_mod.dequeued_job_records(trace)
+    by_lane = {}
+    for r in recs:
+        by_lane.setdefault(r["hwctx"], []).append(r)
+    lane14 = by_lane["hwctx.131385.14"]
+    lane13 = by_lane["hwctx.131385.13"]
+    assert len(lane14) == 407 and len(lane13) == 192
+    assert sum(r["dequeued_ms"] for r in lane14) == pytest.approx(8640.053)
+    assert sum(r["dequeued_ms"] for r in lane13) == pytest.approx(216.771)
+    assert sum(r["dequeued_ms"] for r in recs) == pytest.approx(8856.824)
+
+    # de-queued sum == union of sent->end intervals per lane exactly;
+    # busy_pct_by_lane uses run->end union and differs only by submit time
+    events = [e for e in trace["traceEvents"]
+              if isinstance(e, dict) and e.get("ph") == "i"]
+    pairs = report_mod._complete_pairs(report_mod._job_groups(events))
+    for lane, dq_total, run_union, diff in (
+        ("hwctx.131385.14", 8640.053, 8648.929, 8.876),
+        ("hwctx.131385.13", 216.771, 219.512, 2.741),
+    ):
+        lane_pairs = [p for p in pairs
+                      if p.get("hwctx") == lane and "sent_ts" in p]
+        sent_end_union = report_mod._union_duration_us(
+            [(p["sent_ts"], p["end"]) for p in lane_pairs]) / 1000.0
+        assert sent_end_union == pytest.approx(dq_total)
+        run_end_union = report_mod._union_duration_us(
+            [(p["run"], p["end"]) for p in lane_pairs]) / 1000.0
+        assert run_end_union == pytest.approx(run_union)
+        assert run_end_union - dq_total == pytest.approx(diff)
+
+    ctx = report_mod.bound_capture_context(
+        trace, corr, [], sidecar_present=True)
+    assert ctx["device_time_ms"] == pytest.approx(8847.373)
+    assert ctx["decode_jobs"] == 406
+    assert ctx["dominant_decode_lane"] == "hwctx.131385.14"
+    ser = ctx["serialization"]
+    assert ser["cycle_length_jobs"] == 3
+    assert ser["stagger_us"] == pytest.approx(12.0, abs=1e-3)
+    assert ser["stagger_max_us"] == pytest.approx(38.0, abs=1e-3)
+    assert ser["jobs"] == 406
+    assert ctx["capture"]["mbox_events"] == {
+        "mbox_set_tail": 599, "mbox_set_head": 601,
+        "mbox_rx_worker": 601, "mbox_irq_handle": 601,
+    }
+    assert ctx["capture"]["debug_points"] == 1799
+    assert ctx["capture"]["correlated_window"] is True
+
+
+def test_cand2_bound_text_reports_serialization_line():
+    jobs = []
+    for c in range(4):
+        base = c * 1.0
+        jobs.append({"sent_ms": base, "end_ms": base + 0.020})
+        jobs.append({"sent_ms": base + 0.040, "end_ms": base + 0.500})
+        jobs.append({"sent_ms": base + 0.080, "end_ms": base + 0.600})
+    ser = bounds_mod.detect_cycle_structure(jobs)
+    # build a minimal bound via analyze_bound to exercise fmt_bound
+    meta = ("model: m\nclock_basis_hz: null\ndram_bw_gbps: null\n"
+            "layers:\n  - {name: l1, m: 1, n: 1000, k: 1000, "
+            "dtype_bytes: 1, class: gemv}\n")
+    bound = bounds_mod.analyze_bound(
+        meta, [0.024] * 4, blob_bytes=1_000_000, completion_tokens=1,
+        device_time_ms=0.024, decode_jobs=4, serialization=ser)
+    text = "\n".join(report_mod.fmt_bound(bound))
+    assert "serialization: 3-job cycle detected, stagger 40.0 µs" in text
+
+
+def test_cand2_unmatched_layer_list_bounded_text():
+    layers = [
+        f"- {{name: layer_{i:02d}, m: 1, n: 1000, k: 1000, "
+        "dtype_bytes: 1, class: gemv, count: 2}"
+        for i in range(12)
+    ]
+    meta = ("model: m\nclock_basis_hz: null\ndram_bw_gbps: null\n"
+            "model_blob_bytes: 24000000\nlayers:\n"
+            + "\n".join("  " + l for l in layers) + "\n")
+    bound = bounds_mod.analyze_bound(
+        meta, [0.024], blob_bytes=24_000_000, completion_tokens=1,
+        device_time_ms=0.024, decode_jobs=1)
+    # bundled (1 job/token < 24 instances/token) lists all as unmatched
+    text = "\n".join(report_mod.fmt_bound(bound))
+    assert "and 4 more" in text  # 12 layers -> 8 shown + 4 more
