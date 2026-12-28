@@ -142,7 +142,7 @@ def test_invocation_sequence_start_stop_extract(env):
     assert rc == 0
     invs = _invocations(env)
     # exact argv sequence (reset is bare: trace-cmd 3.4.0 rejects -e).
-    # The frame (FRAME-SPEC.md) adds one `--version` probe, run at JSON
+    # The frame (DESIGN.md §FRAME) adds one `--version` probe, run at JSON
     # write time — after report, before the finally's reset.
     assert len(invs) == 6, invs
     assert invs[0] == ["start", "-e", "amdxdna"]

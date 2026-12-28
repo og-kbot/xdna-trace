@@ -74,7 +74,7 @@ fixture re-capture should restate this line for the new host.
    tests/test_report.py)
 
 No new capture fixture is added: CAND-2 tests construct synthetic
-events/metadata in-memory (the gemma3-1b numbers in docs/CAND2-SPEC.md
+events/metadata in-memory (the gemma3-1b numbers in docs/DESIGN.md §CAND2
 are illustrative placeholders, not anchors). Amendment v1.1 anchors
 (aggregate per-token path, de-queued durations):
 

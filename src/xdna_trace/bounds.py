@@ -1,4 +1,4 @@
-"""Metadata-driven bound classification (docs/CAND2-SPEC.md).
+"""Metadata-driven bound classification (docs/DESIGN.md §CAND2).
 
 Pure module: stdlib only, no I/O.  The report reads the operator's
 metadata file and supplies its verbatim text plus the observed device

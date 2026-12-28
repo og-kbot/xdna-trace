@@ -1,4 +1,4 @@
-"""E4: per-token job-phase decomposition (spec: docs/E4-SPEC.md).
+"""E4: per-token job-phase decomposition (spec: docs/DESIGN.md §E4).
 
 Pure post-processing over the event list `report.summarize()` already
 extracts — stdlib only, no I/O, no new capture. E4 groups complete
@@ -34,7 +34,7 @@ from .report import _nearest_rank, job_pairs
 # parse fix — as args["channel"]
 _MAILBOX_CHANNEL_RE = re.compile(r"^xdna_mailbox\.\d+$")
 
-# pre-registered thresholds (docs/E4-SPEC.md §Decision rule) —
+# pre-registered thresholds (docs/DESIGN.md §E4 §Decision rule) —
 # do not tune these to make a fixture pass
 DOMINANCE_RATIO = 2.0
 DOMINANCE_SHARE_PCT = 50.0

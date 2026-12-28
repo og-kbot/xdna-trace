@@ -50,12 +50,12 @@ evidence quality and external-facing artifacts. Wave-2 audit inputs
 
 Process capitalization done this iteration: research brief templates
 (dotfiles ~/.pi/agent/briefs/, commit d66c900); gap ledger
-(docs/GAPS.md, 23/23 closed); model-comparison control recorded.
+gap ledger (23/23 determinations, now in git history); model-comparison control recorded.
 
 ## xdna-trace candidates
 
 ### CAND-1 — Driver-queue vs device-time split — SHIPPED 2026-12-27
-- Implemented: commits 8ec5454 + 997be95; spec docs/CAND1-SPEC.md;
+- Implemented: commits 8ec5454 + 997be95; spec docs/DESIGN.md §CAND1;
   glm-5.4 review approve-with-nits, nits fixed; 333 tests pass.
   Real-capture validation: anomaly tripwire fired on the 120 s capture
   (2 fence-without-sent) — plausible trace-cmd event loss; per spec,
@@ -73,7 +73,7 @@ Process capitalization done this iteration: research brief templates
 
 ### CAND-2 — Operator-metadata roofline bounds (memory-bound vs compute-bound) — IMPLEMENTED (amendment v1.1), preliminary verdict H3
 - Implemented: commits eba48d6 (superseded) + 4fa1811 (amendment v1.1);
-  spec docs/CAND2-SPEC.md. glm-5.4 review REJECTED the first verdict
+  spec docs/DESIGN.md §CAND2. glm-5.4 review REJECTED the first verdict
   path (C1 bracket double-count 1.62x, C2 void per-layer matching,
   C3 gate-vs-H3 conflict) — amendment implements the aggregate path:
   R_agg = T_token / sum floors, de-queued brackets, bundled gate,
