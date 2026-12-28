@@ -151,7 +151,7 @@ Trace window:       3.235 s
 Per-process:        flm-real-200002: 381 jobs, hwctx.200001.15 (254), hwctx.200001.11 (127)
 ```
 
-The `Frame:` section (spec: docs/FRAME-SPEC.md) discloses the capture
+The `Frame:` section (spec: docs/DESIGN.md §FRAME) discloses the capture
 conditions every number below it sits in; aggregate busy can exceed
 100% when hardware contexts overlap (the per-lane lines below are
 interval-union per hwctx, each <=100%): tool/kernel/trace-cmd
@@ -170,7 +170,7 @@ absence instead of backfilling.
 - Latency is per-job (one decode token is several jobs),
   nearest-rank percentiles.
 - With `sent to device` events in the trace, a split follows the
-  latency line (spec: `docs/CAND1-SPEC.md`): `Split (complete jobs):
+  latency line (spec: `docs/DESIGN.md §CAND1`): `Split (complete jobs):
   submit p50/max ... ms` is host submission cost (run→sent, the
   attempted-submit emission incl. error path) and `device
   p50/p95/max ... ms` is firmware+device life (sent→signaling fence,
@@ -189,7 +189,7 @@ absence instead of backfilling.
 #### `--model-meta`: metadata-driven bound classification (CAND-2)
 
 `report --model-meta FILE [--model-blob-bytes N]` turns the capture into
-a falsifiable memory-vs-compute verdict (spec: `docs/CAND2-SPEC.md`,
+a falsifiable memory-vs-compute verdict (spec: `docs/DESIGN.md §CAND2`,
 amendment v1.1). The metadata file is an operator-supplied YAML subset:
 top-level `model`, optional `clock_basis_hz`, `dram_bw_gbps`,
 `model_blob_bytes`, and a `layers:` list of
@@ -282,7 +282,7 @@ Bound (cand2-synthetic, meta supplied: cand2.meta.yaml):
 Opt-in analysis over the existing trace: decomposes decode-phase
 jobs into per-token cycles and reports each cycle position's share
 of time plus the firmware mailbox bracket share — where the time
-inside a token goes (spec: `docs/E4-SPEC.md`). Requires
+inside a token goes (spec: `docs/DESIGN.md §E4`). Requires
 `--correlated` (jobs/token is the E3 prerequisite); without it the
 section is omitted with a note, exit code unchanged.
 

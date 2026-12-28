@@ -325,7 +325,7 @@ def save_state(sysfs_root=None):
 
 
 def build_capture_frame(events_enabled, sampler_on, trace_cmd_path):
-    """The record-time frame block (FRAME-SPEC.md): the fixed facts
+    """The record-time frame block (DESIGN.md §FRAME): the fixed facts
     of this capture. Written verbatim into the trace JSON; report
     renders it unchanged and attaches derived clock stats. Best-effort
     fields are null when the platform does not expose them — never
@@ -1400,7 +1400,7 @@ def _record_main(args):
                         local = time.localtime(clock["realtime_ns"] / 1e9)
                         trace["clock"]["journal_tz_offset_s"] = local.tm_gmtoff
                         trace["clock"]["journal_tz_name"] = list(time.tzname)
-                        # frame (FRAME-SPEC.md): fixed capture facts, written
+                        # frame (DESIGN.md §FRAME): fixed capture facts, written
                         # verbatim — known events + unknown (newer-kernel)
                         # events are exactly what `-e amdxdna` enabled.
                         trace["frame"] = build_capture_frame(

@@ -157,7 +157,7 @@ def load_sidecar(path):
     """Returns (header, [(ts_trace_us, mw), ...], [(ts, mhz), ...]).
 
     The third element carries the NPU clock samples — the frame's
-    clock disclosure (FRAME-SPEC.md). Raises ValueError on
+    clock disclosure (DESIGN.md §FRAME). Raises ValueError on
     schema mismatch or hostile/malformed input (bounded size/line
     length, strict JSON, finite numeric fields); absence is the
     caller's concern (warn, not fail)."""
@@ -226,7 +226,7 @@ def load_sidecar(path):
 
 
 def clock_stats(clks):
-    """Frame clock disclosure (FRAME-SPEC.md): p10/p50/p90 nearest-rank
+    """Frame clock disclosure (DESIGN.md §FRAME): p10/p50/p90 nearest-rank
     over the sidecar's NPU clock samples. Returns None when there are
     no samples — the caller discloses the absence, never invents a
     figure. The sample grid is what we measured (D1: no smoothing,

@@ -104,14 +104,14 @@ def build_parser():
         action="store_true",
         help="E4: per-token job-phase decomposition (requires "
         "--correlated; adds a phase_decomposition section — spec: "
-        "docs/E4-SPEC.md)",
+        "docs/DESIGN.md §E4)",
     )
     rep.add_argument(
         "--model-meta",
         default=None,
         metavar="FILE",
         help="CAND-2: operator-supplied per-model layer metadata (YAML "
-        "subset; spec: docs/CAND2-SPEC.md) — adds the Bound section",
+        "subset; spec: docs/DESIGN.md §CAND2) — adds the Bound section",
     )
     rep.add_argument(
         "--model-blob-bytes",

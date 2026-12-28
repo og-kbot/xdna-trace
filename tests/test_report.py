@@ -294,7 +294,7 @@ def test_report_deeply_nested_clock_clean_error(tmp_path, capsys):
     assert "error:" in err
 
 
-# --- Frame disclosure (docs/FRAME-SPEC.md) ----------------------------------
+# --- Frame disclosure (docs/DESIGN.md §FRAME) ----------------------------------
 
 import io
 import sys as _sys
@@ -444,7 +444,7 @@ def test_frame_no_hostname_no_username(tmp_path, capsys):
         assert secret not in out
 
 
-# --- CAND-1: submit vs device split (docs/CAND1-SPEC.md) -------------------
+# --- CAND-1: submit vs device split (docs/DESIGN.md §CAND1) -------------------
 
 def _job(ts, ctx, seq, phase, hwctx="hwctx.1.1"):
     return {
@@ -601,7 +601,7 @@ def test_split_zero_complete_with_sent_renders_n_a(tmp_path):
     assert "submit p50/max n/a/n/a ms" in text
 
 
-# --- CAND-2: metadata-driven bound classification (docs/CAND2-SPEC.md) -----
+# --- CAND-2: metadata-driven bound classification (docs/DESIGN.md §CAND2) -----
 
 _CAND2_META = """# synthetic CAND-2 test metadata (hand-checkable, not gemma3-1b)
 model: cand2-synthetic

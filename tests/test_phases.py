@@ -1,4 +1,4 @@
-"""E4 fixture tests (docs/E4-SPEC.md §Tests) — synthetic Chrome-Trace
+"""E4 fixture tests (docs/DESIGN.md §E4 §Tests) — synthetic Chrome-Trace
 events, no hardware. Every pre-registered decision threshold comes
 from the spec and is asserted, not tuned.
 

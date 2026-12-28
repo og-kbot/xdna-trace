@@ -551,7 +551,7 @@ the retained output.
 
 ## E4 phase decomposition + decode-speed root cause (2026-12-20; stage-5 correction 2026-12-20)
 
-Spec: `docs/E4-SPEC.md` (Goal 3 capability serving Goal 1 routing;
+Spec: `docs/DESIGN.md §E4` (Goal 3 capability serving Goal 1 routing;
 through-line: counters cannot distinguish H1 weight-streaming from
 H2 firmware pacing — E4 decomposes per-token cycles so the upstream
 venue can be chosen by data). Stages 1–2 + scaling subset executed;
@@ -729,7 +729,7 @@ layer kernel is expected to beat that rate.
 ## Bound classification: two-model DRAM scaling (2026-12-27)
 
 Method: xdna-trace record (tracepoint capture) + `--model-meta` bound
-classification (docs/CAND2-SPEC.md, amendment v1.2 telemetry-first
+classification (docs/DESIGN.md §CAND2, amendment v1.2 telemetry-first
 T_token). Floor = model.q4nx blob bytes / 50 GB/s effective DRAM BW
 (LITERATURE [2] §5.2.1, same SoC). R_agg = decode time per token (FLM
 usage `decoding_duration`, server-authoritative) / floor.

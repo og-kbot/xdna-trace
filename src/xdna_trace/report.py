@@ -38,7 +38,7 @@ from . import bounds as bounds_mod, jsonio, paths, power as power_mod, spans
 
 BUSY_WINDOW_NOTE = "job run->signaling-fence pairs / window"
 
-# The frame's definitions line (FRAME-SPEC.md): ONE string, rendered
+# The frame's definitions line (DESIGN.md §FRAME): ONE string, rendered
 # into both the text and --json output so note and number cannot
 # drift. "Event-derived, NOT FLOPs-vs-peak" is deliberate: the XDNA2
 # grid config is not public, so no peak is claimed.
@@ -49,7 +49,7 @@ DEFINITIONS_NOTE = (
 )
 FRAME_VERSION_NOTE = "frame: not recorded (pre-frame capture; xdna-trace < 0.10)"
 
-# CAND-1 split definitions (docs/CAND1-SPEC.md §Definitions): ONE
+# CAND-1 split definitions (docs/DESIGN.md §CAND1 §Definitions): ONE
 # string rendered into both text and --json from the same dict, same
 # rule as FRAME-SPEC's DEFINITIONS_NOTE. The frame's definitions line
 # is NOT extended; the split carries its own note where it appears.
@@ -339,7 +339,7 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
         proc["jobs"] += 1
         proc["hwctx"][d.get("hwctx")] = proc["hwctx"].get(d.get("hwctx"), 0) + 1
 
-    # CAND-1: submit vs device time split (docs/CAND1-SPEC.md). One
+    # CAND-1: submit vs device time split (docs/DESIGN.md §CAND1). One
     # fence-keyed grouping (`groups` above), pair classes: complete
     # (run+sent+fence), no_fence (run+sent, no fence), anomaly (fence
     # without sent), plus the review-amendment stray classes n_no_run
@@ -457,7 +457,7 @@ def summarize(trace, samples=None, phases=False, completion_tokens=None,
 
 
 def build_frame(trace, clks, sidecar_present):
-    """Assemble the frame disclosure dict (FRAME-SPEC.md).
+    """Assemble the frame disclosure dict (DESIGN.md §FRAME).
 
     `trace['frame']` is the verbatim record-time capture block (None
     for pre-frame traces — disclosed, never backfilled). `clks` are
@@ -520,7 +520,7 @@ def fmt_frame(frame):
 
 def _fmt(summary):
     lines = []
-    # frame is a HARD section of report output (FRAME-SPEC.md); direct
+    # frame is a HARD section of report output (DESIGN.md §FRAME); direct
     # summarize() callers get the disclosed absence, not a KeyError
     frame = summary.get("frame") or {
         "capture": None,
@@ -847,7 +847,7 @@ def main(args):
         )
         # v0.6.0: power sidecar is enrichment — absent => warn, never fail
         # (the frame's clock line DISCLOSES the absence — hard feature,
-        # FRAME-SPEC.md — but report still exits 0)
+        # DESIGN.md §FRAME — but report still exits 0)
         samples = None
         clks = None
         sc = power_mod.find_sidecar(path)

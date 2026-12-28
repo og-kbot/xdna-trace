@@ -1,4 +1,4 @@
-"""CAND-2 pure bounds-module tests (docs/CAND2-SPEC.md, amendment v1.1).
+"""CAND-2 pure bounds-module tests (docs/DESIGN.md §CAND2, amendment v1.1).
 
 All fixtures/expected values are synthetic and hand-checkable; the
 gemma3-1b numbers in the spec are illustrative placeholders, not
