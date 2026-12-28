@@ -52,6 +52,18 @@ vetoed on sight (session precedent: the frame-spec detour).
   decode; effective BW ~12.6 GB/s vs 50 microbenchmarked. Real
   verdict awaits authored per-layer metadata (count-exact instances,
   real FLM byte-widths) and the residual-path instruments.
+- E4 residual triage (2026-12-27, run on existing captures): firmware
+  mailbox bracket = 12.6% (200tok) / 4.4% (stream-100tok) of cycle —
+  firmware IPC EXONERATED as the main sink; CAND-5 stays parked with
+  this measured justification (host submit p50 0.024 ms, ~0.1% of
+  residual). E4 dominance uniform. Revised working hypothesis: the
+  residual lives in ERT ctrlcode execution — weight-streaming
+  inefficiency at ~1/4 of demonstrated silicon streaming BW, matching
+  [2]'s measured non-optimized-layout penalty (2.4-3.6x, col-major
+  gains 19-25% on XDNA2). Actionable-if-confirmed: upstream FLM
+  kernel/layout issue. Discriminated next by: real metadata (dtype
+  widths), second model (qwen3-4b), and if confirmed at scale, SEP-1
+  instrumented lane.
 - Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
   §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
 - Use case: THE memory question — classify jobs/request spans as
