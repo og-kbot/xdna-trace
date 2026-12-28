@@ -79,11 +79,26 @@ vetoed on sight (session precedent: the frame-spec detour).
   → R ≈ 1.24 — H1 confirmed TWICE independently. Tool follow-up
   (spec-worthy): Bound/T_token should prefer server decoding_duration
   telemetry (SSE usage chunk) over raw span duration when present.
-- NEXT: gemma3-1b metadata (dims from FLM config: 26 layers, hidden
-  1152, 4 heads x256, KV 1, intermediate 6912, vocab 262144, tied
-  lm_head) + fresh correlated capture with SSE = the second-model
-  check. FLM_DLL engine sources (public) remain the reference if any
-  future anomaly points at runtime internals.
+- SECOND-MODEL CHECK COMPLETE (2026-12-27, gemma3-1b, commit
+  meta/gemma3-1b.meta.yaml + runs/gemma1b-scaling-20261227 capture):
+  pre-registered floor 24.6 ms/token (blob 1229131768 B / 50 GB/s).
+  Measured: 24.9 ms/token FLM telemetry (40.2 tok/s) -> R 1.01; tool
+  span-based R 1.12. RESULTS.md cross-check 39.3 tok/s -> R 1.03.
+  SCALING LAW CONFIRMED: two models, two architectures (qwen3.5-4b
+  hybrid linear+full attention R 1.24-1.26; gemma3-1b plain GEMM
+  transformer R 1.01-1.12), two blob sizes (2.75 GB / 1.23 GB), one
+  runtime — both at the DRAM weight-streaming wall. tok/s ~= BW/blob
+  is now a measured planning rule for the FLM stack on Ryzen AI 350.
+  Caveats: n=1 trial per model (RESULTS.md 3-trial protocol not run);
+  blob/param ratios differ (qwen 0.667 vs gemma 1.23 B/param — gemma
+  likely Q4 layers + bf16 embedding, decomposition unverified);
+  qwen capture clocks 1267 MHz vs gemma 1106 MHz (disclosed, floor
+  uses fixed BW basis).
+- Tool follow-up queued: telemetry-first T_token (FLM usage
+  decoding_duration > span) — the gemma run shows span-based T_token
+  27.48 vs telemetry 24.9 ms; the anomaly lesson applies generally.
+  FLM_DLL engine sources (public) remain the reference if any future
+  anomaly points at runtime internals.
 - Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
   §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
 - Use case: THE memory question — classify jobs/request spans as
