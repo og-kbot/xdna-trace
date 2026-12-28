@@ -45,6 +45,17 @@ SKIP-NONPAPER (light treatment only) / PROBE (code/システム task).
    AIE utilisation (W2-18 Phase 11) — the ecosystem gap is OPEN
    TOOLING, not silicon. xdna-trace is the instrument that measures
    and distinguishes the two; collaboration candidate.
+5. **Model-comparison control (W2-17, two families)**: deepseek-v4.1
+   (arm A) and muse-ember-1.1 (arm B, blind) extracted EnerInfer
+   independently — docs/LITERATURE-NOTES-B2.md is the arm-B record.
+   Convergence: joint NPU+DDR scaling, no AMD hardware, whole-device
+   gains 4.2-11% vs component 65%, no MHz/GB/s disclosed, no
+   contradiction of R_agg at max clocks. Complementary deltas: arm B
+   adds the mechanistic hypothesis (superlinear V/f power) and the
+   critique that QoE non-binding is justified by cited reading rates,
+   not a user study. Both flag the same smuggling risk: component-
+   plane gains quoted as device gains. Factual extraction is
+   low-variance across families.
 
 ## Original harvest (14 refs) — backfilled compact rows
 
