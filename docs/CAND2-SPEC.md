@@ -1,14 +1,22 @@
 # CAND-2 spec — metadata-driven bound classification (the memory question)
 
-*Status: draft — operator sign-off pending (2026-12-27). Backlog ref:
-docs/BACKLOG.md CAND-2 (SPEC-NEXT). Evidence: docs/LITERATURE-NOTES.md
-§[1] (analytical inequalities, Tables 1–2), §[2] (system model Eqs. 6–10,
-DRAM BW ≈50 GB/s measured on the SAME SoC class, Ryzen AI 7 350),
-§[3] (three-level ridge points); HARVEST-DIFF §1 (independent convergence
-of both extraction passes on this feature); duration-cluster fact from
-runs/npu-clean-200tok-20261219 (trimodal bands 0–5/10–15/40–60 ms,
-599 complete jobs). Envelope numbers in §Motivation are labeled
-back-of-envelope and are NOT tool output.*
+*Status: implemented, verdicts INVALIDATED by review, amendment v1.1
+signed off (2026-12-27). Pass A: builder (eba48d6) — parser, gates,
+floors, provenance, regression-identity verified sound. Pass B review
+(glm-5.4) rejected the analysis path with quantitative findings:
+(C1) device brackets include queue-behind-previous-job time (3-job
+cycle, 40 µs staggered submissions, corr +0.63) → Σ brackets/token
+double-counts execution 1.62×; (C2) ~3 jobs/token vs ~180 GEMMs/token
+means per-layer matching is structurally void and the greedy matcher
+force-matches (smoke H3 R̄ 377 was an artifact); (C3) the tok/s gate
+made H3 unreachable whenever armed (spec logic conflict).
+Preliminary corrected number (W1, placeholder metadata, disclosed):
+per-token aggregate R_agg ≈ 4.0 vs full-blob floor — H3 direction,
+i.e. neither published floor explains decode time (effective BW
+~12.6 GB/s vs 50 microbenchmarked). Amendment v1.1 (§Amendment)
+implements the aggregate verdict; per-layer matching demoted behind a
+structural gate. Backlog ref: docs/BACKLOG.md CAND-2. Evidence:
+docs/LITERATURE-NOTES.md §[1]/§[2]/§[3]; HARVEST-DIFF §1.*
 
 ## Problem
 
@@ -29,6 +37,54 @@ term). Measured ≫ floor → the stack is spending time the models don't
 explain, and *that* residual becomes the new investigation target
 (CAND-5 overhead intercept, E4 firmware bracket, mailbox gaps). Either
 way the question "where is the time going" gets a bounded answer.
+
+## Amendment v1.1 (2026-12-27, operator signed; supersedes §Analysis,
+§Output contract verdict lines, and the tok/s gate direction)
+
+1. **Primary verdict = per-token aggregate.** R_agg = T_token /
+   Σ_floors(full declared layer set, with per-instance `count:`).
+   T_token = correlated request device time / completion tokens
+   (requires `--correlated` + SSE for any verdict; without a token
+   count: bands + floors printed, verdict withheld with that named
+   reason — do NOT force arming the gate with absent data).
+   Pre-registered bands unchanged: H1 if ΣDRAM ≥ Σcompute and
+   R_agg ∈ [1.0, 1.5]; H2 symmetric on compute; H3 if R_agg > 2.0;
+   else mixed/unclassified partition reported honestly.
+2. **De-queued bracket primitive.** Per-job execution time =
+   end_i − max(sent_i, end_prev_same_lane). Its sum equals the lane
+   union (verify in tests against busy_pct_by_lane). Clustering and
+   any per-band detail operate on de-queued values only.
+3. **Per-band detail demoted to secondary.** No cluster→layer matching
+   unless a structural gate passes: jobs/token on the dominant decode
+   lane ≥ modeled layers/token (Σ count). Otherwise print
+   "bundled: N jobs/token < M layers/token — per-layer matching not
+   applicable". The force-match behavior of the greedy matcher is
+   removed: clusters may be unmatched (no layer identity claimed).
+4. **Metadata `count:` key** (positive int, default 1) per layer;
+   blob gate and Σ_floors use per-token totals = Σ over instances.
+5. **Gate direction fixed (C3).** Withhold verdict ONLY when observed
+   is FASTER than the floor (predicted/observed ratio > 2 → physically
+   impossible → "metadata suspect"). Observed slower than floor is
+   the H3 *measurement*, not a metadata error.
+6. **Capture-aware residual path.** The H3 residual list is filtered
+   by what this capture actually carries (sidecar present? mbox
+   events? correlated window?), citing counts.
+7. **Verdict labels.** "mixed" reports only classified arms; the
+   unclassified time-share is reported separately as "unclassified",
+   never as an arm.
+8. **Validation includes the serialization reading:** the de-queued
+   primitive's sum must equal lane-union time on the real 200tok
+   capture (the C1 proof reproduced as a test), and the A/B/C 3-job
+   cycle structure is reported (cycle length, stagger) when detected.
+9. Nits fixed: --fixed-overhead-us validated (non-negative, floors
+   > 0 guarded), clock units (Hz printed as Hz), single `note:`
+   placement, unmatched-layer name list bounded, dead clock param
+   removed or used, `withheld` flag consistency, old-trace + metadata
+   combination tested.
+
+Everything not listed above (metadata provenance, gates, floor
+formulas/constants, output disclosure discipline, non-goals, DoD
+items 1–3/5–7 adapted to the aggregate path) remains in force.
 
 ## Hypotheses and pre-registered decision rule
 
