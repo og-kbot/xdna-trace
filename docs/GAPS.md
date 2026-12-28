@@ -70,7 +70,7 @@ marked SHIPPED.
 | Ref | Source | Status | Plan |
 |---|---|---|---|
 | W2-18 | OllamaAMDNPU community changelog | QUEUED (SKIP-NONPAPER, light) | Compare their findings (0.6% AIE utilisation, decode misattribution) against ours; contact candidate |
-| W2-19 | HPEC '25 performance-energy characterization | QUEUED (full contract) | Prefill/decode energy split vs our numbers |
+| W2-19 | HPEC '25 performance-energy characterization | DONE-READ | Measures: TTFT/TPOT, EDP, CNN batch sweeps, hybrid NPU-prefill/GPU-decode; no per-phase energy split, power method/domain undisclosed. Gap? NO (knowledge only; lacks what we have). Adopt? NO (EDP undefined/fixed-100-token; power method unstated; hybrid result non-transferable). Candidate: none — knowledge only. Verdict: reference + cautionary methodology example |
 | W2-20 | AMD Vitis AI power methodology | QUEUED (SKIP-NONPAPER, light) | Rail-level reference for validating sensor-ioctl figures |
 | W2-21 | NPU ML training on client (arXiv 2504.03083) | QUEUED (full contract) | Was in the harvest result list, never picked up — check what bare-metal NPU training implies for the ecosystem-gap narrative |
 | W2-22 | Mainline FW_BUF_TRACE UAPI | QUEUED (PROBE) | Host-kernel capability probe (doctor-style); if present: payload-format reverse-engineering → E4 in-job questions |
