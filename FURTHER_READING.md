@@ -2,8 +2,7 @@
 
 Citation list for the XDNA2 research corpus. Entries are neutral
 citations: authors, venue, link, and a relevance tag for xdna-trace.
-Analysis lives in docs/research/; requirement derivations live in
-docs/REQUIREMENTS.md. Provenance: entries 1–14 from the original
+Analysis archive: git history. Requirement derivations: docs/REQUIREMENTS.md. Provenance: entries 1–14 from the original
 harvest (2026-12); 15–20 from the wave-2 coverage audit; 21–23 from
 the Exa dashboard audit.
 

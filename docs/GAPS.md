@@ -2,7 +2,7 @@
 
 Purpose: auditable cross-source gap accounting. Every reference in
 FURTHER_READING.md gets exactly one row. Rows are extracted from the
-committed sections in docs/LITERATURE-NOTES.md (pass A/B and wave-2)
+committed sections in the extraction archive (git history) (pass A/B and wave-2)
 — this ledger adds no claims of its own. "Gap identified: YES" means
 the source exposes a measurement/capability the AMD XDNA2 NPU
 Lemonade/FLM ecosystem lacks AND that xdna-trace (or a sibling
@@ -32,7 +32,7 @@ Superseded by docs/REQUIREMENTS.md (2026-12-27): requirements are now
 derived from first principles (problem -> fix -> benefit -> audience)
 in that file; this ledger is the index/status surface. Historical
 synthesis text lives in git history (commit 6b487b7 and successors)
-and in docs/research/.
+and in .
 
 ## Original harvest (14 refs) — backfilled compact rows
 
