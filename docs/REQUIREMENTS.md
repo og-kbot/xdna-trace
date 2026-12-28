@@ -3,7 +3,7 @@
 Source of truth for feature derivation. Each requirement states the
 problem from first principles, the fix, the benefit, and the audience.
 Derived from the gap ledger (docs/GAPS.md — index and status only) and
-the research archive (docs/research/). A requirement becomes a spec
+the research archive (). A requirement becomes a spec
 (docs/*-SPEC.md) when implementation is scheduled; it does not become
 code directly from this file.
 

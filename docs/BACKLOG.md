@@ -5,13 +5,13 @@ Requirements derivation lives in docs/REQUIREMENTS.md; this file tracks status a
 Continuity file: every feature idea or separate-contribution idea surfaced
 by the literature harvest lives here with its verdict, until it becomes a
 spec or is rejected. Chat sessions are not artifacts; this file is. Each
-candidate cites its evidence in docs/research/LITERATURE-NOTES.md
+candidate cites its evidence in
 (section refs).
 Nothing here is committed work — a candidate only moves to "spec'd" when
 it has its own spec file in docs/ and the operator signed off.
 
-Harvest status: COMPLETE — 14 of 14 references read and logged in
-docs/LITERATURE-NOTES.md (Tiers 1–2: [9][6][7][8][1][2]; Tiers 3–4:
+Harvest status: COMPLETE — 14 of 14 references read; extraction
+archive in git history (docs/research/, removed 2026-12-27).
 [3][4][5][10][11][12][13][14]). Errata logged: 5+ vs the original
 annotations across tiers. Spot-checks passed on headline numbers ([2]
 38.05 TOPS, [3] ridge points 101.0/33.7/25.2 FLOP/B).
@@ -60,7 +60,7 @@ Process capitalization done this iteration: research brief templates
   Real-capture validation: anomaly tripwire fired on the 120 s capture
   (2 fence-without-sent) — plausible trace-cmd event loss; per spec,
   'report this trace'.
-- Source: LITERATURE-NOTES §[7] (tracepoint inventory; `sent to device`
+- Source: extraction archive §[7] (git history) (tracepoint inventory; `sent to device`
   phase, already captured by parse.py, unused by report).
 - Use case: blame a slow token to host submission (run→sent) vs
   device/firmware (sent→fence); RESULTS.md workflow step 2.
@@ -139,7 +139,7 @@ Process capitalization done this iteration: research brief templates
   payload-format reverse-engineering. Would answer the E4 residual's
   in-job questions directly if the firmware emits per-phase trace
   packets.
-- Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
+- Source: extraction archive §[1] (git history) +
   §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
 - Use case: THE memory question — classify jobs/request spans as
   memory-bound vs compute-bound when the operator supplies layer dims +
@@ -154,7 +154,7 @@ Process capitalization done this iteration: research brief templates
 - Verdict: SPEC-NEXT (directly serves the bottleneck question).
 
 ### CAND-3 — Peak-basis disclosure in frame (amendment to FRAME-SPEC)
-- Source: LITERATURE-NOTES §[1] Table 1/2 + §[2] peak bases (1.0/1.8 GHz;
+- Source: extraction archive §[1] Table 1/2 + §[2] peak bases (1.0/1.8 GHz;
   note [1] used 1.65 GHz — bases disagree between papers, which is itself
   the argument for disclosing ours).
 - Use case: publish cores × MMAC/cycle × clock formula + basis next to our
@@ -163,7 +163,7 @@ Process capitalization done this iteration: research brief templates
 - Verdict: CHEAP-ADD to the next frame-touching change.
 
 ### CAND-4 — QUERY_HW_CONTEXTS / QUERY_AIE_LOAD probing in record
-- Source: LITERATURE-NOTES §[8] (per-hwctx migrations/preemptions/errors;
+- Source: extraction archive §[8] (per-hwctx migrations/preemptions/errors;
   load_percent snapshot).
 - Use case: lane interference on shared machines; driver-side busy%
   cross-check.

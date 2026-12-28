@@ -32,7 +32,7 @@ Superseded by docs/REQUIREMENTS.md (2026-12-27): requirements are now
 derived from first principles (problem -> fix -> benefit -> audience)
 in that file; this ledger is the index/status surface. Historical
 synthesis text lives in git history (commit 6b487b7 and successors)
-and in docs/research/.
+and in .
 
 ## Original harvest (14 refs) — backfilled compact rows
 
