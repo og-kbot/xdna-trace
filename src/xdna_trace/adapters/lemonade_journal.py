@@ -37,7 +37,10 @@ MAX_JOURNAL_LINE_CHARS = jsonio.MAX_JOURNAL_LINE_CHARS
 LINE_RE = re.compile(
     r"^\S+\s+\S+\s+\S+\s+\S+\s+lemond\[(?P<pid>\d+)\]:\s+"
     r"(?P<date>\d{4}-\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2}:\d{2}\.\d+)\s+"
-    r"\[Info\]\s+\(Server\)\s+(?P<msg>.+?)\s*$"
+    # subsystem tag is NOT fixed: POST lines log from (Server),
+    # completion lines have been observed from (Process) on the same
+    # server (found on-host 2026-12-27, qwen trial 3) — accept any tag.
+    r"\[Info\]\s+\([^)]+\)\s+(?P<msg>.+?)\s*$"
 )
 START_SUFFIX = " - Streaming"
 END_MSG = "Streaming completed - 200 OK"

@@ -240,3 +240,19 @@ def test_jsonio_dumps_strict_rejects_nonfinite():
     from xdna_trace import jsonio
     with pytest.raises(ValueError):
         jsonio.dumps_strict({"x": float("inf")})
+
+
+def test_journal_completion_from_process_tag_parses():
+    """Found on-host 2026-12-27 (qwen trial 3): completion lines can log
+    from a different subsystem tag than the POST line. The span must
+    close regardless of the tag (CAND-2 trials were blocked by this)."""
+    text = (
+        "Dec 27 21:12:11 host lemond[1963784]: 2026-12-27 21:12:11.922 "
+        "[Info] (Server) POST /api/v1/chat/completions - Streaming\n"
+        "Dec 27 21:12:20 host lemond[1963784]: 2026-12-27 21:12:20.694 "
+        "[Info] (Process) Streaming completed - 200 OK\n"
+    )
+    spans = lemonade_journal.parse_journal(text)
+    assert len(spans) == 1
+    assert spans[0].duration_ns == 8_772_000_000
+    assert spans[0].label == "POST /api/v1/chat/completions - Streaming"

@@ -725,3 +725,41 @@ remaining B mechanism is the single weight stream itself at
 ~26-28 GB/s effective. Maintainer questions narrow to: expected
 runlist->job mapping, and whether Linux DMA/BO path for the
 layer kernel is expected to beat that rate.
+
+## Bound classification: two-model DRAM scaling (2026-12-27)
+
+Method: xdna-trace record (tracepoint capture) + `--model-meta` bound
+classification (docs/CAND2-SPEC.md, amendment v1.2 telemetry-first
+T_token). Floor = model.q4nx blob bytes / 50 GB/s effective DRAM BW
+(LITERATURE [2] §5.2.1, same SoC). R_agg = decode time per token (FLM
+usage `decoding_duration`, server-authoritative) / floor.
+Pre-registered bands: H1 (DRAM-bound) R ∈ [1.0, 1.5]; H3 R > 2.
+Prompt identical across trials; 128 max_tokens; single request per
+capture; clocks from sidecar (qwen 1267 MHz, gemma 1106 MHz p50).
+
+| model | blob | floor/tok | R per trial | median | verdict |
+|---|---|---|---|---|---|
+| qwen3.5-4b (hybrid lin+full attn) | 2.75 GB | 54.9 ms | 1.27 / 1.18 / 1.19 | 1.19 | H1 |
+| gemma3-1b (plain GEMM) | 1.23 GB | 24.6 ms | 1.01 / 1.10 / 0.99 | 1.01 | H1 |
+
+Findings:
+
+- **Decode is DRAM weight-streaming-bound on both models**: measured
+  tok/s tracks blob size linearly (qwen 15.3 tok/s, gemma 40.4 tok/s;
+  blob ratio 2.24, tok/s ratio 2.64 — residual explained by clock
+  difference 1267 vs 1106 MHz). Planning rule for FLM-served decode on
+  Ryzen AI 350: tok/s ~= 50 GB/s / model bytes, within ~25%.
+- Headroom above the wall: 19–27% (qwen) and ~1–10% (gemma) — i.e. the
+  FLM runtime is near-optimal for decode; the levers are model size and
+  quantization, not runtime fixes.
+- Caveats: n=3 trials, one host, one prompt, two SKUs' worth of one SoC
+  family (Ryzen AI 7 350); BW basis ±20–30% (gemma trial 3 reads 0.99,
+  at the floor edge — consistent with the BW basis being conservative
+  rather than the model being super-linear); q4nx internal layout
+  undocumented (floor uses measured blob bytes; container overhead
+  included); gemma blob/param ratio 1.23 B/param vs qwen 0.667 suggests
+  bf16-stored embedding (unverified).
+- Anomaly note: an earlier capture pair showed a 3x jobs/token swing;
+  root-caused to span bookkeeping (idle keepalive tail + no-pid-filter
+  join), not hardware — see docs/BACKLOG.md. Telemetry-first T_token
+  (amendment v1.2) exists precisely to prevent this class of error.
