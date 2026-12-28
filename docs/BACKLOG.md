@@ -173,7 +173,7 @@ Process capitalization done this iteration: research brief templates
 ## Separate contributions (not xdna-trace features)
 
 ### SEP-1 — Re-instrumented hardware-trace validation lane
-- Source: LITERATURE-NOTES §[2] (trace unit = compile-time IRON
+- Source: extraction archive §[2] (trace unit = compile-time IRON
   instrumentation → ShimTile DMA → XRT host BO; cannot attach to
   production workloads).
 - Use case: calibrate how much of a production job's sent→fence span is
@@ -184,7 +184,7 @@ Process capitalization done this iteration: research brief templates
 - Verdict: PARKED — heavy; only when calibration blocks a claim.
 
 ### SEP-2 — Decode memory-bound measurement (GEMV gap)
-- Source: LITERATURE-NOTES §[2] (GEMV explicitly future work; decode
+- Source: extraction archive §[2] (GEMV explicitly future work; decode
   M≈1 mapping labeled hypothesis).
 - Use case: the ecosystem claim "decode is memory-bound on XDNA2" is
   currently unmeasured in the literature; CAND-2 metadata + our captures
@@ -193,7 +193,7 @@ Process capitalization done this iteration: research brief templates
 - Verdict: OPEN — depends on CAND-2 existing first.
 
 ### SEP-3 — Job-shape fingerprint calibration (fused vs unfused)
-- Source: LITERATURE-NOTES §[3] (fusion level changes jobs-per-request
+- Source: extraction archive §[3] (fusion level changes jobs-per-request
   and binding level), §[11] (STEEL prefill design), §[13] (MLIR-AIR
   155-line MHA, 373 vs 834 µs incl. dispatch) — plus the host NPU.
 - Use case: run controlled fused/unfused IRON/MLIR-AIR workloads on the

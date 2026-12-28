@@ -2,7 +2,7 @@
 
 Purpose: auditable cross-source gap accounting. Every reference in
 FURTHER_READING.md gets exactly one row. Rows are extracted from the
-committed sections in docs/LITERATURE-NOTES.md (pass A/B and wave-2)
+committed sections in the extraction archive (git history) (pass A/B and wave-2)
 — this ledger adds no claims of its own. "Gap identified: YES" means
 the source exposes a measurement/capability the AMD XDNA2 NPU
 Lemonade/FLM ecosystem lacks AND that xdna-trace (or a sibling
