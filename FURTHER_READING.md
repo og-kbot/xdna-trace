@@ -107,3 +107,74 @@ said "16 of 32", conflating XDNA2's grid), and headroom stated as "%
 
  [14] On-chip NPUs in DBMS (CIDR '26) —
  https://www.vldb.org/cidrdb/papers/2026/p24-baumstark.pdf
+
+---
+
+## Wave 2 candidates (coverage-audit additions, 2026-12-27, stack-ranked)
+
+Found by an independent coverage check against the original harvest:
+the energy-measurement cluster was under-covered. Ranks reflect
+expected contribution to xdna-trace evidence quality, not paper
+quality.
+
+ 15. Fine-Grained Energy Assessment of Vision Transformer Operators on
+     Hybrid SoC Platforms (Applied Sciences, 2026-09; doi 10.3390/app16199626)
+     — Ryzen AI 9 HX 370 (our SoC family), per-operator CPU/iGPU/NPU
+     energy; quantization a net energy COST for 13/16 operators;
+     softmax 26% of attention energy at long context. Directly
+     relevant to RESULTS.md energy protocol and per-operator floors.
+
+ 16. A Power-Centric Methodology to Characterize Edge AI SoC with
+     Limited Telemetry (IPDPS-W 2026; doi 10.1109/ipdpsw71298.2026.00052)
+     — Ryzen AI + MLPerf under telemetry limits; NPU vs CPU/iGPU under
+     latency constraints. Comparable methodology to our benchmark
+     protocol; check their power-attribution choices against ours.
+
+ 17. EnerInfer: Energy-Aware On-Device LLM Inference (arXiv 2606.23001)
+     — NPU/DDR frequency scaling preserves QoE while saving energy.
+     Counterpoint to "at the wall": DVFS slack means the BW constant
+     in our floors is operating-point-dependent. Our captures must
+     disclose clock state (frame does) and this paper defines the
+     experiment that quantifies it.
+
+ 18. OllamaAMDNPU XDNA2 backend changelog (community, coryebert.com)
+     — another practitioner forensics log: AIE utilisation findings,
+     decode misattribution corrections, xrt::runlist details. Peer
+     comparison for the jobs/token anomaly; possible contact.
+
+ 19. Performance-Energy Characterization of ML Inference on
+     Heterogeneous Edge AI Platforms (HPEC 2025) — NPU/GPU prefill
+     vs decode energy split; method reference.
+
+ 20. AMD Vitis AI: NPU power measurement methodology (rail-level,
+     VEK385) — metrology reference for validating our sensor-iocti
+     power figures against rail measurements.
+
+Market context (not papers): Ryzen AI 400 "Gorgon Point" = same
+XDNA2 NPU at higher clocks (60 TOPS), CES 2026 — confirms the
+ecosystem-scale claim and that our findings remain on-current
+silicon.
+
+## Wave-2 additions from the Exa dashboard audit (2026-12-27)
+
+Found by reviewing the actual harvest queries (queries.md, dashboard
+paste) — the audit paid out in both directions: query shapes were
+confirmed sound for architecture/compiler/driver, and absent for
+energy/measurement (hence ranks 15-17), AND the result lists contained
+three items the harvest never picked up:
+
+ 21. Unlocking the AMD NPU for ML Training on the Client Using
+     Bare-Metal-Programming Tools (arXiv 2504.03083, Rosti & Franz)
+     — was IN the harvest result list, never picked up. Training on
+     client NPU; bare-metal programming angle.
+
+ 22. accel/amdxdna: firmware debug buffer (mainline UAPI, merged)
+     — torvalds master amdxdna_accel.h now defines FW_BUF_TRACE and
+     FW_BUF_LOG types (patch: lists.openwall.net/linux-kernel/2025/
+     10/16/1530). Our Tier-1 "no in-tree consumer" note is stale:
+     the parked firmware-trace instrument has a mainline UAPI
+     surface. Feasibility on the host kernel = capability probe.
+
+ 23. DeepWiki amd/xdna-driver context-management-and-scheduling
+     — AI-generated but grep-able reference for the driver layer;
+     verify anything used against real source (repo rule).

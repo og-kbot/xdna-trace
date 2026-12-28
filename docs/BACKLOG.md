@@ -20,6 +20,35 @@ standalone experiments — the host's NPU (Ryzen AI 7 350) is available for
 testing. Every candidate names its use case; a candidate without one is
 vetoed on sight (session precedent: the frame-spec detour).
 
+## Next-iteration priorities (2026-12-27 re-rank, external-contributions-first)
+
+Rationale: the tool is now credible (v0.11.0, 426 tests, validated
+two-model scaling); the bottleneck moved from tool capability to
+evidence quality and external-facing artifacts. Wave-2 audit inputs
+(docs/GAPS.md) folded in.
+
+1. **Baseline-stability diagnostic** (S) — sidecar detects/report
+   pre/post quiescent drift; exceeds W2-15/W2-16 published practice;
+   external-contribution candidate in itself.
+2. **Frame additions**: DDR/memory frequency (or explicit absence)
+   beside NPU clock + CAND-3 peak-basis line (S) — ships together.
+3. **Two-stack finding → upstream FLM conversation** (M) — FLM at the
+   DRAM wall vs open llama.cpp backend at 0.6% AIE utilisation
+   (W2-18); needs a repro on their stack via xdna-trace; strongest
+   ecosystem contribution available.
+4. **DDR-frequency sweep** (M) — replaces the borrowed 50 GB/s
+   constant with a measured curve; REQUIRED before any strong external
+   wording of the wall claim (EnerInfer finding).
+5. **SEP-2 decode writeup** (M) — two-model scaling data exists;
+   promote after #4.
+6. **FW_BUF_TRACE probe** (S, then M) — host kernel implements
+   GET_ARRAY; un-parks the firmware-trace instrument.
+7. Parked, unchanged: CAND-4, SEP-1, SEP-3 (until a claim needs them).
+
+Process capitalization done this iteration: research brief templates
+(dotfiles ~/.pi/agent/briefs/, commit d66c900); gap ledger
+(docs/GAPS.md, 23/23 closed); model-comparison control recorded.
+
 ## xdna-trace candidates
 
 ### CAND-1 — Driver-queue vs device-time split — SHIPPED 2026-12-27
@@ -99,6 +128,14 @@ vetoed on sight (session precedent: the frame-spec detour).
   27.48 vs telemetry 24.9 ms; the anomaly lesson applies generally.
   FLM_DLL engine sources (public) remain the reference if any future
   anomaly points at runtime internals.
+- Firmware-trace instrument UN-PARKED CANDIDATE (2026-12-27): Exa
+  dashboard audit (queries.md) found the mainline UAPI now carries
+  FW_BUF_TRACE/FW_BUF_LOG (was "no in-tree consumer" at Tier-1
+  review; patch lists.openwall.net/linux-kernel/2025/10/16/1530).
+  Feasibility on host kernel = capability probe (doctor-style), then
+  payload-format reverse-engineering. Would answer the E4 residual's
+  in-job questions directly if the firmware emits per-phase trace
+  packets.
 - Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
   §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
 - Use case: THE memory question — classify jobs/request spans as
