@@ -86,6 +86,32 @@ Everything not listed above (metadata provenance, gates, floor
 formulas/constants, output disclosure discipline, non-goals, DoD
 items 1–3/5–7 adapted to the aggregate path) remains in force.
 
+## Amendment v1.2 (2026-12-27, telemetry-first T_token)
+
+Motivation: the stream-100tok anomaly and the gemma3-1b run both showed
+span-based T_token over-reports decode time (idle keepalive tails,
+prefill inclusion) — by 2.6 ms on a clean capture and 3x on a polluted
+one. FLM's usage chunk (already parsed by correlate for completion
+tokens) carries `decoding_duration`, the server-authoritative decode
+time.
+
+1. **correlate** passes the usage telemetry through to the correlated
+   JSON per request: `decode_duration_s` (FLM `decoding_duration`),
+   `prompt_tokens`, `completion_tokens` (existing), `prefill_duration_s`
+   (`prefill_duration_ttft`). Absent usage chunk → keys absent (never
+   zero-filled).
+2. **report Bound T_token priority**: (a) correlated
+   `Σ decode_duration_s / Σ completion_tokens` when telemetry present
+   for every request (label `telemetry`); (b) else de-queued device
+   time / completion tokens (label `span-dequeued`); (c) else span
+   duration / tokens (label `span-raw`, prior behavior). The label is
+   disclosed in text and JSON — consumers must see which T_token they
+   got.
+3. Fallback hierarchy is per-capture, not per-request: any request
+   missing telemetry downgrades the whole capture to (b) with a note.
+4. All bands/thresholds unchanged; this changes the numerator source
+   only.
+
 ## Hypotheses and pre-registered decision rule
 
 Thresholds committed BEFORE any capture. They are generous to H1 on
