@@ -68,12 +68,22 @@ vetoed on sight (session precedent: the frame-spec detour).
   Q4NX converter source, q4_npu_eXpress.hpp, dequant.xclbin
   Dequant_Q4_0_w128x512 — 4-bit in DDR, dequantized on-NPU),
   validating the floor premise.
-- OPEN ANOMALY: stream-100tok (same model/metadata/clocks — both p50
-  1267 MHz): R_agg 3.67, jobs/token 11.0 vs 4.67, verdict H3. Not
-  throttling. Discriminator: the runtime did 2.4x more jobs/token —
-  investigate concurrency/preemption or context-dependent chunking;
-  FLM_DLL engine sources (public) are the reference. Also: gemma3-1b
-  metadata + fresh correlated capture = the second-model check.
+- stream-100tok ANOMALY RESOLVED (2026-12-27): the H3 3.67 reading
+  was a span-bookkeeping artifact, not hardware. FLM usage telemetry
+  (SSE usage chunk) shows decoding_duration 6.79 s = 14.72 tok/s —
+  IDENTICAL to clean-200tok's 14.78 tok/s. Decode finished ~7.1 s
+  into the 21.2 s span; the idle tail (14 SSE pings ~1/s = 14 s)
+  contributed 797 jobs claimed by the no-pid-filter join. Verified:
+  jobs in the decode window = 308 → 3.08 jobs/token vs clean's 3.17.
+  Both captures agree: decode 67.7–67.9 ms/token vs 55 ms DRAM floor
+  → R ≈ 1.24 — H1 confirmed TWICE independently. Tool follow-up
+  (spec-worthy): Bound/T_token should prefer server decoding_duration
+  telemetry (SSE usage chunk) over raw span duration when present.
+- NEXT: gemma3-1b metadata (dims from FLM config: 26 layers, hidden
+  1152, 4 heads x256, KV 1, intermediate 6912, vocab 262144, tied
+  lm_head) + fresh correlated capture with SSE = the second-model
+  check. FLM_DLL engine sources (public) remain the reference if any
+  future anomaly points at runtime internals.
 - Source: LITERATURE-NOTES §[1] (analytical model inputs, Eqs. 3–10) +
   §[2] (system model Eqs. 6–10, DRAM BW ≈50 GB/s XDNA2, ARI sweep).
 - Use case: THE memory question — classify jobs/request spans as
