@@ -1,4 +1,33 @@
-# Requirements — confirmed problems, fixes, and audiences
+# Research mandate and requirements
+
+## Mandate (2026-12-27, operator-directed)
+
+xdna-trace exists to make the AMD XDNA2 NPU usable and *verifiable*
+for practitioners on Linux — people running LLM workloads through
+open stacks (FLM, llama.cpp backends, ONNX-Runtime paths) who today
+cannot answer basic questions: is my workload running well? why not?
+compared to what? Research serves that mission. A finding is in
+scope when it identifies one of four gap classes:
+
+1. **Ecosystem gaps** — who is blocked from effective use of the
+   silicon, and by what missing tooling/knowledge (the primary
+   class; e.g. open backends at 0.6% utilisation with no instrument
+   to locate the problem).
+2. **Knowledge gaps** — claims the ecosystem relies on that nobody
+   has measured for this hardware (e.g. effective DRAM bandwidth at
+   our operating point).
+3. **Instrument gaps** — what cannot be measured from Linux userspace
+   that practitioners need measured (our home turf; never assumed
+   to be the only class).
+4. **Credibility gaps** — published claims that outrun their
+   evidence, where our measurements can confirm or refute.
+
+Run discipline (empirically grounded this iteration): ONE source per
+delegation, always. Bulk runs produced zero adopted findings;
+single-source runs produced all of them. Reading is targeted — a
+read is commissioned by a named gap class and candidate requirement,
+never for coverage.
+
 
 Source of truth for feature derivation. Each requirement states the
 problem from first principles, the fix, the benefit, and the audience.
