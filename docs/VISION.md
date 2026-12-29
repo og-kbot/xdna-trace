@@ -44,6 +44,30 @@ Proven by measurement, not assertion:
    correlation, a new benchmark class, a new report view. The tool
    compounds; the ecosystem's tooling gap is the opportunity.
 
+## The ecosystem vantage (2026-12-27, operator regroup)
+
+The project's opportunity is larger than the tool. Millions of
+NPU-PCs ship into 2027; the silicon is largely idle or running
+'nifty-tier' demo apps (blur, transcription, translation). The
+criticism "no apps, therefore dead end" mirrors the early-CUDA era —
+apps cannot precede the silicon to write against, and the missing
+layer is the ecosystem between silicon and applications: tooling,
+knowledge, runtimes, patterns. xdna-trace is our first instrument and
+our first contribution, but the research program now serves
+ECOSYSTEM opportunity-finding, not tool-gap hunting:
+
+- Contributions may land anywhere in that ecosystem — driver docs,
+  runtimes, benchmarks, knowledge artifacts, reference apps — and
+  need not involve xdna-trace at all.
+- Research is product/market aware: shipment forecasts, the app
+  inventory (what actually uses the silicon, and at what tier),
+  the developer-stack inventory (what one can write against XDNA2
+  and where the friction is), the Lemonade/FLM model catalog, and
+  the future-work signals already harvested from the literature.
+- Direction candidates enter the BACKLOG like any requirement:
+  named gap class, evidence, audience, effort. The tool does not
+  get features because a paper mentioned them.
+
 ## Goals and acceptance criteria
 
 ### Goal 1 — FOSS contribution (primary)
