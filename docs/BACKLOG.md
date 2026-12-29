@@ -1,6 +1,10 @@
 # Candidate backlog — xdna-trace ecosystem harvest
 
-Requirements derivation lives in docs/REQUIREMENTS.md; this file tracks status and queue only.
+Requirements derivation lives in docs/REQUIREMENTS.md; this file tracks
+status and queue only. Status authority: a candidate's **header line**
+(SHIPPED / IMPLEMENTED / PARKED / OPEN / verdict) is the current truth;
+narrative below it is the history that led there. Where a priority list
+and a candidate status disagree, the candidate status wins.
 
 Continuity file: every feature idea or separate-contribution idea surfaced
 by the literature harvest lives here with its verdict, until it becomes a
@@ -14,7 +18,9 @@ Harvest status: COMPLETE — 14 of 14 references read; extraction
 archive in git history (docs/research/, removed 2026-12-27).
 [3][4][5][10][11][12][13][14]). Errata logged: 5+ vs the original
 annotations across tiers. Spot-checks passed on headline numbers ([2]
-38.05 TOPS, [3] ridge points 101.0/33.7/25.2 FLOP/B).
+38.05 TOPS, [3] ridge points 101.0/33.7/25.2 FLOP/B). Wave-2 inputs
+came from the gap ledger (23/23 determinations, now in git history —
+the former docs/GAPS.md no longer exists as a file).
 
 Framing (operator, 2026-12-27): xdna-trace is the framing device for the
 broader XDNA2 ecosystem research, not the only destination. Candidates may
@@ -24,6 +30,9 @@ testing. Every candidate names its use case; a candidate without one is
 vetoed on sight (session precedent: the frame-spec detour).
 
 ## Next-iteration priorities (2026-12-27 re-rank, external-contributions-first)
+
+*Partially superseded by the 2026-12-29 wave-1 outcome block below
+(D2/D3 pre-flights); where the two disagree, the outcome block wins.*
 
 Rationale: the tool is now credible (v0.11.0, 426 tests, validated
 two-model scaling); the bottleneck moved from tool capability to
@@ -83,37 +92,29 @@ decision, not an agent call.
   a low-RAM MoE model lands in the catalog. Does not reopen the
   SHELVED #629 thread either way.
 
-### D2 — Low-bit packed quant: host dequant/transcode, NPU idle [ARMS CONVERGE — re-targeted to Inkling-2]
+### D2 — Low-bit packed quant: host dequant/transcode, NPU idle [ARMS CONVERGE — UNADJUDICATED on this host]
 
-- PRE-FLIGHT RESULT (2026-12-29, runs/d2-lowbit-20261229/preflight.json):
-  Majorana-1 is NOT an FLM catalog model on any channel (stock v1.0.16
-  111 entries; upstream main 138; no HF package) — support sits in
-  unmerged PR #1304, whose design confirms host AVX-512 kernels with
-  NPU used only for the DFlash2 drafter. Directional design evidence
-  FOR the transcode mechanism, but not a measurement; D2-as-Majorana
-  parked pending an official catalog entry. RE-TARGETED to Inkling-2
-  (arm B's original example, issue #1239), which IS in the stock
-  v1.0.16 catalog. SECOND PRE-FLIGHT (2026-12-29,
-  runs/d2-lowbit-20261229-inkling/): inkling-2:mini downloads (16.09
-  GiB footprint 20.0 GiB) but fails the memory guard at 6.10 GiB RSS
-  on this 11 GiB host — and is Q4_K 26B-A3B MoE, NOT a low-bit
-  packed model; the re-target premise failed on quantization as well
-  as size. (inkling-2-dflash2 is a 0.42 GiB NPU speculative-drafter
-  companion — ecosystem knowledge: FLM ships NPU drafter infra,
-  relevant to VISION Goal-1's spec-decode interest, but the subject
-  model is RAM-gated here.) D2 UNADJUDICATED on this host: zero
-  trace windows; no runnable low-bit vehicle exists (Majorana-1
-  unmerged, Inkling-2 oversized+mismatched). Parked pending a
-  >=32 GiB host or a merged low-bit catalog entry.
+- **Current verdict (2026-12-29):** no runnable vehicle exists here.
+  Majorana-1 sits in unmerged PR #1304 (no catalog entry, no HF
+  package); Inkling-2 downloaded but failed the memory guard (16.09
+  GiB footprint on 11.32 GiB RAM, aborted at 6.10 GiB RSS / PSI
+  mem 5.87%) — and stock Inkling-2 is Q4_K MoE, not a low-bit
+  transcode model, so the re-target failed on quantization as well
+  as size. Zero trace windows were captured; no interpretation
+  rules fired. Unblock: a ≤~5 GiB low-bit packed model in the stock
+  catalog, or a ≥32 GiB host. Harness ready:
+  `benchmarks/bench_lowbit.py` (covariates ≥4 Hz + pre-registered
+  rules). Details below are the dated pre-flight history.
+
 - Mechanism: CPU AVX-512 dequant/transcode stages (Majorana-1
   1.716 bpw → Q4_K staging, issues #1255/#1269/#1304; Inkling-2 2-bit
   transcode, #1239) leave the NPU idle; q3_all prefill 278→87 tok/s
   cited (#1269 table).
-- Host: Majorana-1 5.59 GB weights on 11 GiB total / ~7.9 GiB
-  available leaves little headroom for runtime + KV cache + transcode
-  staging — RAM pressure itself produces NPU-idle gaps, the SAME
-  signature as the hypothesized CPU transcode (confound, review
-  2026-12-29). Disk is NOT the constraint (328 GB free); RAM is.
+- Host confound (review 2026-12-29): Majorana-1's 5.59 GB weights on
+  11 GiB total / ~7.9 GiB available leaves little headroom for
+  runtime + KV cache + transcode staging — RAM pressure itself
+  produces NPU-idle gaps, the SAME signature as the hypothesized
+  CPU transcode. Disk is NOT the constraint (328 GB free); RAM is.
 - First test protocol (amended): verify Majorana-1 loads on FLM
   v1.0.16 after catalog refresh BEFORE budgeting the run; then trace
   packed-low-bit vs Q4_K decode/prefill WITH COVARIATES — per-core
@@ -124,42 +125,11 @@ decision, not an agent call.
 - Kill: NPU continuously busy (device-bound → different fix),
   overhead <10%, or the covariates attribute idle gaps to RAM
   pressure.
-- PRE-FLIGHT RESULT (2026-12-29, STOPPED before run): Majorana-1
-  is NOT in the FLM v1.0.16 catalog (82 families/111 entries), nor in
-  the refreshed upstream main catalog (100/138), nor in the local
-  FastFlowLM checkout (95/131), and has no FastFlowLM HF NPU package.
-  Upstream support is unmerged PR #1304, which implements the
-  1.716 bpw weights as AVX-512 **host** kernels (only the DFlash2
-  drafter runs on the XDNA2 NPU) and explicitly omits
-  `model_list.json`/Q4NX wiring. Stock v1.0.16 therefore cannot
-  pull, load, or trace Majorana-1; D2 decode/prefill captures and the
-  Q4NX contrast arm were not run. Unblock requires an official
-  FLM release + catalog entry/Q4NX package for Majorana-1, or a
-  deliberate out-of-scope runtime build from PR #1304. Evidence:
-  runs/d2-lowbit-20261229/preflight.json (gitignored).
-- PRE-FLIGHT RESULT (2026-12-29, re-target Inkling-2 STOPPED before
-  tracing; runs/d2-lowbit-20261229-inkling/summary.json, gitignored):
-  downloaded inkling-2:mini via FLM CLI v1.0.16 (17,273,146,180 B /
-  16.09 GiB; catalog footprint 20.0 GiB). Stock Inkling-2 is a
-  26B-A3B MoE at **Q4_K** (NPU2), NOT a 2-bit packed/transcode model —
-  the low-bit Inkling-2 mechanism (issue #1239) is not what the stock
-  catalog ships, so the re-target premise fails on quantization as
-  well as size. Host: 11.32 GiB RAM (7.84 GiB available pre-load) +
-  8.0 GiB swap; headroom gate (footprint <= 0.80*available and <=
-  RAM - 1 GiB) fails by a wide margin. Load attempt reached 6.10 GiB
-  RSS / 364 MiB swap in 5.22 s with PSI memory full avg10 = 5.87%
-  when the memory guard aborted it; 20.0 GiB footprint would exceed
-  even RAM+swap (19.3 GiB). No trace captures (Inkling decode/prefill)
-  and no qwen3.5-4b contrast arm were run; there are zero trace
-  windows, so no NPU-idle fractions or interpretation rules fired.
-  inkling-2-dflash2:mini is a 0.42 GiB speculative-drafter companion
-  (base_model inkling-2:mini, dflash_weight.q4nx + draft_vocab.txt,
-  label "speculative", footprint +0.7 GiB), not a low-bit transcode
-  subject. D2 verdict on this host: **UNADJUDICATED** (only directional
-  design evidence from unmerged PR #1304); unblock requires a <=~5 GiB
-  low-bit packed model actually in the stock catalog or a >=32 GiB
-  host. Harness: benchmarks/bench_lowbit.py (covariates >=4 Hz +
-  pre-registered rules; ready for that host/model).
+- Ecosystem note from the Inkling-2 pre-flight: `inkling-2-dflash2`
+  is a 0.42 GiB NPU speculative-drafter companion — FLM ships NPU
+  drafter infra, relevant to VISION Goal-1's spec-decode interest.
+  Pre-flight evidence: runs/d2-lowbit-20261229{,-inkling}/
+  (gitignored).
 
 ### D3 — MiniCPM-OCR job-shape shakedown [ARM B only — unconfirmed]
 - Subject: hybrid-architecture multimodal VLM (MiniCPMOcrFor
@@ -217,9 +187,18 @@ decision, not an agent call.
   (also on submit error) — treat as attempted-submit; "signaling
   fence" is handler entry, before dma_fence_signal; job-free op is
   lossy (forced DEFAULT_IO).
-- Verdict: SPEC-NOW (operator green-light pending since 2026-12-27).
+- Verdict: SHIPPED (the SPEC-NOW green-light of 2026-12-27 was
+  consumed same-day; see header).
 
-### CAND-2 — Operator-metadata roofline bounds (memory-bound vs compute-bound) — IMPLEMENTED (amendment v1.1), preliminary verdict H3
+### CAND-2 — Operator-metadata roofline bounds (memory-bound vs compute-bound) — IMPLEMENTED (v1.1 + v1.2); H1 CONFIRMED, two models
+- Header corrected 2026-12-29: the body below accumulates the history
+  (first H3 verdict invalidated, then H1 twice, then the second-model
+  scaling check); the current verdict is the SCALING LAW CONFIRMED
+  result near the bottom of this block. R_agg 1.24–1.26 (qwen3.5-4b)
+  and 1.01–1.12 (gemma3-1b) — both at the DRAM wall, tok/s ≈ BW/blob
+  as a measured planning rule. Stale preliminary readings (H3 5.5,
+  the wrong-model artifact) are retained below as provenance, not as
+  verdicts.
 - Implemented: commits eba48d6 (superseded) + 4fa1811 (amendment v1.1);
   spec docs/DESIGN.md §CAND2. glm-5.4 review REJECTED the first verdict
   path (C1 bracket double-count 1.62x, C2 void per-layer matching,
@@ -374,6 +353,27 @@ decision, not an agent call.
   per-machine capability probe for the sensor ABI (settles the B8
   "no AMD power info" contradiction empirically).
 - Verdict: candidate — spec after CAND-1 (needs its bracket).
+
+### MON-1 — Live NPU monitor lane vs mcolsen/nputop [PENDING SCOPE]
+- Discovered 2026-12-29 (refs.bib `mcolsen2026nputop`): a one-dev MIT
+  Python TUI (5★, tested Strix Halo) already reading the amdxdna
+  sensor ioctl + sysfs unprivileged: TOPS capacity at current clock,
+  clocks, power mode, runtime PM, per-hardware-context table (PID,
+  AIE columns, submissions/completions, GOPS, errors).
+- What it does NOT do, and what xdna-trace uniquely has: energy
+  attribution (mJ/request, J/token), request↔job correlation via the
+  Lemonade journal, streaming capture to Perfetto, evidence
+  discipline (doctor, locks, PROTOCOL), pre-registered verdicts.
+- Use case: the "npu-smi" vision from the 2026-12-29 session is
+  partially filled by this project. Options: (a) contribute
+  upstream to it (energy sidecar, request correlation); (b) shared
+  telemetry substrate — extract the sensor-sampler/tracepoint parser
+  into a library both tools consume; (c) separate `xdna-smi` tool
+  (name collision: `nputop` is taken by Ascend/Intel monitors).
+- Constraint recorded: this host (11 GiB, single NPU) shaped every
+  parked candidate; the monitor lane inherits the same limits.
+- Verdict: PENDING SCOPE — operator decision with session input;
+  blocks no other candidate.
 
 ## Rejected / vetoed
 (none yet)
