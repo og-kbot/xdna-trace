@@ -60,41 +60,67 @@ high-confidence; divergent ones carried with single-arm provenance
 noted. Source budgets respected (12/11 primary sources); scratch
 files are NOT artifacts — the record below is.
 
-### D1 — MoE short-prompt prefill inefficiency [ARMS CONVERGE]
+### Run order (review 2026-12-29): D3 → D2; D1, D4 parked
+
+### D1 — MoE short-prompt prefill inefficiency [ARMS CONVERGE — PARKED on this host]
 - Mechanism hypotheses (differ — needs trace adjudication):
   fixed 208-job prefill chunks without weight amortization (arm A,
   extends our proven prefill-ramp finding) vs per-expert padded
   256-row GEMMs (arm B, FLM_DLL qwen3_6_moe_prefill.hpp, issue #710).
 - Demand: FLM issues #636, #581, #547, #710.
-- Host: qwen3.5-4b installed; MoE models RAM-gated (11 GiB host,
-  16–18 GB models excluded).
-- First test: trace qwen3.5-4b prefill at 128/512/2048 tokens; jobs/
-  token + lane mix vs fill (partial reuse of prefill-ramp captures).
-- Kill: device time already amortizes with fill, or delta <10%.
-- TRIAGE NOTE: overlaps the SHELVED #629 evidence thread — proceed
-  only as measurement (new captures on current main), not as the
-  shelved commentary.
+- PARKED (review 2026-12-29): the proposed proxy traced
+  qwen3.5-4b — a DENSE model that executes zero MoE expert GEMMs —
+  so it cannot adjudicate the A-vs-B mechanism disagreement (fixed
+  chunking vs per-expert padded GEMMs); it would only re-measure the
+  already-proven dense prefill chunking. Actual MoE models (16–18 GB)
+  are RAM-gated on this 11 GiB host. Revisit on a ≥32 GiB host or if
+  a low-RAM MoE model lands in the catalog. Does not reopen the
+  SHELVED #629 thread either way.
 
 ### D2 — Low-bit packed quant: host dequant/transcode, NPU idle [ARMS CONVERGE, independent]
 - Mechanism: CPU AVX-512 dequant/transcode stages (Majorana-1
   1.716 bpw → Q4_K staging, issues #1255/#1269/#1304; Inkling-2 2-bit
   transcode, #1239) leave the NPU idle; q3_all prefill 278→87 tok/s
   cited (#1269 table).
-- Host: Majorana-1 5.59 GB fits our 11 GiB; Inkling-2 gated on build
-  artifacts.
-- First test: trace packed-low-bit vs Q4_K decode/prefill; NPU idle
-  fraction + submit→device split. Kill: NPU continuously busy
-  (device-bound → different fix) or overhead <10%.
+- Host: Majorana-1 5.59 GB weights on 11 GiB total / ~7.9 GiB
+  available leaves little headroom for runtime + KV cache + transcode
+  staging — RAM pressure itself produces NPU-idle gaps, the SAME
+  signature as the hypothesized CPU transcode (confound, review
+  2026-12-29). Disk is NOT the constraint (328 GB free); RAM is.
+- First test protocol (amended): verify Majorana-1 loads on FLM
+  v1.0.16 after catalog refresh BEFORE budgeting the run; then trace
+  packed-low-bit vs Q4_K decode/prefill WITH COVARIATES — per-core
+  CPU utilization, /proc/pressure/io, swap activity. Interpretation:
+  saturated CPU core(s) during NPU-idle windows → supports CPU
+  transcode mechanism; low CPU + swap-in/IO stalls → memory pressure
+  (confound confirmed, mechanism refuted on this host).
+- Kill: NPU continuously busy (device-bound → different fix),
+  overhead <10%, or the covariates attribute idle gaps to RAM
+  pressure.
 
-### D3 — MiniCPM-OCR GDN placement / host-NPU crossover [ARM B only — unconfirmed]
-- Mechanism: per-layer switch/DMA overhead explains the documented
-  host/NPU crossover across 18 linear layers (locally installed,
-  flm 1.0.13 — zero RAM gate, immediately runnable).
-- First test: force host/NPU placement at 512–8192-token inputs,
-  trace submit/device splits + job shapes. Kill: gaps don't explain
-  delta or gain <5%.
-- Value: cheapest to run on our host; exercises xdna-trace beyond
-  LLM decode (broadens the instrument's demonstrated range).
+### D3 — MiniCPM-OCR job-shape shakedown [ARM B only — unconfirmed]
+- Subject: hybrid-architecture multimodal VLM (MiniCPMOcrFor
+  ConditionalGeneration; 18 linear_attention + 6 full_attention
+  layers + vision encoder) — NOT a "non-LLM workload". Its value is
+  new operator/job shapes (linear-attention recurrence + vision
+  pipeline) for the instrument.
+- Runtime facts (verified 2026-12-29): FLM runtime is v1.0.16 at
+  ~/.cache/lemonade/bin/flm/npu/flm (1.0.13 in BACKLOG previously
+  was the config.json stamp, an error); the CLI exposes NO host/NPU
+  placement, offload, or per-layer device flag (--help audited) —
+  the "force placement" leg is dropped unless a real toggle surfaces
+  (env var / build flag — locate first, else drop).
+- First test (amended): run STOCK placement at 512/2048/8192-token
+  inputs; trace submit/device splits + job shapes; assess whether
+  xdna-trace job-shape/correlation reports make sense on
+  linear-attention + vision pipelines.
+- Honest framing (review 2026-12-29): this is an instrument-
+  generalization SHAKEDOWN — cheap, low-RAM-risk, broadens the
+  tool's demonstrated range — not the strongest shot at an upstream
+  performance patch. That is D2.
+- Kill: correlation/job-shape reports unusable on this pipeline
+  (instrument finding, still worth recording) or no analyzable
+  crossover.
 
 ### D4 — Long-context BD replay ceiling [ARM A only — unconfirmed]
 - Mechanism: replay chunks scale with context; 10-bit BD 1024-chunk
