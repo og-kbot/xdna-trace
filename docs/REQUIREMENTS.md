@@ -6,8 +6,12 @@ xdna-trace exists to make the AMD XDNA2 NPU usable and *verifiable*
 for practitioners on Linux — people running LLM workloads through
 open stacks (FLM, llama.cpp backends, ONNX-Runtime paths) who today
 cannot answer basic questions: is my workload running well? why not?
-compared to what? Research serves that mission. A finding is in
-scope when it identifies one of four gap classes:
+compared to what? Broader (VISION.md, ecosystem vantage, 2026-12-27):
+research serves ECOSYSTEM opportunity-finding — product/market
+awareness of the NPU-PC wave, not only tool gaps — and contributions
+may land anywhere in the ecosystem (upstream, runtimes, docs,
+knowledge), not necessarily in xdna-trace. A finding is in scope
+when it identifies one of four gap classes:
 
 1. **Ecosystem gaps** — who is blocked from effective use of the
    silicon, and by what missing tooling/knowledge (the primary
