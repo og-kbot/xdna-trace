@@ -120,6 +120,29 @@ files are NOT artifacts — the record below is.
   FLM release + catalog entry/Q4NX package for Majorana-1, or a
   deliberate out-of-scope runtime build from PR #1304. Evidence:
   runs/d2-lowbit-20261229/preflight.json (gitignored).
+- PRE-FLIGHT RESULT (2026-12-29, re-target Inkling-2 STOPPED before
+  tracing; runs/d2-lowbit-20261229-inkling/summary.json, gitignored):
+  downloaded inkling-2:mini via FLM CLI v1.0.16 (17,273,146,180 B /
+  16.09 GiB; catalog footprint 20.0 GiB). Stock Inkling-2 is a
+  26B-A3B MoE at **Q4_K** (NPU2), NOT a 2-bit packed/transcode model —
+  the low-bit Inkling-2 mechanism (issue #1239) is not what the stock
+  catalog ships, so the re-target premise fails on quantization as
+  well as size. Host: 11.32 GiB RAM (7.84 GiB available pre-load) +
+  8.0 GiB swap; headroom gate (footprint <= 0.80*available and <=
+  RAM - 1 GiB) fails by a wide margin. Load attempt reached 6.10 GiB
+  RSS / 364 MiB swap in 5.22 s with PSI memory full avg10 = 5.87%
+  when the memory guard aborted it; 20.0 GiB footprint would exceed
+  even RAM+swap (19.3 GiB). No trace captures (Inkling decode/prefill)
+  and no qwen3.5-4b contrast arm were run; there are zero trace
+  windows, so no NPU-idle fractions or interpretation rules fired.
+  inkling-2-dflash2:mini is a 0.42 GiB speculative-drafter companion
+  (base_model inkling-2:mini, dflash_weight.q4nx + draft_vocab.txt,
+  label "speculative", footprint +0.7 GiB), not a low-bit transcode
+  subject. D2 verdict on this host: **UNADJUDICATED** (only directional
+  design evidence from unmerged PR #1304); unblock requires a <=~5 GiB
+  low-bit packed model actually in the stock catalog or a >=32 GiB
+  host. Harness: benchmarks/bench_lowbit.py (covariates >=4 Hz +
+  pre-registered rules; ready for that host/model).
 
 ### D3 — MiniCPM-OCR job-shape shakedown [ARM B only — unconfirmed]
 - Subject: hybrid-architecture multimodal VLM (MiniCPMOcrFor
