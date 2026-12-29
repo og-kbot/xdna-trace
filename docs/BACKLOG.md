@@ -97,6 +97,19 @@ files are NOT artifacts — the record below is.
 - Kill: NPU continuously busy (device-bound → different fix),
   overhead <10%, or the covariates attribute idle gaps to RAM
   pressure.
+- PRE-FLIGHT RESULT (2026-12-29, STOPPED before run): Majorana-1
+  is NOT in the FLM v1.0.16 catalog (82 families/111 entries), nor in
+  the refreshed upstream main catalog (100/138), nor in the local
+  FastFlowLM checkout (95/131), and has no FastFlowLM HF NPU package.
+  Upstream support is unmerged PR #1304, which implements the
+  1.716 bpw weights as AVX-512 **host** kernels (only the DFlash2
+  drafter runs on the XDNA2 NPU) and explicitly omits
+  `model_list.json`/Q4NX wiring. Stock v1.0.16 therefore cannot
+  pull, load, or trace Majorana-1; D2 decode/prefill captures and the
+  Q4NX contrast arm were not run. Unblock requires an official
+  FLM release + catalog entry/Q4NX package for Majorana-1, or a
+  deliberate out-of-scope runtime build from PR #1304. Evidence:
+  runs/d2-lowbit-20261229/preflight.json (gitignored).
 
 ### D3 — MiniCPM-OCR job-shape shakedown [ARM B only — unconfirmed]
 - Subject: hybrid-architecture multimodal VLM (MiniCPMOcrFor
