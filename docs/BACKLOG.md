@@ -77,7 +77,17 @@ files are NOT artifacts — the record below is.
   a low-RAM MoE model lands in the catalog. Does not reopen the
   SHELVED #629 thread either way.
 
-### D2 — Low-bit packed quant: host dequant/transcode, NPU idle [ARMS CONVERGE, independent]
+### D2 — Low-bit packed quant: host dequant/transcode, NPU idle [ARMS CONVERGE — re-targeted to Inkling-2]
+
+- PRE-FLIGHT RESULT (2026-12-29, runs/d2-lowbit-20261229/preflight.json):
+  Majorana-1 is NOT an FLM catalog model on any channel (stock v1.0.16
+  111 entries; upstream main 138; no HF package) — support sits in
+  unmerged PR #1304, whose design confirms host AVX-512 kernels with
+  NPU used only for the DFlash2 drafter. Directional design evidence
+  FOR the transcode mechanism, but not a measurement; D2-as-Majorana
+  parked pending an official catalog entry. RE-TARGETED to Inkling-2
+  (arm B's original example, issue #1239), which IS in the stock
+  v1.0.16 catalog.
 - Mechanism: CPU AVX-512 dequant/transcode stages (Majorana-1
   1.716 bpw → Q4_K staging, issues #1255/#1269/#1304; Inkling-2 2-bit
   transcode, #1239) leave the NPU idle; q3_all prefill 278→87 tok/s
