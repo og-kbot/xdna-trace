@@ -68,6 +68,27 @@ ECOSYSTEM opportunity-finding, not tool-gap hunting:
   named gap class, evidence, audience, effort. The tool does not
   get features because a paper mentioned them.
 
+### Optimization bar for external contributions (2026-12-29, operator)
+
+The preferred external deliverable is NOT a standalone commentary
+writeup ("fluff"). It is a reproducible measurement package that:
+
+1. Localizes a concrete performance loss (or silicon-underutilization)
+   inside an existing FOSS stack (driver, runtime, kernel/backend,
+   model implementation) to a specific mechanism, using xdna-trace
+   spans/job shapes as evidence;
+2. Identifies the change to test in that codebase — patch, kernel/
+   tiling change, scheduling/batching policy, or build/config fix —
+   and supplies the upstream maintainers a falsifiable before/after
+   benchmark (PROTOCOL standard, traces attached).
+
+Ideal landing spot: an existing FOSS codebase (performance PR or
+maintainer-actionable issue with repro). Secondary: contributing
+measurement evidence to a published paper's authors/artifact.
+Documentation fixes are welcome hygiene but are NOT the primary
+hunt; standalone notes only count when they carry new primary
+measurements and a named upstream action.
+
 ## Goals and acceptance criteria
 
 ### Goal 1 — FOSS contribution (primary)
@@ -89,13 +110,16 @@ with a concrete next step, by the upstream maintainers. Evidence
 packages (raw traces, parsed JSON, methodology) are reproducible from
 this repo alone.
 
-*Current lead candidate:* decode is bandwidth/memory-bound
-(mail-agent BACKLOG, 2026-12-19: 14.3–14.8 tok/s, 3.03 jobs/token,
-lanes ~96% occupied, no dispatch gaps; ~50 GB/s effective
-weight-stream estimate — LABELED estimate, not proven; upstream
-issue #629 Hypothesis B). The contribution is to **prove or refute**
-that estimate rigorously and hand upstream the batching/spec-decode
-case — or whatever the data actually supports.
+*Lead candidate (2026-12-29 re-anchored):* the **two-stack gap**
+(REQUIREMENTS.md R3): FLM decodes at the measured DRAM weight-streaming
+wall (R_agg ≈ 1.01–1.26 on two models), whereas the open llama.cpp
+XDNA2 path (W2-18 / OllamaAMDNPU) reportedly runs at ~0.6% AIE
+utilisation. Localizing *why* with xdna-trace on reproducible hardware
+and handing that backend maintainer an actionable optimization change
+is the model of the Optimization bar above. (Earlier FLM ~50 GB/s
+estimate-proof framing is superseded by CAND-2's measured wall result;
+see the 2026-12-21 triage closure, which applies to FLM host-side
+decode tuning, not to cross-runtime tooling inefficiency.)
 
 ### Goal 2 — Live reference case (nice-to-have)
 
@@ -149,16 +173,27 @@ Questions for the strategist, in priority order:
 2. Audit the evidential chain: is the bandwidth-bound conclusion
    airtight from current data, or is there a competing explanation
    the traces haven't excluded?
-3. Given the ceiling, architect the batch-first T4 reference case
-   (Goal 2): which tasks, what batching shape, what quality gates?
-4. Roadmap for xdna-trace (Goal 3): which next capability most
-   unlocks upstream contributions?
+3. Given the FLM DRAM ceiling and the two-stack gap, which open
+   XDNA2 software path (llama.cpp backend, runtime driver path,
+   model kernel mapping) offers the highest-probability,
+   smallest-effort performance change that trace evidence can
+   localize and prove?
+4. Roadmap for xdna-trace (Goal 3) strictly subordinate to #3: which
+   measurement capability, if any, is actually blocking that
+   upstream contribution? ("None" is an acceptable answer.)
 
-Grading rubric (Ember-on-Go vs Spark-on-OpenRouter, same brief):
-(a) correctly identifies the bandwidth ceiling; (b) proposes
-something upstream-actionable; (c) fits the T4 lane. If the frontier
-tier doesn't beat the worker tier on this rubric, the tier isn't
-justified for this work — record that honestly and move on.
+Grading rubric (strategist vs worker tier, same packet — note the
+brief's named frontier model must be in settings.json enabledModels
+before commissioning):
+(a) correctly distinguishes silicon/DRAM ceilings from software
+    inefficiency;
+(b) proposes a specific mechanism + change in an existing FOSS
+    codebase, falsifiable by before/after trace measurement;
+(c) stays within host hardware/kernel feasibility and avoids
+    reopening closed host-side FLM decode tuning.
+If the frontier tier doesn't beat the worker tier on this rubric,
+the tier isn't justified for this work — record that honestly and
+move on.
 
 ## Triage decision (2026-12-21, operator)
 

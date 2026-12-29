@@ -26,11 +26,22 @@ when it identifies one of four gap classes:
 4. **Credibility gaps** — published claims that outrun their
    evidence, where our measurements can confirm or refute.
 
+Optimization target (2026-12-29, operator): prioritize findings that
+localize a performance/efficiency loss in an existing FOSS stack to a
+mechanism and a testable code/kernel/config change, backed by
+xdna-trace before/after evidence (VISION.md §Optimization bar).
+Documentation cleanups and paper-artifact supplements are secondary;
+unmeasured commentary is out.
+
 Run discipline (empirically grounded this iteration): ONE source per
-delegation, always. Bulk runs produced zero adopted findings;
-single-source runs produced all of them. Reading is targeted — a
-read is commissioned by a named gap class and candidate requirement,
-never for coverage.
+delegation for deep source/paper extraction. Bulk deep-reads produced
+zero adopted findings; single-source runs produced all of them.
+Reading is targeted — a read is commissioned by a named gap class and
+candidate requirement, never for coverage. **Bounded exception (survey
+passes):** multi-source market/friction surveys (developer-stack
+friction maps, bounded app inventories) use the separate survey-pass
+contract (~/.pi/agent/briefs/survey-pass.md) with a hard source budget
+and no per-source ledger; they never deep-read papers in bulk.
 
 
 Source of truth for feature derivation. Each requirement states the
