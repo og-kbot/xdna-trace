@@ -63,5 +63,15 @@ the Exa dashboard audit; 24–27 from the AI-assisted web-research wave
 
 Related non-paper sources: FastFlowLM flm-dev-kit (engine/kernel/Q4NX
 converter sources) https://github.com/ROCm/FastFlowLM — [runtime-source];
+mcolsen/nputop, live TUI monitor for AMD Ryzen AI NPUs (ioctls on
+/dev/accel/accel0; TOPS, clocks, power mode, runtime PM, per-hardware-
+context table) https://github.com/mcolsen/nputop — [peer][monitor][two-stack];
 model metadata: ~/.config/flm/models/*/config.json + model.q4nx sizes
 — [floors].
+
+Bibliography: docs/corpus/refs.bib (canonical BibTeX keys, mirrors
+entries 1–27 above). Local PDF archive: docs/corpus/pdf/ (openly
+accessible copies; `file` field in refs.bib names the local path).
+Note: the name `nputop` is already used by monitors for Ascend
+(youyve/nputop, raids-lab/npu-top) and Intel NPU (ZoLArk173/nputop);
+any xdna-trace monitor work should avoid the collision.
