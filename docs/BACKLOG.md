@@ -60,7 +60,13 @@ high-confidence; divergent ones carried with single-arm provenance
 noted. Source budgets respected (12/11 primary sources); scratch
 files are NOT artifacts — the record below is.
 
-### Run order (review 2026-12-29): D3 → D2; D1, D4 parked
+### Run order (review 2026-12-29): D3 → D2; D1, D4 parked — OUTCOME: D3 done (shakedown
+successful, layer-type boundary found, D5 spinoff); D2 blocked at
+pre-flight twice (no vehicle on this host); D1/D4 RAM-gated.
+WAVE-1 BINDING CONSTRAINT: this 11 GiB host gates every remaining
+performance candidate AND the R3 two-stack vehicle (MAX 385-class
+hardware would unlock D1, D2, and R3 simultaneously) — operator
+decision, not an agent call.
 
 ### D1 — MoE short-prompt prefill inefficiency [ARMS CONVERGE — PARKED on this host]
 - Mechanism hypotheses (differ — needs trace adjudication):
@@ -87,7 +93,18 @@ files are NOT artifacts — the record below is.
   FOR the transcode mechanism, but not a measurement; D2-as-Majorana
   parked pending an official catalog entry. RE-TARGETED to Inkling-2
   (arm B's original example, issue #1239), which IS in the stock
-  v1.0.16 catalog.
+  v1.0.16 catalog. SECOND PRE-FLIGHT (2026-12-29,
+  runs/d2-lowbit-20261229-inkling/): inkling-2:mini downloads (16.09
+  GiB footprint 20.0 GiB) but fails the memory guard at 6.10 GiB RSS
+  on this 11 GiB host — and is Q4_K 26B-A3B MoE, NOT a low-bit
+  packed model; the re-target premise failed on quantization as well
+  as size. (inkling-2-dflash2 is a 0.42 GiB NPU speculative-drafter
+  companion — ecosystem knowledge: FLM ships NPU drafter infra,
+  relevant to VISION Goal-1's spec-decode interest, but the subject
+  model is RAM-gated here.) D2 UNADJUDICATED on this host: zero
+  trace windows; no runnable low-bit vehicle exists (Majorana-1
+  unmerged, Inkling-2 oversized+mismatched). Parked pending a
+  >=32 GiB host or a merged low-bit catalog entry.
 - Mechanism: CPU AVX-512 dequant/transcode stages (Majorana-1
   1.716 bpw → Q4_K staging, issues #1255/#1269/#1304; Inkling-2 2-bit
   transcode, #1239) leave the NPU idle; q3_all prefill 278→87 tok/s
