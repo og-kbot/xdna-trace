@@ -4,7 +4,8 @@ Citation list for the XDNA2 research corpus. Entries are neutral
 citations: authors, venue, link, and a relevance tag for xdna-trace.
 Analysis archive: git history. Requirement derivations: docs/REQUIREMENTS.md. Provenance: entries 1–14 from the original
 harvest (2026-12); 15–20 from the wave-2 coverage audit; 21–23 from
-the Exa dashboard audit.
+the Exa dashboard audit; 24–27 from the AI-assisted web-research wave
+(2026-12-29, ecosystem-gap targeting).
 
 ## Original harvest
 
@@ -34,6 +35,31 @@ the Exa dashboard audit.
 21. Rosti, Franz. Unlocking the AMD Neural Processing Unit for ML Training on the Client Using Bare-Metal-Programming Tools. arXiv:2504.03083. https://arxiv.org/abs/2504.03083 — [training][x dna1]
 22. AMD. accel/amdxdna: Support firmware debug buffer (mainline UAPI, FW_BUF_TRACE/LOG). https://lists.openwall.net/linux-kernel/2025/10/16/1530 — [firmware-trace]
 23. DeepWiki: amd/xdna-driver, Context Management and Scheduling. https://deepwiki.com/amd/xdna-driver/3.1-context-management-and-scheduling — [reference, verify against source]
+
+## Wave-3 (AI-assisted web research, 2026-12-29)
+
+24. Coumans et al. (AMD). NPUEval: Optimizing NPU Kernels with LLMs and Open Source Compilers. arXiv:2507.14403. https://arxiv.org/abs/2507.14403 — [kernel-authoring][instrument-gap][llm-agent]
+     First quantified evidence for the kernel-authoring instrument gap:
+     102 ML operators, evaluated on AMD NPU hardware via the open
+     toolchain; frontier LLMs average ~10% even with compiler-in-the-loop
+     feedback. Directly relevant to a kernel-agent harness (benchmark +
+     eval code exist; a production agent loop on real hardware does not).
+25. NexNPU. The Missing Pieces of the NPU Ecosystem (tutorial, incl. slides https://nexnpu.org/slides/npu-stack.pdf and NeuSim design-space tool). https://nexnpu.org/ — [ecosystem-map][open-stack]
+     Industry/academia roadmap explicitly enumerating missing pieces
+     across NPU design, compiler, system software, and hardware
+     prototypes. The stack table is a ready-made checklist to diff
+     against the gap ledger; no FLM/XDNA-specific measurements.
+26. Hexagon-MLIR: An AI Compilation Stack for Qualcomm's Neural Processing Units. arXiv:2602.19762. https://arxiv.org/html/2602.19762 — [cross-vendor-reference][compiler]
+     Qualcomm's open Triton/PyTorch → Hexagon NPU MLIR stack (mega-kernel
+     fusion, TCM locality). Cross-vendor comparator for what a mature open
+     NPU compiler lane looks like when evaluating mlir-aie/IRON maturity.
+27. Zimaspace. ZimaOS on AMD Ryzen AI MAX+ 395 NPU: Hands-On Test and Real-World Limits. https://www.zimaspace.com/docs/hardware/amd-ryzen-ai-npu-on-zimaos — [ecosystem-gap][linux-stack]
+     Practitioner assessment: NPU hardware and Windows stack mature;
+     Linux official framework path (ONNX RT Vitis-AI EP) non-functional
+     (AMD issues #319/#333/#341 open; "model generation not supported on
+     Linux"). Evidence for gap class 1: the working Linux lane is the
+     open stack (amdxdna + FLM/mlir-aie) — which is where our
+     instruments target.
 
 Related non-paper sources: FastFlowLM flm-dev-kit (engine/kernel/Q4NX
 converter sources) https://github.com/ROCm/FastFlowLM — [runtime-source];
