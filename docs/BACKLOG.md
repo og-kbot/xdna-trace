@@ -52,6 +52,65 @@ Process capitalization done this iteration: research brief templates
 (dotfiles ~/.pi/agent/briefs/, commit d66c900); gap ledger
 gap ledger (23/23 determinations, now in git history); model-comparison control recorded.
 
+## Wave-1 survey synthesis — P4 catalog/demand (2026-12-29)
+
+Two blind arms (deepseek-v4.1-flash = runs/survey-p4-a.md, kimi-k3 =
+runs/survey-p4-b.md; scratch ephemeral). Convergent candidates are
+high-confidence; divergent ones carried with single-arm provenance
+noted. Source budgets respected (12/11 primary sources); scratch
+files are NOT artifacts — the record below is.
+
+### D1 — MoE short-prompt prefill inefficiency [ARMS CONVERGE]
+- Mechanism hypotheses (differ — needs trace adjudication):
+  fixed 208-job prefill chunks without weight amortization (arm A,
+  extends our proven prefill-ramp finding) vs per-expert padded
+  256-row GEMMs (arm B, FLM_DLL qwen3_6_moe_prefill.hpp, issue #710).
+- Demand: FLM issues #636, #581, #547, #710.
+- Host: qwen3.5-4b installed; MoE models RAM-gated (11 GiB host,
+  16–18 GB models excluded).
+- First test: trace qwen3.5-4b prefill at 128/512/2048 tokens; jobs/
+  token + lane mix vs fill (partial reuse of prefill-ramp captures).
+- Kill: device time already amortizes with fill, or delta <10%.
+- TRIAGE NOTE: overlaps the SHELVED #629 evidence thread — proceed
+  only as measurement (new captures on current main), not as the
+  shelved commentary.
+
+### D2 — Low-bit packed quant: host dequant/transcode, NPU idle [ARMS CONVERGE, independent]
+- Mechanism: CPU AVX-512 dequant/transcode stages (Majorana-1
+  1.716 bpw → Q4_K staging, issues #1255/#1269/#1304; Inkling-2 2-bit
+  transcode, #1239) leave the NPU idle; q3_all prefill 278→87 tok/s
+  cited (#1269 table).
+- Host: Majorana-1 5.59 GB fits our 11 GiB; Inkling-2 gated on build
+  artifacts.
+- First test: trace packed-low-bit vs Q4_K decode/prefill; NPU idle
+  fraction + submit→device split. Kill: NPU continuously busy
+  (device-bound → different fix) or overhead <10%.
+
+### D3 — MiniCPM-OCR GDN placement / host-NPU crossover [ARM B only — unconfirmed]
+- Mechanism: per-layer switch/DMA overhead explains the documented
+  host/NPU crossover across 18 linear layers (locally installed,
+  flm 1.0.13 — zero RAM gate, immediately runnable).
+- First test: force host/NPU placement at 512–8192-token inputs,
+  trace submit/device splits + job shapes. Kill: gaps don't explain
+  delta or gain <5%.
+- Value: cheapest to run on our host; exercises xdna-trace beyond
+  LLM decode (broadens the instrument's demonstrated range).
+
+### D4 — Long-context BD replay ceiling [ARM A only — unconfirmed]
+- Mechanism: replay chunks scale with context; 10-bit BD 1024-chunk
+  descriptor saturation (#767 open). Host-gated: RAM for larger
+  contexts.
+- First test: trace <=8k-context prefill job counts vs length.
+- Weakest demand evidence of the four; carry, don't prioritize.
+
+### Also recorded (negative/secondary)
+- #246 model-conversion tooling gap = docs/tooling, SECONDARY.
+- #661 embedding quality collapse = correctness, not perf; out of
+  scope for the optimization bar.
+- Local FLM catalog is stale vs upstream (no MoE/low-bit models
+  installed) — any D1/D2 run needs a catalog refresh (download time,
+  disk: 11 GiB host constraint).
+
 ## xdna-trace candidates
 
 ### CAND-1 — Driver-queue vs device-time split — SHIPPED 2026-12-27
