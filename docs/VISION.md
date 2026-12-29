@@ -3,7 +3,46 @@
 *Grounding document. This file states what the project IS and where it
 is going; `README.md` states how to use it, `CHANGELOG.md` what changed.
 Where code or tooling disagrees with this file, change the code.
-Created 2026-12-20.*
+Created 2026-12-20. Restructured 2026-12-29 (ecosystem thesis moved to
+the front; content preserved).*
+
+## Idle silicon, missing layer
+
+Millions of NPU-PCs shipped into 2026–2027 and the silicon is largely
+idle or running 'nifty-tier' demo apps: blur, transcription,
+translation. The complaint "no apps, therefore dead end" repeats the
+early-CUDA era's shape, and it gets the causality backwards — apps
+cannot precede the silicon to write against. What is missing is the
+layer between silicon and applications: tooling, knowledge, runtimes,
+patterns. The independent evidence now agrees with the same map:
+
+- The **NexNPU "Missing Pieces" survey** (corpus 25) enumerates the
+  gaps stack-wide — compiler, system software, benchmarks, reference
+  apps — for every vendor's NPU, not only AMD's.
+- The **Linux software path is not productized** (corpus 27): ONNX
+  Runtime's Vitis-AI EP does not function off-Windows; what works on
+  Linux is the open stack — amdxdna, FLM, mlir-aie — which is exactly
+  the layer this project can instrument and contribute to.
+- **Authoring kernels for these NPUs is measurably hard** (corpus 24,
+  NPUEval): frontier models score ~10% on AMD's own open toolchain.
+  The gap is instrumented evidence and examples, not talent.
+- **Demand signals are small but real** (corpus entry, refs
+  `mcolsen2026nputop`): a one-developer TUI monitor fills the
+  simplest gap and gets community attention. The bigger gaps —
+  energy attribution, request-level correlation, trace-backed
+  evidence — are unfilled.
+
+This project's research program serves that ecosystem opportunity,
+not tool-gap hunting alone. Contributions may land anywhere in the
+layer — driver docs, runtimes, benchmarks, knowledge artifacts,
+reference apps — and need not involve xdna-trace at all. Research is
+product/market aware: shipment forecasts, the app inventory (what
+actually uses the silicon, and at what tier), the developer-stack
+inventory (what one can write against XDNA2 and where the friction
+is), the Lemonade/FLM model catalog, and future-work signals from
+the literature. Direction candidates enter the BACKLOG like any
+requirement: named gap class, evidence, audience, effort. The tool
+does not get features because a paper mentioned them.
 
 ## Why this project exists
 
@@ -25,7 +64,6 @@ Proven by measurement, not assertion:
   nvtop, visible only in the trace.
 
 ## The 3-part vision
-
 1. **A FOSS contribution.** xdna-trace is a vector into the open-source
    ecosystem around AMD XDNA — upstream driver, runtime, or Lemonade.
    The tool's findings should land as bug fixes, PRs, or design
@@ -44,29 +82,9 @@ Proven by measurement, not assertion:
    correlation, a new benchmark class, a new report view. The tool
    compounds; the ecosystem's tooling gap is the opportunity.
 
-## The ecosystem vantage (2026-12-27, operator regroup)
-
-The project's opportunity is larger than the tool. Millions of
-NPU-PCs ship into 2027; the silicon is largely idle or running
-'nifty-tier' demo apps (blur, transcription, translation). The
-criticism "no apps, therefore dead end" mirrors the early-CUDA era —
-apps cannot precede the silicon to write against, and the missing
-layer is the ecosystem between silicon and applications: tooling,
-knowledge, runtimes, patterns. xdna-trace is our first instrument and
-our first contribution, but the research program now serves
-ECOSYSTEM opportunity-finding, not tool-gap hunting:
-
-- Contributions may land anywhere in that ecosystem — driver docs,
-  runtimes, benchmarks, knowledge artifacts, reference apps — and
-  need not involve xdna-trace at all.
-- Research is product/market aware: shipment forecasts, the app
-  inventory (what actually uses the silicon, and at what tier),
-  the developer-stack inventory (what one can write against XDNA2
-  and where the friction is), the Lemonade/FLM model catalog, and
-  the future-work signals already harvested from the literature.
-- Direction candidates enter the BACKLOG like any requirement:
-  named gap class, evidence, audience, effort. The tool does not
-  get features because a paper mentioned them.
+*The former "ecosystem vantage" section (operator regroup,
+2026-12-27) is merged into "Idle silicon, missing layer" above; its
+provenance is kept here.*
 
 ### Optimization bar for external contributions (2026-12-29, operator)
 

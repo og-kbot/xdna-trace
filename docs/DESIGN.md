@@ -1,10 +1,23 @@
-# Design record — shipped features
+# Design archive (verbatim per-feature specs)
 
-Consolidated design documentation for shipped features. The code and
-tests cite sections here (§E4, §FRAME, §CAND1, §CAND2) as design
-authority. Content is preserved verbatim from the original per-feature
-specs (git history: docs/E4-SPEC.md, docs/FRAME-SPEC.md,
-docs/CAND1-SPEC.md, docs/CAND2-SPEC.md).
+This file is an **archive** of the original per-feature specs (E4,
+FRAME, CAND1, CAND2), preserved verbatim. It is no longer where new
+decisions are recorded — those go to `docs/adr/`, one short record
+each, append-only:
+
+- ADR 0001 — why this archive exists, and the ADR rule
+- ADR 0002 — E4 phase attribution (thresholds, cycle rules)
+- ADR 0003 — Frame capture disclosure
+- ADR 0004 — CAND1 submit/device split
+- ADR 0005 — CAND2 bound classification (aggregate verdict)
+- ADR 0006 — Capture integrity (clock calibration, locking)
+
+Code and tests cite sections here (§E4, §FRAME, §CAND1, §CAND2) as
+design authority for the shipped behavior; those anchors are kept
+stable on purpose. Content below is preserved verbatim from the
+original per-feature specs (git history: docs/E4-SPEC.md,
+docs/FRAME-SPEC.md, docs/CAND1-SPEC.md, docs/CAND2-SPEC.md).
+Do not edit the body; supersede with an ADR instead.
 
 ---
 
