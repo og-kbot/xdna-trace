@@ -15,6 +15,7 @@ any number you produce.
 |---|---|---|
 | `overhead.py` | Tracing-overhead check: alternates tracing off/on for a fixed streaming prompt, reports tok/s delta vs threshold | main README, "Overhead & benchmarks" |
 | `bench_matrix.py` | Runs `xdna-trace record` + `correlate` across 2 models x 3 workload classes; writes `cells.json` and `RESULTS-draft.md` | `sudo python benchmarks/bench_matrix.py --runs 3` |
+| `bench_lowbit.py` | D2 low-bit transcode vs NPU-idle harness: catalog/host headroom preflight, load-footprint check, decode/prefill captures with >=4 Hz CPU/PSI/swap covariates aligned to trace clock, pre-registered interpretation rules, same-session Q4_K contrast arm | `sudo python benchmarks/bench_lowbit.py --outdir runs/d2-lowbit-<date>-inkling` |
 | `cpu_baseline.py` | Energy per task from RAPL package-0 (llama.cpp CPU), wrap-aware deltas, warmup trial, per-trial machine-state records | commands in [REPRO-CPU.md](REPRO-CPU.md) |
 | `igpu_baseline.py` | Same discipline on a llama.cpp Vulkan server (iGPU), pinned versions recorded | [REPRO-CPU.md](REPRO-CPU.md) |
 | `embed_baseline.py` | J/doc and docs/s at batch 1/4/8; `--backend {cpu,igpu,npu}`; cosine spot-check across backends; NPU backend uses the driver power sidecar | [REPRO-CPU.md](REPRO-CPU.md) |
