@@ -355,13 +355,37 @@ decision, not an agent call.
 - Verdict: candidate — spec after CAND-1 (needs its bracket).
 
 ### MON-1 — Live NPU monitor lane vs existing FOSS monitors [PENDING SCOPE]
-- Survey update 2026-12-29: **boxwrench/xdna-top** (41★, Apache-2.0,
-  pushed 2026-10-18) is the community's primary XDNA monitor — NPU +
-  iGPU unified TUI, PR workflow with CI, measured Strix Halo envelope
-  docs, read-only amdxdna ioctl backend, release discipline. Prior
-  survey missed it; mcolsen/nputop (5★, dormant since 2026-09)
-  demoted to secondary peer. Doc posture: "xdna-top for live
-  visibility; xdna-trace for evidence."
+
+- **Survey correction (2026-12-29, operator caught the miss):** the
+  landscape is THREE XDNA monitors, not two. **lhl/amdtop** (112★,
+  Rust, crates.io + AUR, Apache-2.0) is the category leader —
+  nvitop-style CPU/GPU/NPU TUI on libamdgpu_top, NPU utilization via
+  DRM fdinfo `drm-engine-*` counters, process table, driver/parser
+  compatibility docs (refs.bib `lhl2026amdtop`). Maintainer quiet
+  since 2026-07; 4 community PRs open unanswered. Then
+  boxwrench/xdna-top (41★, Python, CI, pushed 2026-10-18,
+  `boxwrench2026xdnatop`), then mcolsen/nputop (5★, dormant since
+  2026-09, quality external PR closed unmerged,
+  `mcolsen2026nputop`). All three solo-maintained and quiet/aging;
+  none attempt evidence generation.
+- **Methodology note (recorded so the miss is not repeated):** the
+  first survey searched artifact names ("nputop", "npu-top") instead
+  of the category, and the one GitHub API query sorted by updated
+  with a page cap that dropped amdtop (quiet since July). Landscape
+  surveys must: search category keywords + topics sorted by STARS;
+  snowball one hop through each hit's README credits/links; log the
+  exact queries including null results; and take a second pass with
+  different phrasings before declaring coverage. Applied to the
+  paper corpus but not the tool landscape — that asymmetry is the
+  failure.
+- **Signal architecture note:** amdtop issue #9 ("NPU shows 0% on
+  in-tree amdxdna") shows the live-monitor lane's structural pain —
+  in-tree amdxdna lacks the fdinfo engine counters the DKMS builds
+  expose, so utilization gaps open between driver variants. Our
+  tracepoint-based lane reads in-tree ftrace events directly and
+  does not face that gap.
+- Doc posture: "amdtop or xdna-top for live visibility; xdna-trace
+  for evidence."
 - hiasihaho's unmerged nputop PR #1 documents the sensor ABI
   (GET_INFO param 4: amd_pmf NPU metrics — per-column busy %, package
   power, unitm SI scaling, silent truncation instead of ENOSPC,
@@ -369,24 +393,26 @@ decision, not an agent call.
   NOT used as a code source (PR predates the repo's LICENSE file —
   licensing provenance unclear). TOPS-as-headline in nputop tracks
   clock, not load: a capacity metric misread as utilization.
-- Discovered 2026-12-29 (refs.bib `mcolsen2026nputop`,
-  `boxwrench2026xdnatop`): live monitors exist; the evidence lane does
-  not. What neither monitor does, and what xdna-trace uniquely has:
-  energy attribution (mJ/request, J/token), request↔job correlation
-  via the Lemonade journal, streaming capture to Perfetto, evidence
+- What no monitor does, and what xdna-trace uniquely has: energy
+  attribution (mJ/request, J/token), request↔job correlation via the
+  Lemonade journal, streaming capture to Perfetto, evidence
   discipline (doctor, locks, PROTOCOL), pre-registered verdicts.
 - Options: (a) contribute upstream to a monitor — de-prioritized:
-  nputop shows no merge throughput (quality PR closed unmerged);
-  xdna-top revival conditions: signs of maintainer throughput first;
-  (b) shared telemetry substrate — extract the sensor-sampler/
-  tracepoint parser into a library our tools consume; monitor adoption
-  optional, never a gate; (c) separate `xdna-smi` tool — weakest,
-  redundant with xdna-top; (d) R3 two-stack contribution remains the
-  VISION-anchored lead under the Optimization bar.
+  all three show solo/dormant maintainer patterns and (for nputop)
+  zero merge throughput; revival condition: visible maintainer
+  throughput first; (b) shared telemetry substrate — extract the
+  sensor-sampler/tracepoint parser into a library our tools consume;
+  monitor adoption optional, never a gate; (c) separate `xdna-smi`
+  tool — weakest, redundant with amdtop/xdna-top; (d) R3 two-stack
+  contribution remains the VISION-anchored lead under the
+  Optimization bar.
 - Constraint recorded: this host (14 GiB post-reclaim, single NPU)
   shapes every performance candidate; MoE subjects stay RAM-gated.
 - Verdict: PENDING SCOPE — R3-vs-substrate decision, operator call;
-  blocks no other candidate.
+  blocks no other candidate. Pre-flight for R3 still owed: verify the
+  llama.cpp/OllamaAMDNPU XDNA2 backend actually builds and runs
+  today (the ~0.6% figure cites a community changelog, not a fresh
+  repro).
 
 ## Rejected / vetoed
 (none yet)
