@@ -354,25 +354,38 @@ decision, not an agent call.
   "no AMD power info" contradiction empirically).
 - Verdict: candidate — spec after CAND-1 (needs its bracket).
 
-### MON-1 — Live NPU monitor lane vs mcolsen/nputop [PENDING SCOPE]
-- Discovered 2026-12-29 (refs.bib `mcolsen2026nputop`): a one-dev MIT
-  Python TUI (5★, tested Strix Halo) already reading the amdxdna
-  sensor ioctl + sysfs unprivileged: TOPS capacity at current clock,
-  clocks, power mode, runtime PM, per-hardware-context table (PID,
-  AIE columns, submissions/completions, GOPS, errors).
-- What it does NOT do, and what xdna-trace uniquely has: energy
-  attribution (mJ/request, J/token), request↔job correlation via the
-  Lemonade journal, streaming capture to Perfetto, evidence
+### MON-1 — Live NPU monitor lane vs existing FOSS monitors [PENDING SCOPE]
+- Survey update 2026-12-29: **boxwrench/xdna-top** (41★, Apache-2.0,
+  pushed 2026-10-18) is the community's primary XDNA monitor — NPU +
+  iGPU unified TUI, PR workflow with CI, measured Strix Halo envelope
+  docs, read-only amdxdna ioctl backend, release discipline. Prior
+  survey missed it; mcolsen/nputop (5★, dormant since 2026-09)
+  demoted to secondary peer. Doc posture: "xdna-top for live
+  visibility; xdna-trace for evidence."
+- hiasihaho's unmerged nputop PR #1 documents the sensor ABI
+  (GET_INFO param 4: amd_pmf NPU metrics — per-column busy %, package
+  power, unitm SI scaling, silent truncation instead of ENOSPC,
+  HAVE_7_0_amd_pmf_get_npu_data gate). Harvested as ABI knowledge;
+  NOT used as a code source (PR predates the repo's LICENSE file —
+  licensing provenance unclear). TOPS-as-headline in nputop tracks
+  clock, not load: a capacity metric misread as utilization.
+- Discovered 2026-12-29 (refs.bib `mcolsen2026nputop`,
+  `boxwrench2026xdnatop`): live monitors exist; the evidence lane does
+  not. What neither monitor does, and what xdna-trace uniquely has:
+  energy attribution (mJ/request, J/token), request↔job correlation
+  via the Lemonade journal, streaming capture to Perfetto, evidence
   discipline (doctor, locks, PROTOCOL), pre-registered verdicts.
-- Use case: the "npu-smi" vision from the 2026-12-29 session is
-  partially filled by this project. Options: (a) contribute
-  upstream to it (energy sidecar, request correlation); (b) shared
-  telemetry substrate — extract the sensor-sampler/tracepoint parser
-  into a library both tools consume; (c) separate `xdna-smi` tool
-  (name collision: `nputop` is taken by Ascend/Intel monitors).
-- Constraint recorded: this host (11 GiB, single NPU) shaped every
-  parked candidate; the monitor lane inherits the same limits.
-- Verdict: PENDING SCOPE — operator decision with session input;
+- Options: (a) contribute upstream to a monitor — de-prioritized:
+  nputop shows no merge throughput (quality PR closed unmerged);
+  xdna-top revival conditions: signs of maintainer throughput first;
+  (b) shared telemetry substrate — extract the sensor-sampler/
+  tracepoint parser into a library our tools consume; monitor adoption
+  optional, never a gate; (c) separate `xdna-smi` tool — weakest,
+  redundant with xdna-top; (d) R3 two-stack contribution remains the
+  VISION-anchored lead under the Optimization bar.
+- Constraint recorded: this host (14 GiB post-reclaim, single NPU)
+  shapes every performance candidate; MoE subjects stay RAM-gated.
+- Verdict: PENDING SCOPE — R3-vs-substrate decision, operator call;
   blocks no other candidate.
 
 ## Rejected / vetoed
