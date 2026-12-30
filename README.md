@@ -1,10 +1,40 @@
 # xdna-trace
 
-**Status: frozen instrument (2026-12-29).** Not under active development.
-Built as a profiler and evidence generator for the AMD XDNA NPU; the
-surrounding research program concluded that the ecosystem's tooling gaps
-this was built to fill are largely closed by other projects, so this is
-preserved as a working tool and a measurement record rather than grown.
+**Status: frozen instrument (2026-12-29).** Development paused, not
+abandoned — the tool is complete and working; the demand for its output
+did not justify continued investment.
+
+## Why this exists, and why it stopped
+
+**The unique part:** as of the 2026-12-29 survey, xdna-trace is the
+only tool that captures the amdxdna kernel's **ftrace tracepoint
+stream**. Every existing XDNA monitor reads state — ioctls, sysfs, DRM
+fdinfo, SMU metrics — and answers "how busy is the NPU right now, and
+who owns it." Nothing else records the kernel's own job/IPC events with
+microsecond brackets, pairs them by fence keys, joins them to HTTP
+requests, decomposes a token into its constituent jobs, and integrates
+a power sidecar into mJ/request. That is the difference between *how
+busy* and *which job inside which token ate the time, and why* —
+causal attribution rather than telemetry. The monitors are good at
+their job; none of them does this one.
+
+**Why development stopped anyway:** uniqueness of mechanism is not
+demand for output. The field survey (docs/LANDSCAPE-XDNA-TOOLING.md)
+found the visibility lane well covered, the vendor CLI shipped, and
+energy-per-inference practice established — and, critically, none of
+the open performance questions in the wild (the actionable issues in
+the FastFlowLM tracker) were tracepoint-shaped. A frozen tool with a
+unique mechanism and no queue of questions it alone can answer is the
+correct resting state. This is what stopping early looks like when the
+alternative is maintaining a differentiated tool nobody has asked to
+use.
+
+**What would revive it:** a tracepoint-shaped question — a driver or
+runtime regression that counters cannot explain, a runtime change worth
+before/after evidence, new silicon whose kernels need first-contact
+capture, or any performance dispute where the existing monitors point
+at busy% and the actual mechanism is invisible. The instrument is
+complete: it needs a question, not development.
 
 ## What it does
 
