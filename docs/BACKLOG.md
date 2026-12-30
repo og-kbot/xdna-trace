@@ -436,3 +436,20 @@ decision, not an agent call.
   diff is judgment work, kept in-session). CAND-1 amended with pass-B
   semantics; CAND-5 added; CAND-2/CAND-3 confidence raised by
   independent convergence.
+
+## Decision log (continued)
+
+- 2026-12-29: FLM short-prompt prefill ramp KILLED as contribution
+  candidate. Validity re-run on current FLM v1.0.17 (qwen3.5:4b,
+  n=3/cell): ramp persists in shape (583 tok/s @139 tok vs 1772
+  plateau) but v1.0.15 already improved short-prompt prefill 2.9x
+  (202->583, matching their release note); absolute cost of the
+  pathological regime is now ~0.24 s — no user pain, maintainers
+  actively iterating. Measurement via flm v1.0.17 serve API
+  (prefill_duration_ttft), /tmp binary, host Krackan 350. R3 already
+  killed earlier this session (vehicle dormant 9 months, Strix-Halo-
+  only xclbins, CPU-parity design goal). Consequence: Goal-1 has no
+  live contribution candidate on this 14 GiB host — the remaining
+  actionable deficiency (#710 MoE dispatch, evidence-complete,
+  unanswered) is RAM-gated. Optional below-bar action parked: #636
+  framing comment carrying the CAND-2 decode-wall result.
