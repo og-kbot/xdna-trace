@@ -1,0 +1,14 @@
+[mlir-aie env] NPU2=1 (0=Phoenix/XDNA1, 1=Strix/XDNA2)  PEANO=/opt/mlir-aie-venv/lib/python3.14/site-packages/llvm-aie
+CMD: python w4a16_gemm.py -M 2048 -K 2048 -N 2048 --n-aie-cols 8
+device: NPU2  columns: 8
+NPU time     (avg/min/max us): 2962.4 / 2911.4 / 3212.7
+End-to-end   (avg/min/max us): 3432.2 / 3099.1 / 3968.1
+2048x2048x2048, 8 cols: 5.80 TOPS (effective)
+rel err vs f32 reference:        max 9.893e+00  mean 1.360e-01
+rel err vs tilewise-bf16 ref:    max 1.028e+01  mean 1.363e-01
+err / accumulation scale |A||B|: max 8.952e-03  mean 1.307e-03
+PASS  (max normalized err 8.952e-03 < 0.05)
+
+real	0m7.019s
+user	0m13.844s
+sys	0m1.167s

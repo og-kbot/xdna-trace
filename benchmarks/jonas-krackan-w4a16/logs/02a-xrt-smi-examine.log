@@ -1,0 +1,34 @@
+System Configuration
+  OS Name              : Linux
+  Release              : 7.3.11-arch1-2
+  Machine              : x86_64
+  CPU Cores            : 16
+  Memory               : 14612 MB
+  Distribution         : Ubuntu 26.04.1 LTS
+  GLIBC                : 2.43
+  Model                : 21QQS1D400
+  BIOS Vendor          : LENOVO
+  BIOS Version         : R2XET44W (1.24 )
+  Processor            : AMD Ryzen AI 7 PRO 350 w/ Radeon 860M
+
+XRT
+  Version              : 2.21.75
+  virtio-pci Version   : 7.3.11-arch1-2
+  amdxdna Version      : 7.3.11-arch1-2
+  NPU Firmware Version : 1.1.2.64
+
+Device(s) Present
+|BDF             |Name           |
+|----------------|---------------|
+|[0000:c5:00.1]  |NPU Krackan 1  |
+
+
+---
+Python 3.14.4
+-rw-r--r-- 1 root root 670376 Mar 20  2026 /usr/lib/python3/dist-packages/pyxrt.cpython-314-x86_64-linux-gnu.so
+Traceback (most recent call last):
+NPU Krackan 1
+  File "<string>", line 1, in <module>
+    import pyxrt; d=pyxrt.device(0); print(d.get_info(pyxrt.xrt_info_device.name)); print("cols",d.get_info(pyxrt.xrt_info_device.num_cols)); print("rows",d.get_info(pyxrt.xrt_info_device.num_rows))
+                                                                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: type object 'pyxrt.xrt_info_device' has no attribute 'num_cols'

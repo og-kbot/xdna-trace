@@ -1,0 +1,86 @@
+ERROR: Unknown command: 'version'
+
+DESCRIPTION: The XRT - System Management Interface (xrt-smi) is a standalone command-line utility
+             that is included with the XRT runtime package. It includes multiple commands to
+             configure, examine, and validate supported device(s).
+             
+             The reports produced by xrt-smi may be used for device administration, monitoring, and
+             troubleshooting application behavior.
+
+USAGE: xrt-smi [--help] [--version] [--verbose] [--batch] [--force] [command [commandArgs]]
+
+AVAILABLE COMMANDS:
+  configure  - Device and host configuration
+  examine    - Status of the system and device
+  validate   - Validates the basic device acceleration functionality
+
+OPTIONS:
+  --help             - Help to use this application
+  --version          - Report the version of XRT and its drivers
+  --verbose          - Turn on verbosity
+  --batch            - Enable batch mode (disables escape characters)
+  --force            - When possible, force an operation
+  Version              : 2.21.75
+  virtio-pci Version   : 7.3.11-arch1-2
+  amdxdna Version      : 7.3.11-arch1-2
+  NPU Firmware Version : 1.1.2.64
+=== platform report ===
+
+-------------------------------
+[0000:c5:00.1] : NPU Krackan 1
+-------------------------------
+Platform
+  Name                   : NPU Krackan 1 
+  Power Mode             : Default 
+  Total Columns          : 8 
+
+Estimated Power          : N/A
+
+=== platform json ===
+ERROR: Please specify an output file to redirect the json to: Invalid argument
+
+COMMAND: examine
+
+DESCRIPTION: This command will 'examine' the state of the system/device and will generate a report of interest
+               in a text or JSON format.
+
+USAGE: xrt-smi examine [-h] [-d arg] [-f arg] [-o arg] [-r arg]
+
+OPTIONS:
+  -d, --device       - The Bus:Device.Function (e.g., 0000:d8:00.0) device of interest
+  -f, --format       - Report output format. Valid values are:
+                       	JSON        - Latest JSON schema
+                       	JSON-2020.2 - JSON 2020.2 schema
+  -h, --help         - Help to use this sub-command
+  -o, --output       - Direct the output to the given file
+  -r, --report       - The type of report to be produced. Reports currently available are:
+                         aie-partitions - AIE partition information
+                         all            - All known reports are produced
+                         host           - Host information
+                         platform       - Platforms flashed on the device
+
+
+GLOBAL OPTIONS:
+  --verbose          - Turn on verbosity
+  --batch            - Enable batch mode (disables escape characters)
+  --force            - When possible, force an operation
+=== hwmon ===
+/sys/class/hwmon/hwmon0 AC
+/sys/class/hwmon/hwmon1 acpi_fan
+/sys/class/hwmon/hwmon10 amdgpu
+/sys/class/hwmon/hwmon2 acpitz
+/sys/class/hwmon/hwmon3 BAT0
+/sys/class/hwmon/hwmon4 nvme
+/sys/class/hwmon/hwmon5 k10temp
+/sys/class/hwmon/hwmon6 thinkpad
+/sys/class/hwmon/hwmon7 ucsi_source_psy_USBC000:001
+/sys/class/hwmon/hwmon8 mt7925_phy0
+/sys/class/hwmon/hwmon9 ucsi_source_psy_USBC000:002
+=== runtime power ===
+active
+2301705
+=== loadavg/thermal ===
+0.72 0.92 0.80 1/1201 35
+acpitz 48000
+=== pmode default and unavailable clock note ===
+max_clock_frequency_mhz query unavailable via pyxrt 2.21.75 (request 72); earlier host measure ~1808 MHz

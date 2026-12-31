@@ -1,0 +1,27 @@
+[mlir-aie env] NPU2=1 (0=Phoenix/XDNA1, 1=Strix/XDNA2)  PEANO=/opt/mlir-aie-venv/lib/python3.14/site-packages/llvm-aie
+K=256 N=128 n_aie_cols=1: kernel-read-path rebuild == dequantize()  PASS
+K=256 N=256 n_aie_cols=2: kernel-read-path rebuild == dequantize()  PASS
+PASS: packer is bit-exact against the kernel's read path
+aiofiles==25.1.0
+cloudpickle==3.1.3
+eudsl-python-extras @ file:///tmp/tmpxwhyk4kr/download/eudsl_python_extras-0.1.0.20260801.905%2B68a0d7a.tar.gz#sha256=e8672fd1b71c4aba56a80fb724a756337d299a4e706a90ceff435138867213c2
+filelock==4.6.1
+fsspec==2026.9.0
+Jinja2==3.1.6
+llvm-aie @ file:///tmp/ryzen-npu-wheel.d6yfgh/llvm_aie-21.0.0.2026080301%2Bc9c5ecb7-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=5a6c27c5517244040a4dc34e0c1fa976f2bdb6e14b29a35542236f66e89b1375
+markdown-it-py==4.4.0
+MarkupSafe==3.0.3
+mdurl==0.1.2
+ml_dtypes==0.7.0
+mlir-aie @ file:///tmp/ryzen-npu-wheel.by7yVE/mlir_aie-1.4.1-cp314-cp314-manylinux_2_35_x86_64.whl#sha256=ad8b151b36106f9fd23ead23bb49610b15693e76d1f5cab61a4bbf48b308b045
+mpmath==1.3.0
+networkx==3.7
+numpy==2.6.0
+packaging==26.4
+Pygments==2.21.1
+rich==15.0.0
+setuptools==78.1.0
+sympy==1.14.0
+torch==2.13.0+cpu
+typing_extensions==4.16.0
+wheel==0.48.0

@@ -1,0 +1,22 @@
+mlir-aie 1.4.1
+llvm-aie 21.0.0.2026080301+c9c5ecb7
+torch 2.13.0+cpu
+numpy 2.6.0
+ml-dtypes 0.7.0
+pip 26.2.1
+wheel 0.48.0
+ca-certificates=20261130ubuntu0.26.04.1
+git=1:2.53.0-1ubuntu1.2
+libxrt-npu2=1:2.21.75+dfsg-4
+libxrt-utils-npu=1:2.21.75+dfsg-4
+libxrt2=1:2.21.75+dfsg-4
+pciutils=1:3.14.0-1build2
+python3-xrt=1:2.21.75+dfsg-4
+python3.14=3.14.4-1ubuntu0.2
+python3.14-venv=3.14.4-1ubuntu0.2
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+9f05d55d859a57e00ff53e9dcc09f62d6effc0a9
+601fc859532f2539bebb33ac89139584c76ae8a2
+clang version 21.0.0 (https://github.com/Xilinx/llvm-aie c9c5ecb725fc8c765e4b687356e6ec1e54da7a0e)
+Target: x86_64-unknown-linux-gnu
+Thread model: posix

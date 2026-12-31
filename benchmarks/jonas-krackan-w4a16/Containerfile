@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1
+#
+# Krackan W4A16 GEMM lane — Ubuntu 26.04 user space + Ubuntu-native XRT 2.21.75
+# + mlir-aie 1.4.1 (IRON, cp314 wheel) + pinned Peano 21.
+# Shares only /dev/accel/accel0 with the host; uses the host's in-tree amdxdna
+# driver and firmware. Installs no kernel module, udev rule, or firmware.
+#
+# Build: docker build --network host -t jonas-w4a16:krackan .
+# (--network host works around Docker bridge DNS being unreachable on the
+#  work host; see RESULTS.md.)
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Python 3.14.4 matches versions.lock's MLIR_AIE_PYTHON_VERSION exactly.
+# libxrt-npu2 / libxrt-utils-npu / python3-xrt are Ubuntu 26.04's native
+# XDNA2 XRT 2.21.75 user space (matching the maintainer's verified env).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates git pciutils \
+      python3.14 python3.14-venv \
+      python3-xrt libxrt-utils-npu libxrt-npu2 libxrt2 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Repo at the exact work-item pin.
+RUN git clone https://github.com/Jonas-Augustinus-Linus/ryzen-npu-linux /opt/ryzen-npu-linux \
+ && git -C /opt/ryzen-npu-linux checkout --detach 9f05d55 \
+ && git config --system --add safe.directory '*'
+
+# Toolchain via the repo's own locked script: clones Xilinx/mlir-aie@v1.4.1,
+# creates the Python 3.14.4 venv, links Ubuntu's pyxrt, installs the
+# sha256-pinned mlir_aie 1.4.1 + Peano 21.0.0.2026080301+c9c5ecb7 wheels and
+# CPU torch 2.13.0+cpu.
+RUN cd /opt/ryzen-npu-linux \
+ && MLIR_AIE_DIR=/opt/mlir-aie \
+    VENV=/opt/mlir-aie-venv \
+    IREE_REPO=/opt/iree-amd-aie \
+    ./scripts/setup-mlir-aie.sh
+
+ENV MLIR_AIE_DIR=/opt/mlir-aie \
+    VENV=/opt/mlir-aie-venv \
+    IREE_REPO=/opt/iree-amd-aie
+
+WORKDIR /opt/ryzen-npu-linux
+CMD ["bash"]
